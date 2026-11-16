@@ -1,0 +1,9 @@
+{
+  "id": "code-exec",
+  "version": "2.0.0",
+  "description": "Tools run_code (python, js, jsx, ts, tsx, react preview) and bash, executed in the 'sandbox' service. Also serves files the sandbox wrote.",
+  "runtime": "node",
+  "entry": "index.js",
+  "requires": ["sandbox"],
+  "optional": ["egress"]
+}

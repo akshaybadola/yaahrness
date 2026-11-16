@@ -1,0 +1,9 @@
+{
+  "id": "sandbox-podman",
+  "version": "1.0.0",
+  "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
+  "runtime": "node",
+  "entry": "index.js",
+  "provides": ["sandbox"],
+  "optional": ["egress"]
+}

@@ -1,0 +1,41 @@
+# chat-ui — a small plugin kernel with an agent, a sandbox and a web UI
+
+Everything is a plugin. The **kernel** (`kernel/`, ~800 lines of Node) is only: the append-only session log, the event bus,
+the tool dispatcher (tiers + policy + approval), the plugin loader and the HTTP/SSE API. The LLM provider, the agent loop,
+approvals, the Podman sandbox, the egress allowlist, code execution and the web UI are plugins in `plugins/`.
+Each plugin has a README with an "Interfaces" table of everything it uses or registers (a test keeps them honest).
+
+    docs/PLUGIN_CONTRACT.md    the k.* API for in-process (Node) plugins
+    docs/PLUGIN_PROTOCOL.md    JSON-lines protocol for plugins in any language (example: examples/plugins/echo-py)
+    docs/EVENTS.md             the log: event kinds, forks, ephemeral events
+    docs/KERNEL_HTTP_API.md    every HTTP/SSE route
+    docs/UI_CONTRACT.md        what a UI must do; the ui.renderer extension point
+    docs/SANDBOX_CONTRACT.md   the sandbox service + Podman/egress design and its limits
+
+## Run
+
+    npm install
+    export AZURE_API_ENDPOINT=https://<res>.openai.azure.com AZURE_API_KEY=... AZURE_API_VERSION=2024-10-21 AZURE_API_MODEL=<deployment>
+    #   or OPENAI_API_ENDPOINT / OPENAI_API_KEY / OPENAI_API_MODEL ;  optional *_API_MODELS (comma list), AZURE_ANTHROPIC_*
+    npm run sandbox:build    # once: the single sandbox image (Python 3, Node 22, React/esbuild, git, curl …)
+    npm run dev              # Vite + kernel at /api        (or: npm run build && npm start  → http://127.0.0.1:8787)
+
+State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `blobs/`, `workspaces/`, `plugins/<id>/`.
+Old browser-stored chats are offered for import on first load.
+
+## Configuration
+`harness.config.json` (copy `harness.config.example.json`): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`.
+Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOSTS` (extra Host header values), `PORT`/`HOST` (`npm start`),
+`SANDBOX_*` (see `plugins/sandbox-podman/README.md`), `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`).
+
+## Security model
+- **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.
+- **Network**: none by default; with `sandbox-egress` the container can only reach an authenticating allowlist proxy over an internal network. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
+- **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
+- **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a per-process token for writes; files from the sandbox are served with a CSP sandbox.
+- Node plugins run with full privileges in the kernel process — install only plugins you trust. Process plugins get a minimal environment.
+
+## Tests
+    npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)
+    tests/e2e/run-ui.sh                # browser end-to-end (Playwright + Chromium), mock LLM
+The stub runs commands on the host without isolation: it tests the plumbing, not the sandbox. See "Not verified" in `docs/SANDBOX_CONTRACT.md`.

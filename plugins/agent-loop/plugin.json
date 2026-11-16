@@ -1,0 +1,9 @@
+{
+  "id": "agent-loop",
+  "version": "1.0.0",
+  "description": "Server-side tool-calling agent loop. Turns the session log into LLM context (render), streams the reply, dispatches tool calls through the kernel.",
+  "runtime": "node",
+  "entry": "index.js",
+  "requires": ["llm"],
+  "provides": ["agent"]
+}

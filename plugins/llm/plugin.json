@@ -1,0 +1,8 @@
+{
+  "id": "llm",
+  "version": "1.0.0",
+  "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, and Claude on Azure Foundry. Credentials come from env vars.",
+  "runtime": "node",
+  "entry": "index.js",
+  "provides": ["llm"]
+}

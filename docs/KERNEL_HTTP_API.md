@@ -1,0 +1,37 @@
+# Kernel HTTP API
+
+Mounted at `/api` (Vite middleware, or `node kernel/serve.js`). Every request first passes the guard: `Host` must be
+localhost/127.0.0.1/[::1] (or in `ALLOWED_HOSTS`), `Origin` (if sent) must equal `Host`, `Sec-Fetch-Site: cross-site` is refused.
+Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` header; the token comes from `GET /hello` and changes on every start),
+**query** (header or `?token=`; used for `<img>`/`<iframe>` URLs).
+
+## Core routes
+| route | auth | purpose |
+|---|---|---|
+| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,contributions}], tools, services }` |
+| `GET /sessions` | none | `{ sessions:[{id,title,created,updated,lastSeq,fork}] }` |
+| `POST /sessions` `{title}` | token | create → `{id}` |
+| `GET /sessions/:id` | none | `{id,title,lastSeq,fork}` |
+| `DELETE /sessions/:id` | token | runs `session.deleted` hooks, deletes the log (409 if it has forks) |
+| `POST /sessions/:id/title` `{title}` | token | appends a `meta` event |
+| `GET /sessions/:id/events?since=N` | none | `{events, lastSeq}` along the branch |
+| `GET /sessions/:id/log` | none | raw JSONL download |
+| `POST /sessions/:id/fork` `{at, title?}` | token | `{id}`; runs `session.forked` hooks |
+| `GET /sessions/:id/stream?since=N` | none | SSE. `event: event` (id = seq, resumable via `Last-Event-ID`) and `event: ephemeral` |
+| `GET /stream` | none | SSE ping `{session, seq, kind}` per persisted event (sidebar refresh) |
+| `POST /approvals/:callId` `{session, granted, reason?, remember?}` | token | appends `approval`, resumes the paused dispatch (404 if nothing is pending) |
+| `GET /blobs/:sha?mime=image/png&token=` | query | blob bytes (only image mimes are echoed; CSP-sandboxed) |
+| `GET /contributions?point=` | none | extension-point data from plugins |
+| `GET /assets/:plugin/:file` | none | static browser modules a plugin published with `k.assets` |
+
+## Plugin routes shipped
+| route | auth | plugin |
+|---|---|---|
+| `GET /llm/config` | none | llm — provider status, allowed models |
+| `POST /agent-loop/sessions/:id/message` `{text, images:[dataURL], settings}` | token | agent-loop — append `user`, start the run (202; 409 if already running) |
+| `POST /agent-loop/sessions/:id/wake` `{settings?}` | token | agent-loop — run without a new user message |
+| `POST /agent-loop/sessions/:id/stop` | token | agent-loop — abort the run (kills the sandbox container) |
+| `GET /agent-loop/sessions/:id/status` | none | agent-loop — `{running}` |
+| `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
+| `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
+| `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |

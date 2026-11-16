@@ -1,0 +1,115 @@
+// Plugin discovery, dependency ordering and loading. A plugin is a folder with plugin.json:
+//   { "id", "version", "description", "runtime": "node"|"process", "entry": "index.js" | "command": [...],
+//     "requires": [service…], "optional": [service…], "provides": [service…], "permissions": [...], "default": true }
+// Node plugins export default { setup(k), teardown?() } (or just a setup function).
+// Process plugins speak JSON-lines over stdio (docs/PLUGIN_PROTOCOL.md).
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { newRecord } from './router.js'
+import { startProcessPlugin } from './procplugin.js'
+import { env } from './util.js'
+
+const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
+
+function discover(dirs) {
+  const found = new Map()
+  for (const dir of dirs) {
+    let ents = []
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const e of ents) {
+      const mf = path.join(dir, e.name, 'plugin.json')
+      if (!e.isDirectory() || !fs.existsSync(mf)) continue
+      try {
+        const m = JSON.parse(fs.readFileSync(mf, 'utf8'))
+        if (!ID_RE.test(m.id || '')) throw new Error(`invalid id "${m.id}"`)
+        if (found.has(m.id)) throw new Error(`duplicate plugin id "${m.id}"`)
+        if ((m.runtime || 'node') === 'process' && !Array.isArray(m.command)) throw new Error('process plugins need "command": [...]')
+        found.set(m.id, { ...m, runtime: m.runtime || 'node', entry: m.entry || 'index.js', dir: path.join(dir, e.name) })
+      } catch (err) {
+        found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${err.message}` })
+      }
+    }
+  }
+  return found
+}
+
+export async function loadPlugins(kernel) {
+  const cfg = kernel.config.plugins || {}
+  const enabledEnv = env('HARNESS_PLUGINS')
+  const enabledList = enabledEnv ? enabledEnv.split(',').map((s) => s.trim()).filter(Boolean) : cfg.enabled
+  const found = discover(kernel.pluginDirs)
+
+  const todo = new Map()
+  for (const [key, m] of found) {
+    if (key.startsWith('!')) { kernel.plugins.set(m.id, { manifest: { id: m.id }, status: 'failed', error: m.error, rec: newRecord() }); continue }
+    const on = enabledList ? enabledList.includes(m.id) : m.default !== false
+    if (!on) { kernel.plugins.set(m.id, { manifest: m, status: 'disabled', rec: newRecord() }); continue }
+    todo.set(m.id, m)
+  }
+
+  const provided = new Set()
+  const providers = new Map() // service -> plugin id (declared)
+  for (const m of todo.values()) for (const s of m.provides || []) providers.set(s, m.id)
+
+  let progress = true
+  while (todo.size && progress) {
+    progress = false
+    for (const m of [...todo.values()]) {
+      const needs = m.requires || []
+      const waitingOn = [...needs, ...(m.optional || []).filter((s) => providers.has(s))].filter((s) => !provided.has(s))
+      const missing = needs.filter((s) => !providers.has(s))
+      if (missing.length) {
+        todo.delete(m.id); progress = true
+        kernel.plugins.set(m.id, { manifest: m, status: 'failed', error: `requires service "${missing[0]}" which no enabled plugin provides`, rec: newRecord() })
+        continue
+      }
+      if (waitingOn.length) continue
+      todo.delete(m.id); progress = true
+      await loadOne(kernel, m, cfg.config?.[m.id] || {})
+      if (kernel.plugins.get(m.id).status === 'loaded') (m.provides || []).forEach((s) => provided.add(s))
+      else (m.provides || []).forEach((s) => providers.delete(s))
+    }
+  }
+  for (const m of todo.values()) {
+    kernel.plugins.set(m.id, { manifest: m, status: 'failed', error: `dependency cycle or failed dependency (${(m.requires || []).join(', ')})`, rec: newRecord() })
+  }
+}
+
+async function loadOne(kernel, m, config) {
+  const rec = newRecord()
+  const k = kernel.api(m.id, { manifest: m, rec, config })
+  const entry = { manifest: m, status: 'loading', rec }
+  kernel.plugins.set(m.id, entry)
+  try {
+    if (m.runtime === 'process') {
+      await startProcessPlugin({ kernel, manifest: m, k, config })
+    } else {
+      const mod = await import(pathToFileURL(path.join(m.dir, m.entry)).href)
+      const def = mod.default
+      const setup = typeof def === 'function' ? def : def?.setup
+      if (typeof setup !== 'function') throw new Error('default export must be a function or { setup(k) }')
+      await setup(k)
+      if (def?.teardown) kernel.stoppers.push(() => def.teardown())
+    }
+    for (const s of m.provides || []) if (!kernel.services.has(s)) throw new Error(`manifest says it provides "${s}" but it never called services.provide("${s}")`)
+    entry.status = 'loaded'
+  } catch (e) {
+    entry.status = 'failed'
+    entry.error = e.message
+    unload(kernel, m.id)
+    kernel.log(`plugin "${m.id}" failed to load: ${e.message}`)
+  }
+}
+
+// Roll back everything a plugin registered (used when its setup throws).
+function unload(kernel, id) {
+  for (const [name, s] of [...kernel.tools.specs]) if (s.owner === id) kernel.tools.specs.delete(name)
+  kernel.tools.policies = kernel.tools.policies.filter((p) => p.owner !== id)
+  kernel.routes = kernel.routes.filter((r) => r.plugin !== id)
+  kernel.contexts = kernel.contexts.filter((c) => c.plugin !== id)
+  kernel.subs = kernel.subs.filter((s) => s.plugin !== id)
+  kernel.contributions = kernel.contributions.filter((c) => c.plugin !== id)
+  for (const [name, s] of [...kernel.services]) if (s.plugin === id) kernel.services.delete(name)
+  for (const [n, list] of kernel.lifecycle) kernel.lifecycle.set(n, list.filter((h) => h.plugin !== id))
+}

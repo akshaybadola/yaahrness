@@ -1,0 +1,8 @@
+{
+  "id": "echo-py",
+  "version": "1.0.0",
+  "description": "Example out-of-process plugin written in Python (stdlib only). Shows tools, progress, cancel, log access and event subscription over the JSON-lines protocol.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "default": false
+}

@@ -1,0 +1,1 @@
+{ "id": "bad-setup", "provides": ["badsvc"], "default": false }

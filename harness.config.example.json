@@ -1,0 +1,10 @@
+{
+  "pluginDirs": ["examples/plugins"],
+  "plugins": {
+    "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "ui-web"],
+    "config": {
+      "sandbox-egress": { "allow": ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "huggingface.co"] },
+      "sandbox-podman": { "memory": "4g", "cpus": "4" }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+# Events and the session log
+
+One session = one file `harness-data/sessions/<id>.jsonl`; **the file is the trajectory**. Context, replay, forking, audit and the UI are reads of it.
+
+```jsonc
+{ "seq": 7, "ts": 1731600000.12, "session": "mwg…", "kind": "tool_call",
+  "payload": { … }, "parent": 6, "actor": "agent", "v": 1 }
+```
+`seq` is monotonic along a branch. `parent` is the previous seq on that branch. `actor` ∈ `user | agent | system | <plugin id>`.
+Writes are single lines with flush + fsync and are never rewritten. A torn last line after a crash is ignored on load.
+
+## Persisted kinds (core)
+| kind | written by | payload |
+|---|---|---|
+| `session` | kernel | `{ title, fork?: {parent, at} }` header (first line) |
+| `meta` | UI / agent | `{ title }` (latest wins) |
+| `system` | agent-loop | `{ text, sources:[context ids] }` — the system prompt actually used (latest wins) |
+| `user` | agent-loop | `{ text, images?:[{blob,mime}], settings:{provider,model,effort,temperature,tools,systemPrompt} }` |
+| `assistant` | agent-loop | `{ stream, text, reasoning?, tool_calls?:[{id,name,args}], thinking_blocks?, model, usage?, error?, aborted? }` |
+| `tool_call` | dispatcher | `{ call_id, name, args \| args_raw, tier }` |
+| `approval_request` | dispatcher | `{ call_id, tool, args, tier, reason }` |
+| `approval` | kernel route / dispatcher | `{ call_id, granted, by:'user'\|'system', reason?, remember?, tool? }` |
+| `tool_result` | dispatcher | `{ call_id, ok, content, data?, truncated?, full_ref?, denied?, aborted?, interrupted?, duration_ms }` |
+| `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
+| `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
+| `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |
+
+Rules the dispatcher guarantees: every `tool_call` ends with exactly one `tool_result` (on restart the kernel closes dangling calls with an
+`interrupted` result); every model-visible message is derivable from the log (`plugins/agent-loop/render.js` is the only path to the LLM).
+
+## Forks
+`fork(session, atSeq)` creates a new file whose header is `{fork:{parent, at}}`; nothing is copied. `readAll()` = parent events up to `at` + own events;
+own seq numbering continues from `at+1`. A session with forks cannot be deleted. The sandbox workspace is **copied** to the child at fork time
+(current state, not the state at `atSeq`).
+
+## Ephemeral events (SSE only, never persisted)
+Delivered as `event: ephemeral` with `{ session, type, data, ts }`:
+| type | data | from |
+|---|---|---|
+| `delta` | `{ stream, text, reasoning }` | agent-loop (streaming reply; the final `assistant` event has the same `stream`) |
+| `progress` | `{ call_id, stream:'stdout'\|'stderr', text }` | tool `ctx.emit` / process plugins |
+| `run` | `{ state:'started'\|'finished' }` | agent-loop |

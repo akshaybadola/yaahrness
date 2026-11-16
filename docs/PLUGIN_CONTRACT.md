@@ -1,0 +1,99 @@
+# Plugin contract (Node, in-process)
+
+A plugin is a folder containing `plugin.json` and an entry module. The kernel never imports a plugin's
+internals; the **only** way a plugin touches the system is the object `k` passed to `setup(k)`.
+Everything a plugin does through `k` is recorded and shown by `GET /api/hello` (`plugins[].contributions`),
+and every plugin's README must list it (a test enforces that).
+
+## `plugin.json`
+
+| field | meaning |
+|---|---|
+| `id` | `^[a-z][a-z0-9-]{0,40}$`, unique. Also the URL prefix of its HTTP routes (`/api/<id>/…`). Reserved: `sessions approvals blobs stream hello contributions assets` |
+| `version`, `description` | informational |
+| `runtime` | `"node"` (default) or `"process"` (see PLUGIN_PROTOCOL.md) |
+| `entry` | node: module with a default export `{ setup(k), teardown?() }` or just `setup(k)`; default `index.js` |
+| `command` | process: argv array, run with the plugin folder as cwd |
+| `requires` | service names that must be provided by another **enabled** plugin, else this plugin fails to load |
+| `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
+| `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
+| `permissions` | `["http:root"]` allows `k.http.mountRoot` |
+| `default` | `false` = not enabled unless listed in config |
+
+Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
+or env `HARNESS_PLUGINS=a,b`. No `enabled` list = every discovered plugin except `default:false`.
+Load order is a topological sort over `requires`/`optional`; a failing plugin is rolled back (its tools, routes,
+policies, subscriptions… are removed) and reported as `status:"failed"` with its error.
+
+## The kernel object `k`
+
+```
+k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logger(...)
+```
+`k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
+`k.config` is `plugins.config[<id>]` from `harness.config.json`.
+
+### Log — `k.log` (the only durable state; see EVENTS.md)
+| call | does |
+|---|---|
+| `append(session, kind, payload, {actor})` | appends one JSONL line (fsync) and returns the event. `actor` defaults to the plugin id |
+| `read(session, {since, kinds})` | this session's **own** events |
+| `readAll(session)` | events along the branch (a fork's inherited prefix + its own) |
+| `latest(session, kind)` | newest event of a kind, or `null` |
+| `create({title})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management |
+| `blobs.put(bufOrString)`, `.get(sha)`, `.getText(sha)`, `.putDataUrl(url)`, `.getDataUrl({blob,mime})` | content-addressed blob store (large outputs, images) |
+
+Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`, `myplugin.thing`). Core kinds are listed in EVENTS.md.
+
+### Events — `k.events`
+| call | does |
+|---|---|
+| `on(kind \| '*', fn)` → off | called **after** the event is persisted, asynchronously; exceptions are caught and logged |
+| `emit(session, type, data)` | **ephemeral** event: delivered to SSE clients, never persisted, never in model context (live deltas, tool progress, run state) |
+| `onEphemeral(fn)` → off | subscribe to ephemeral events |
+
+### Tools — `k.tools`
+```js
+k.tools.register({
+  name, description, parameters /* JSON schema subset */, tier: 'READ' | 'ACT' | 'APPROVE', timeoutMs?,
+  async run(args, ctx) { return { content, isError?, data?, aborted? } }   // or just a string
+})
+k.tools.list()
+await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload
+```
+`ctx` = `{ session, callId, signal, actor, emit({stream,text}), kernel }`. `content` is what the **model** sees (truncated at
+16 000 chars; the full text goes to a blob, referenced by `full_ref`); `data` is for the UI/audit only.
+
+**Dispatch always does**, in this order, all of it logged: `tool_call` → arg validation → policy chain → (approval) → run → `tool_result`.
+Tier semantics, enforced in the dispatcher (a plugin cannot opt out):
+- `READ` runs unless a policy denies.
+- `ACT` runs unless a policy denies or asks for approval.
+- `APPROVE` **always** pauses for a human, whatever the policies say.
+
+### Policy — `k.policy.add({ id, check })`
+`check({ session, call, spec, actor, kernel })` → `'allow'` | `{ deny: reason }` | `{ approve: reason }` (sync or async). Any `deny` wins; any `approve`
+triggers the approval flow (`approval_request` event → a human answers via `POST /api/approvals/:callId` → `approval` event). A throwing policy denies.
+
+### Context — `k.context.add({ id, system(session) → string, requiresTools?, order? })`
+Fragments appended to the system prompt by the agent loop (and logged as a `system` event, so the model's context stays reproducible from the log).
+
+### Services — `k.services`
+`provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:
+`llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress).
+
+### HTTP — `k.http`
+`route(method, path, handler, {auth})` mounts `/api/<id><path>`; `path` may contain `:params`. Handler: `(req, res, { params, query, json(), kernel })`.
+`auth`: `'token'` (default for non-GET: header `x-harness-token`), `'query'` (header or `?token=`; for URLs used in `<img src>`), `'none'` (default for GET).
+All routes sit behind the kernel's Host/Origin/Sec-Fetch-Site guard. `mountRoot(handler)` (permission `http:root`) serves the app at `/` in standalone mode.
+
+### Extension points & assets
+`k.contribute(point, data)` publishes data under a named extension point (`GET /api/contributions?point=…`); `k.assets(relDir)` serves
+`<plugin>/<relDir>/*.{js,mjs,css,json,svg,png}` at `/api/assets/<id>/<file>`. Shipped point: `ui.renderer` (UI_CONTRACT.md).
+
+### Lifecycle — `k.lifecycle.on(name, fn)`; `k.onStop(fn)`
+Hooks: `session.deleted(sessionId)` (awaited before the log is removed), `session.forked(parentId, childId)`. `onStop` runs at shutdown.
+
+## Failure and trust model
+- Node plugins run **in the kernel process with full privileges**: only install plugins you trust. Process plugins get a minimal environment (no API keys) and a JSON-lines pipe.
+- Plugins can never lower a tool's tier, skip the dispatcher, or edit past log lines (append-only API).
+- A crash in a subscriber, policy or tool is contained and logged; the dispatcher turns it into an error `tool_result`.

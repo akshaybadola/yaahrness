@@ -1,0 +1,14 @@
+# The one general-purpose sandbox image: bash + Python 3 + Node 22 + common tools.
+# Build: npm run sandbox:build      (the sandbox runs with no direct network; see plugins/sandbox-egress)
+FROM docker.io/library/node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-pip python3-venv git curl ca-certificates jq tini less procps unzip zip build-essential \
+ && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt && rm /tmp/requirements.txt
+# Node modules live in /node_modules so ESM resolution from /work finds them (NODE_PATH is ignored by ESM)
+RUN cd / && npm init -y >/dev/null \
+ && npm install --no-audit --no-fund react@18 react-dom@18 esbuild tsx typescript @types/react @types/react-dom @types/node
+COPY bundle-react.mjs /opt/sandbox/bundle-react.mjs
+ENV PATH=/node_modules/.bin:$PATH PYTHONUNBUFFERED=1
+WORKDIR /work

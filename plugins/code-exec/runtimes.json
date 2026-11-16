@@ -1,0 +1,8 @@
+{
+  "python": { "file": "main.py",  "argv": ["python3", "-u", "/work/main.py"] },
+  "js":     { "file": "main.js",  "argv": ["tsx", "/work/main.js"] },
+  "jsx":    { "file": "main.jsx", "argv": ["tsx", "/work/main.jsx"] },
+  "ts":     { "file": "main.ts",  "argv": ["tsx", "/work/main.ts"] },
+  "tsx":    { "file": "main.tsx", "argv": ["tsx", "/work/main.tsx"] },
+  "react":  { "file": "App.tsx",  "argv": ["node", "/opt/sandbox/bundle-react.mjs", "/work/App.tsx", "/work/preview.html"] }
+}

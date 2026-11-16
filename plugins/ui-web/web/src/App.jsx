@@ -1,0 +1,500 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Markdown from './Markdown.jsx'
+import * as api from './api.js'
+import { fold } from './events.js'
+import { useSession } from './session.js'
+import ToolCard from './tools/ToolCard.jsx'
+import PluginEvent from './PluginEvent.jsx'
+import { MAX_IMAGES, fileToDataUrl } from './images.js'
+import { exportJson, exportMarkdown, parseImport } from './exportImport.js'
+import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.js'
+
+function mergeSettings(s) {
+  return {
+    provider: s?.provider === 'openai' ? 'openai' : 'azure',
+    systemPrompt: s?.systemPrompt ?? DEFAULT_SETTINGS.systemPrompt,
+    temperature: s?.temperature ?? DEFAULT_SETTINGS.temperature,
+    models: { ...DEFAULT_SETTINGS.models, ...(s?.models || {}) },
+    effort: ['minimal', 'low', 'medium', 'high'].includes(s?.effort) ? s.effort : '',
+    tools: ['ask', 'auto'].includes(s?.tools) ? s.tools : 'off',
+  }
+}
+
+const Message = memo(function Message({ m, isLast, running, onRegenerate, chatId, onDecide, renderers }) {
+  if (m.role === 'tool') {
+    return (
+      <div className="msg tool-msg">
+        <ToolCard m={m} chatId={chatId} onDecide={onDecide} />
+      </div>
+    )
+  }
+  if (m.role === 'banner') return <div className="banner-msg">{m.content}</div>
+  if (m.role === 'plugin') return <div className="msg tool-msg"><PluginEvent m={m} renderers={renderers} session={chatId} /></div>
+  if (m.role === 'assistant' && !m.content && !m.reasoning && !m.error && m.toolCalls?.length) {
+    return null // an assistant turn that only called tools; the tool cards say it all
+  }
+  const streaming = running && m.draft
+  return (
+    <div className={`msg ${m.role}`}>
+      <div className="bubble">
+        {m.role === 'assistant' ? (
+          <>
+            {m.reasoning && (
+              <details className="think">
+                <summary>Thinking</summary>
+                <div className="plain">{m.reasoning}</div>
+              </details>
+            )}
+            <Markdown>{m.content || (streaming && !m.reasoning ? '…' : '')}</Markdown>
+            {m.error && <div className="error">⚠ {m.error}</div>}
+            {!running && !m.draft && m.content && (
+              <div className="actions">
+                <button onClick={() => navigator.clipboard.writeText(m.content)}>Copy</button>
+                {isLast && <button onClick={onRegenerate} title="Forks the chat just before this answer and asks again">Regenerate</button>}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {m.images?.length > 0 && (
+              <div className="msg-images">
+                {m.images.map((u, i) => <img key={i} src={u} alt="" />)}
+              </div>
+            )}
+            {m.content && <Markdown breaks>{m.content}</Markdown>}
+          </>
+        )}
+      </div>
+    </div>
+  )
+})
+
+// Own state so typing never re-renders the message list
+const EFFORT_OPTIONS = [
+  ['', 'Reasoning: default'],
+  ['minimal', 'Reasoning: minimal'],
+  ['low', 'Reasoning: low'],
+  ['medium', 'Reasoning: medium'],
+  ['high', 'Reasoning: high'],
+]
+
+function Composer({ streaming, onSend, onStop, models, model, onModel, effort, onEffort, tools, onTools, toolsAvailable }) {
+  const [input, setInput] = useState('')
+  const [images, setImages] = useState([])
+  const [drag, setDrag] = useState(false)
+  const ref = useRef(null)
+  const fileRef = useRef(null)
+
+  async function addFiles(fileList) {
+    const files = [...fileList].filter((f) => f.type.startsWith('image/')) // copy before any await
+    for (const f of files) {
+      try {
+        const url = await fileToDataUrl(f)
+        setImages((a) => (a.length < MAX_IMAGES ? [...a, url] : a))
+      } catch {
+        alert(`Could not read image ${f.name || ''}`)
+      }
+    }
+  }
+
+  const submit = () => {
+    const text = input.trim()
+    if ((!text && !images.length) || streaming) return
+    onSend(text, images)
+    setInput('')
+    setImages([])
+    if (ref.current) ref.current.style.height = 'auto'
+  }
+
+  return (
+    <div className="composer">
+      <div
+        className={`box ${drag ? 'drag' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files) }}
+      >
+        {images.length > 0 && (
+          <div className="thumbs">
+            {images.map((u, i) => (
+              <div className="thumb" key={i}>
+                <img src={u} alt="" />
+                <button onClick={() => setImages((a) => a.filter((_, j) => j !== i))} title="Remove">✕</button>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={ref}
+          rows={1}
+          value={input}
+          placeholder="Message…  (Enter to send, Shift+Enter for newline; paste or drop images)"
+          onChange={(e) => {
+            setInput(e.target.value)
+            e.target.style.height = 'auto'
+            e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px'
+          }}
+          onPaste={(e) => {
+            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
+            if (files.length) { e.preventDefault(); addFiles(files) }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              submit()
+            }
+          }}
+        />
+        <div className="bar">
+          <button className="ghost" title={`Attach images (max ${MAX_IMAGES})`} onClick={() => fileRef.current?.click()}>📎</button>
+          <input ref={fileRef} type="file" accept="image/*" multiple hidden
+            onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+          <span className="spacer" />
+          <select
+            className="pick"
+            title={toolsAvailable ? 'Code execution in a Podman sandbox' : 'No tool plugins are available'}
+            value={tools}
+            onChange={(e) => onTools(e.target.value)}
+            disabled={!toolsAvailable}
+          >
+            <option value="off">Tools: off</option>
+            <option value="ask">Tools: ask first</option>
+            <option value="auto">Tools: auto-run</option>
+          </select>
+          <select className="pick" title="Model" value={model} onChange={(e) => onModel(e.target.value)} disabled={!models.length}>
+            {models.length ? models.map((m) => <option key={m} value={m}>{m}</option>) : <option>no model</option>}
+          </select>
+          <select className="pick" title="Reasoning effort (needs a reasoning model)" value={effort} onChange={(e) => onEffort(e.target.value)}>
+            {EFFORT_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+          {streaming ? (
+            <button className="primary" onClick={onStop}>Stop</button>
+          ) : (
+            <button className="primary" onClick={submit} disabled={!input.trim() && !images.length}>Send</button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const ENV_HINT = {
+  azure: 'AZURE_API_ENDPOINT, AZURE_API_KEY, AZURE_API_VERSION, AZURE_API_MODEL',
+  openai: 'OPENAI_API_ENDPOINT, OPENAI_API_KEY, OPENAI_API_MODEL',
+}
+
+function Settings({ settings, onChange, config, configError, onClose }) {
+  const p = settings.provider
+  const c = config?.[p]
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>Settings</h2>
+
+        <label>Provider</label>
+        <select value={p} onChange={(e) => onChange({ ...settings, provider: e.target.value })}>
+          <option value="azure">Azure OpenAI</option>
+          <option value="openai">OpenAI-compatible</option>
+        </select>
+
+        <div className={`status ${c?.ok ? 'ok' : 'bad'}`}>
+          {configError ? configError : !c ? 'Checking…' : c.ok ? (
+            <>Configured via env · endpoint <code>{c.endpoint}</code> · model <code>{c.model}</code></>
+          ) : (
+            <>Missing environment variables: <code>{c.missing.join(', ')}</code></>
+          )}
+        </div>
+
+        <label>System prompt</label>
+        <textarea
+          rows={3}
+          value={settings.systemPrompt}
+          onChange={(e) => onChange({ ...settings, systemPrompt: e.target.value })}
+        />
+
+        <label>Temperature (leave empty to omit)</label>
+        <input
+          value={settings.temperature}
+          onChange={(e) => onChange({ ...settings, temperature: e.target.value })}
+          placeholder="e.g. 0.7"
+        />
+
+        <p className="hint">
+          Endpoint, key and model are read by the server from the environment it was started
+          in ({ENV_HINT[p]}). Optional: {p === 'azure' ? 'AZURE_API_MODELS' : 'OPENAI_API_MODELS'} (comma-separated) adds more choices to the model picker below the chat box. Azure deployments named claude* automatically use Anthropic's Messages API (services.ai.azure.com/anthropic). Restart the server after changing them. Chats are stored on the server as append-only event logs (harness-data/sessions).
+        </p>
+        <div className="row end">
+          <button className="primary" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const inlineImages = async (messages) =>
+  Promise.all(messages.map(async (m) => {
+    if (!m.images?.length) return m
+    const images = await Promise.all(m.images.map(async (u) => {
+      if (u.startsWith('data:')) return u
+      const b = await (await fetch(u)).blob()
+      return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b) })
+    }))
+    return { ...m, images }
+  }))
+
+export default function App() {
+  const [hello, setHello] = useState(null)
+  const [helloError, setHelloError] = useState('')
+  const [sessions, setSessions] = useState([])
+  const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
+  const [settings, setSettings] = useState(() => mergeSettings(load(KEYS.settings, {})))
+  const fileRef = useRef(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [sidebar, setSidebar] = useState(false)
+  const [config, setConfig] = useState(null)
+  const [configError, setConfigError] = useState('')
+  const [sandbox, setSandbox] = useState(null)
+  const [renderers, setRenderers] = useState({})
+  const [oldChats, setOldChats] = useState(() => load(KEYS.convs, []).filter((c) => c.messages?.length))
+  const [notice, setNotice] = useState('')
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const scrollRef = useRef(null)
+  const stickRef = useRef(true)
+
+  const c = config?.[settings.provider]
+  const models = c?.models || []
+  const model = models.includes(settings.models[settings.provider]) ? settings.models[settings.provider] : models[0] || ''
+  const toolsAvailable = !!hello?.tools?.length
+  const agentAvailable = !!hello?.plugins?.some((p) => p.id === 'agent-loop' && p.status === 'loaded')
+
+  const refreshSessions = useCallback(() => api.listSessions().then(setSessions).catch(() => {}), [])
+
+  // ---- boot: kernel hello, provider config, UI contributions from other plugins
+  useEffect(() => {
+    api.hello().then(setHello).catch((e) => setHelloError(e.message))
+    api.llmConfig().then(setConfig).catch((e) => setConfigError(e.message))
+    refreshSessions()
+    api.contributions('ui.renderer').then(async (list) => {
+      const mods = {}
+      for (const r of list) {
+        try { mods[r.data.kind] = await import(/* @vite-ignore */ `/api/assets/${r.plugin}/${r.data.module}`) } catch (e) { console.warn('renderer failed to load', r, e) }
+      }
+      setRenderers(mods)
+    }).catch(() => {})
+    const es = new EventSource(api.globalStreamUrl)
+    let t
+    es.addEventListener('session', () => { clearTimeout(t); t = setTimeout(refreshSessions, 300) })
+    return () => { es.close(); clearTimeout(t) }
+  }, [refreshSessions])
+
+  useEffect(() => {
+    if (!toolsAvailable || settings.tools === 'off') return
+    api.sandboxHealth().then(setSandbox).catch((e) => setSandbox({ ok: false, problems: [e.message] }))
+  }, [toolsAvailable, settings.tools])
+
+  // pick a session once the list is known
+  useEffect(() => {
+    if (!sessions.length && hello) return
+    if (activeId && sessions.some((s) => s.id === activeId)) return
+    if (sessions.length) setActiveId(sessions[0].id)
+    else if (hello) setActiveId(null)
+  }, [sessions, hello, activeId])
+  useEffect(() => { save(KEYS.settings, settings) }, [settings])
+  useEffect(() => { save(KEYS.active, activeId) }, [activeId])
+
+  const { events, live, running, error: sessionError, setRunning } = useSession(activeId)
+  const messages = useMemo(() => fold(events, live, new Set(Object.keys(renderers))), [events, live, renderers])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight
+  }, [messages])
+
+  const active = sessions.find((s) => s.id === activeId)
+  const currentSettings = () => {
+    const s = settingsRef.current
+    return { provider: s.provider, model, effort: s.effort, temperature: s.temperature, tools: s.tools, systemPrompt: s.systemPrompt }
+  }
+
+  async function ensureSession() {
+    if (activeId) return activeId
+    const id = await api.createSession('New chat')
+    setActiveId(id)
+    await refreshSessions()
+    return id
+  }
+
+  async function send(text, images = []) {
+    if ((!text && !images.length) || running) return
+    stickRef.current = true
+    try {
+      const id = await ensureSession()
+      setRunning(true)
+      await api.sendMessage(id, { text, images, settings: currentSettings() })
+      refreshSessions()
+    } catch (e) {
+      setRunning(false)
+      setNotice(e.message)
+    }
+  }
+
+  async function regenerate() {
+    if (running || !activeId) return
+    const lastUser = [...events].reverse().find((e) => e.kind === 'user')
+    if (!lastUser) return
+    try {
+      const id = await api.forkSession(activeId, lastUser.seq, active?.title)
+      await refreshSessions()
+      setActiveId(id)
+      await api.wake(id, currentSettings())
+    } catch (e) { setNotice(e.message) }
+  }
+  const regenRef = useRef()
+  regenRef.current = regenerate
+  const onRegenerate = useCallback(() => regenRef.current(), [])
+  const onStop = useCallback(() => { if (activeId) api.stop(activeId) }, [activeId])
+
+  const onDecide = useCallback((callId, decision) => {
+    api.decide(activeId, callId, { granted: decision !== 'deny', remember: decision === 'always' }).catch((e) => setNotice(e.message))
+  }, [activeId])
+
+  async function addChat() {
+    if (running) return
+    setActiveId(null); setSidebar(false)
+  }
+
+  async function deleteChat(id) {
+    if (running && id === activeId) return
+    try { await api.deleteSession(id) } catch (e) { return setNotice(e.message) }
+    if (id === activeId) setActiveId(null)
+    refreshSessions()
+  }
+
+  async function renameChat(s) {
+    const t = prompt('Rename chat', s.title)
+    if (t?.trim()) { await api.renameSession(s.id, t.trim()); refreshSessions() }
+  }
+
+  async function onImport(e) {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    try {
+      const imported = parseImport(await f.text(), new Set())
+      const { ids } = await api.importChats(imported)
+      await refreshSessions()
+      if (ids[0]) setActiveId(ids[0])
+    } catch (err) { alert('Import failed: ' + err.message) }
+  }
+
+  async function importOld() {
+    try {
+      const { ids } = await api.importChats(oldChats)
+      localStorage.removeItem(KEYS.convs)
+      setOldChats([])
+      await refreshSessions()
+      if (ids[0]) setActiveId(ids[0])
+    } catch (err) { setNotice('Import failed: ' + err.message) }
+  }
+
+  async function exportActive(kind) {
+    if (!active) return
+    const conv = { id: active.id, title: active.title, messages: await inlineImages(messages.filter((m) => !m.draft && ['user', 'assistant', 'tool'].includes(m.role))), updated: Date.now() }
+    if (kind === 'md') exportMarkdown(conv)
+    else exportJson([conv], `${active.title.slice(0, 30)}.json`)
+  }
+
+  const envError = configError || (c && !c.ok
+    ? `Missing environment variables for ${settings.provider === 'azure' ? 'Azure OpenAI' : 'OpenAI-compatible'}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
+    : '')
+
+  return (
+    <div className="app">
+      <aside className={sidebar ? 'open' : ''}>
+        <button className="primary wide" onClick={addChat}>+ New chat</button>
+        <div className="list">
+          {sessions.map((s) => (
+            <div
+              key={s.id}
+              className={`item ${s.id === activeId ? 'active' : ''}`}
+              onClick={() => { if (!running) { setActiveId(s.id); setSidebar(false) } }}
+            >
+              <span className="title" onDoubleClick={() => renameChat(s)} title="Double-click to rename">{s.fork ? '⑂ ' : ''}{s.title}</span>
+              <button className="ghost" onClick={(e) => { e.stopPropagation(); deleteChat(s.id) }} title="Delete">✕</button>
+            </div>
+          ))}
+        </div>
+        <div className="foot">
+          <button className="ghost" onClick={() => setShowSettings(true)}>⚙ Settings</button>
+          <button className="ghost" onClick={() => fileRef.current?.click()} title="Import chats from a JSON export">⬆ Import</button>
+          <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={onImport} />
+        </div>
+      </aside>
+
+      <main>
+        <header>
+          <button className="ghost menu" onClick={() => setSidebar((s) => !s)}>☰</button>
+          <span className="model">
+            {settings.provider === 'azure' ? 'Azure' : 'OpenAI-compatible'} · {model || 'no model'}
+          </span>
+          <span className="spacer" />
+          {active && messages.length > 0 && (
+            <>
+              <a className="ghost-link" href={`/api/sessions/${active.id}/log`} title="Download the raw append-only event log (JSONL)">log</a>
+              <button className="ghost" onClick={() => exportActive('json')} title="Export this chat as JSON">JSON</button>
+              <button className="ghost" onClick={() => exportActive('md')} title="Export this chat as Markdown">MD</button>
+            </>
+          )}
+        </header>
+
+        {(helloError || sessionError) && <div className="banner">⚠ {helloError || sessionError}</div>}
+        {hello && !agentAvailable && <div className="banner">⚠ The agent-loop plugin is not loaded, so chats cannot be answered. Plugin status: {hello.plugins.map((p) => `${p.id}=${p.status}${p.error ? ` (${p.error})` : ''}`).join(', ')}</div>}
+        {envError && <div className="banner">⚠ {envError}</div>}
+        {settings.tools !== 'off' && sandbox && (!sandbox.ok || sandbox.warnings?.length > 0) && (
+          <div className="banner">⚠ Code sandbox: {[...(sandbox.problems || []), ...(sandbox.warnings || [])].join(' ')}</div>
+        )}
+        {settings.tools !== 'off' && hello && !toolsAvailable && <div className="banner">⚠ No tool plugins are loaded.</div>}
+        {oldChats.length > 0 && (
+          <div className="banner info">
+            {oldChats.length} chat{oldChats.length > 1 ? 's' : ''} from this browser's old local storage can be moved to the server.{' '}
+            <button onClick={importOld}>Import them</button> <button className="ghost" onClick={() => setOldChats([])}>Dismiss</button>
+          </div>
+        )}
+        {notice && <div className="banner" onClick={() => setNotice('')}>⚠ {notice} (click to dismiss)</div>}
+
+        <div
+          className="messages"
+          ref={scrollRef}
+          onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}
+        >
+          {messages.length ? (
+            messages.map((m, i) => (
+              <Message key={m.id} m={m} isLast={i === messages.length - 1 || (i === messages.length - 2 && messages[i + 1]?.role === 'banner')} running={running} onRegenerate={onRegenerate} chatId={activeId} onDecide={onDecide} renderers={renderers} />
+            ))
+          ) : (
+            <div className="empty"><h1>How can I help?</h1></div>
+          )}
+        </div>
+
+        <Composer
+          streaming={running}
+          onSend={send}
+          onStop={onStop}
+          models={models}
+          model={model}
+          onModel={(m) => setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } }))}
+          effort={settings.effort}
+          onEffort={(e) => setSettings((s) => ({ ...s, effort: e }))}
+          tools={settings.tools}
+          onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
+          toolsAvailable={toolsAvailable}
+        />
+      </main>
+
+      {showSettings && (
+        <Settings settings={settings} onChange={setSettings} config={config} configError={configError} onClose={() => setShowSettings(false)} />
+      )}
+    </div>
+  )
+}
