@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Build localhost/chat-sandbox:latest.
+#   SANDBOX_BASE_IMAGE   base image (default docker.io/library/node:22-bookworm-slim). A local image is used as-is: nothing is pulled.
+#   SANDBOX_INSTALL      all (default) | none | comma list of apt,pip,npm  — which package installs to run on top of the base
+#   SANDBOX_IMAGE        resulting tag (default localhost/chat-sandbox:latest)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+BASE="${SANDBOX_BASE_IMAGE:-docker.io/library/node:22-bookworm-slim}"
+INSTALL="${SANDBOX_INSTALL:-all}"
+flag() { case ",$INSTALL," in *,all,*|*,$1,*) echo 1 ;; *) echo 0 ;; esac; }
+PULL=()
+if [[ "$BASE" == localhost/* ]] || podman image exists "$BASE" 2>/dev/null; then PULL=(--pull=never); fi
+podman build "${PULL[@]}" \
+  --build-arg "BASE_IMAGE=$BASE" --build-arg "INSTALL_APT=$(flag apt)" --build-arg "INSTALL_PIP=$(flag pip)" --build-arg "INSTALL_NPM=$(flag npm)" \
+  -t "${SANDBOX_IMAGE:-localhost/chat-sandbox:latest}" sandbox/images/sandbox
+bash scripts/sandbox-check.sh "${SANDBOX_IMAGE:-localhost/chat-sandbox:latest}"

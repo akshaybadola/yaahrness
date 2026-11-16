@@ -27,3 +27,18 @@ export function isPrivateIp(ip) {
   if (mapped) return isPrivateIp(mapped[1])
   return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff') || v.startsWith('2001:db8') || v.startsWith('64:ff9b')
 }
+
+// connect to the first address that accepts (the addresses are the ones we validated, never the client's choice)
+export function connectAny(addrs, port) {
+  return new Promise((resolve, reject) => {
+    let i = 0
+    const next = (lastErr) => {
+      if (i >= addrs.length) return reject(lastErr || new Error('no address reachable'))
+      const sock = net.connect({ host: addrs[i++].address, port })
+      sock.once('error', next)
+      sock.once('connect', () => { sock.removeListener('error', next); sock.on('error', () => {}); resolve(sock) })
+    }
+    next()
+  })
+}
+

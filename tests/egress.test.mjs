@@ -115,3 +115,16 @@ test('proxy: refuses to start without secret', async () => {
   const code = await new Promise((r) => p.on('exit', r))
   assert.equal(code, 2)
 })
+
+test('connectAny: falls back across addresses (e.g. localhost resolving to ::1 first on a v4-only server)', async () => {
+  const { connectAny } = await import('../plugins/sandbox-egress/proxy/filter.mjs')
+  const srv = net.createServer((s) => { s.on('error', () => {}); s.end('hi') }).listen(0, '127.0.0.1')
+  await new Promise((r) => srv.once('listening', r))
+  const dead = net.createServer().listen(0, '127.0.0.1'); await new Promise((r) => dead.once('listening', r)); const deadPort = dead.address().port; dead.close()
+  try {
+    const sock = await connectAny([{ address: '::1' }, { address: '127.0.0.1' }], srv.address().port)
+    assert.ok(sock.remoteAddress)
+    sock.destroy()
+    await assert.rejects(connectAny([{ address: '::1' }, { address: '127.0.0.1' }], deadPort))
+  } finally { srv.close() }
+})

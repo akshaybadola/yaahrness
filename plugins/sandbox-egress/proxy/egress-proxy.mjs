@@ -11,7 +11,7 @@ import net from 'node:net'
 import dns from 'node:dns/promises'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { isPrivateIp, matches, parseAllow } from './filter.mjs'
+import { connectAny, isPrivateIp, matches, parseAllow } from './filter.mjs'
 
 const SECRET = process.env.EGRESS_SECRET || ''
 const ALLOW_FILE = process.env.EGRESS_ALLOW_FILE || '/etc/egress/allow.txt'
@@ -41,7 +41,7 @@ async function resolvePublic(host) {
   const addrs = await dns.lookup(host, { all: true })
   if (!addrs.length) throw new Error('no address')
   if (!TEST_ALLOW_PRIVATE && addrs.some((a) => isPrivateIp(a.address))) throw new Error('resolves to a private/internal address')
-  return addrs[0]
+  return addrs // every address was checked; callers try them in order (localhost may be ::1 first, IPv4-only servers, etc.)
 }
 
 function who(req) {
@@ -54,7 +54,7 @@ function who(req) {
   return want.length === got.length && crypto.timingSafeEqual(want, got) ? session : null
 }
 
-// Returns {session, host, port, addr} or sends a refusal and returns null
+// Returns {session, addrs} or sends a refusal and returns null
 async function admit(req, host, port, deny) {
   const session = who(req)
   const base = { method: req.method, host, port }
@@ -62,9 +62,9 @@ async function admit(req, host, port, deny) {
   if (!PORTS.has(port)) { log({ ...base, session, verdict: 'deny', reason: 'port' }); deny(403, `Port ${port} is not allowed`); return null }
   if (!isAllowedHost(host)) { log({ ...base, session, verdict: 'deny', reason: 'not-allowlisted' }); deny(403, `Host ${host} is not on the egress allowlist`); return null }
   try {
-    const addr = await resolvePublic(host)
+    const addrs = await resolvePublic(host)
     log({ ...base, session, verdict: 'allow' })
-    return { session, addr }
+    return { session, addrs }
   } catch (e) { log({ ...base, session, verdict: 'deny', reason: e.message }); deny(403, e.message); return null }
 }
 
@@ -78,11 +78,15 @@ const server = http.createServer(async (req, res) => {
   if (!ok) return
   const headers = { ...req.headers }
   delete headers['proxy-authorization']; delete headers['proxy-connection']
-  const up = http.request({ host: ok.addr.address, port, method: req.method, path: u.pathname + u.search, headers: { ...headers, host: u.host } }, (r) => {
+  let sock
+  try { sock = await connectAny(ok.addrs, port) } catch { res.writeHead(502); return res.end('upstream unreachable\n') }
+  const agent = new http.Agent({ keepAlive: false }) // one connection per request: no cross-host socket reuse
+  agent.createConnection = () => sock
+  const up = http.request({ agent, method: req.method, path: u.pathname + u.search, headers: { ...headers, host: u.host } }, (r) => {
     res.writeHead(r.statusCode, r.headers); r.pipe(res)
   })
   up.setTimeout(60_000, () => up.destroy())
-  up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
+  up.on('error', (e) => { if (!res.headersSent) res.writeHead(502); res.end() })
   req.pipe(up)
 })
 
@@ -94,12 +98,12 @@ server.on('connect', async (req, client, head) => {
   if (!m) return deny(400, 'Bad request')
   const ok = await admit(req, m[1], Number(m[2]), deny)
   if (!ok) return
+  let up
+  try { up = await connectAny(ok.addrs, Number(m[2])) } catch { return deny(502, 'Bad gateway') }
   conns++
-  const up = net.connect({ host: ok.addr.address, port: Number(m[2]) }, () => {
-    client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-    if (head?.length) up.write(head)
-    up.pipe(client); client.pipe(up)
-  })
+  client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+  if (head?.length) up.write(head)
+  up.pipe(client); client.pipe(up)
   const end = () => { client.destroy(); up.destroy() }
   up.setTimeout(300_000, end); client.setTimeout(300_000, end)
   up.on('error', () => { deny(502, 'Bad gateway'); end() })

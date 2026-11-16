@@ -18,6 +18,8 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     export AZURE_API_ENDPOINT=https://<res>.openai.azure.com AZURE_API_KEY=... AZURE_API_VERSION=2024-10-21 AZURE_API_MODEL=<deployment>
     #   or OPENAI_API_ENDPOINT / OPENAI_API_KEY / OPENAI_API_MODEL ;  optional *_API_MODELS (comma list), AZURE_ANTHROPIC_*
     npm run sandbox:build    # once: the single sandbox image (Python 3, Node 22, React/esbuild, git, curl …)
+    #   low bandwidth? reuse a local image:  SANDBOX_BASE_IMAGE=localhost/some-image SANDBOX_INSTALL=none npm run sandbox:build
+    #   then `npm run sandbox:check` tells you what that image is missing (details: plugins/sandbox-podman/README.md)
     npm run dev              # Vite + kernel at /api        (or: npm run build && npm start  → http://127.0.0.1:8787)
 
 State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `blobs/`, `workspaces/`, `plugins/<id>/`.
@@ -38,4 +40,6 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)
     tests/e2e/run-ui.sh                # browser end-to-end (Playwright + Chromium), mock LLM
+    REAL_PODMAN=1 npm run test:podman  # the same boundaries against real rootless Podman (isolation, timeout/stop, egress proxy over an internal network)
+    REAL_PODMAN=1 REAL_PODMAN_NET=1 npm run test:podman   # + one tiny HTTPS HEAD to pypi.org through the proxy
 The stub runs commands on the host without isolation: it tests the plumbing, not the sandbox. See "Not verified" in `docs/SANDBOX_CONTRACT.md`.

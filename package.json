@@ -7,9 +7,11 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "sandbox:build": "podman build -t localhost/chat-sandbox:latest sandbox/images/sandbox",
+    "sandbox:build": "bash scripts/sandbox-build.sh",
     "test": "REPO=$PWD node --test tests/*.test.mjs",
-    "start": "node kernel/serve.js"
+    "start": "node kernel/serve.js",
+    "sandbox:check": "bash scripts/sandbox-check.sh",
+    "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs"
   },
   "dependencies": {
     "highlight.js": "^11.12.0",

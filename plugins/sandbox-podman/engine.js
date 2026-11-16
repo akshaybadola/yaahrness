@@ -24,6 +24,7 @@ export function configFrom(env, over = {}) {
     pids: num(env.SANDBOX_PIDS, 512),
     network: env.SANDBOX_NETWORK || 'auto', // auto | none | egress   (never "open")
     userns: env.SANDBOX_USERNS ?? 'keep-id', // '' disables
+    init: env.SANDBOX_INIT || 'tini', // tini (in the image) | podman (podman --init; image needs no tini) | none
     timeoutMs: num(env.SANDBOX_TIMEOUT_MS, 60_000),
     maxTimeoutMs: num(env.SANDBOX_MAX_TIMEOUT_MS, 600_000),
     maxOutput: num(env.SANDBOX_MAX_OUTPUT, 64 * 1024), // per stream
@@ -121,12 +122,13 @@ export function createEngine(cfg, { egress } = {}) {
         `--pids-limit=${cfg.pids}`, `--memory=${cfg.memory}`, `--memory-swap=${cfg.memory}`, `--cpus=${cfg.cpus}`,
         '--ulimit=fsize=1073741824', '--ulimit=nofile=1024',
         ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
+        ...(cfg.init === 'podman' ? ['--init'] : []),
         `--volume=${dir}:/work:rw,Z`, '--workdir=/work',
         '--env=HOME=/work/.home', '--env=PIP_USER=1', '--env=PIP_BREAK_SYSTEM_PACKAGES=1', '--env=PYTHONUSERBASE=/work/.home/.local',
         '--env=NPM_CONFIG_PREFIX=/work/.home/.npm-global', '--env=NPM_CONFIG_CACHE=/work/.home/.npm', '--env=PYTHONDONTWRITEBYTECODE=1', '--env=MPLBACKEND=Agg',
         '--env=PATH=/work/.home/.local/bin:/work/.home/.npm-global/bin:/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         ...netEnv,
-        cfg.image, 'tini', '--', 'sleep', 'infinity',
+        cfg.image, ...(cfg.init === 'tini' ? ['tini', '--'] : []), 'sleep', 'infinity',
       ]
       const r = await podmanOnce(args, 60_000)
       if (r.code !== 0) throw new Error(`Could not start the sandbox container: ${r.out.trim().split('\n').pop()}`)
