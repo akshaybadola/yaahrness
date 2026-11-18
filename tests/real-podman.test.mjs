@@ -62,7 +62,7 @@ test(
       b.kernel.tools.policies = []
       const s = newSession(b)
       const out = async (cmd) => (await run(b, s, 'bash', { command: cmd })).content
-      assert.equal((await out('id -u')).match(/\d+/)[0], String(process.getuid()), 'not root')
+      assert.equal((await out('id -u')).match(/^\d+/m)[0], String(process.getuid()), 'not root')
       assert.match(
         await out('touch /etc/x 2>&1; echo rc=$?'),
         /rc=[1-9]|Read-only|denied/i,
@@ -137,8 +137,12 @@ test(
   { skip },
   async () => {
     const b = await boot({
-      plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
-      env: { SANDBOX_NETWORK: 'auto', SANDBOX_TIMEOUT_MS: '45000' },
+        plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
+        env: {
+            SANDBOX_NETWORK: 'auto',
+            SANDBOX_TIMEOUT_MS: '45000',
+            SANDBOX_EGRESS_MOUNT_OPTS: 'ro,z',
+        },
     })
     try {
       b.kernel.tools.policies = []
