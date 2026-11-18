@@ -1,5 +1,9 @@
-// Bundles a React component (default export, or named `App`) into one self-contained HTML file.
-// usage: node bundle-react.mjs <entry.tsx> <out.html>
+/**
+ * Bundles a React component (default export, or named `App`) into one self-contained HTML file.
+ *
+ * Example:
+ *   node bundle-react.mjs App.tsx preview.html     # then open preview.html
+ */
 import { build } from 'esbuild'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,7 +23,12 @@ else createRoot(el).render(React.createElement(Component))
 
 try {
   const result = await build({
-    stdin: { contents: harness, resolveDir: path.dirname(entryAbs), loader: 'tsx', sourcefile: 'harness.tsx' },
+    stdin: {
+      contents: harness,
+      resolveDir: path.dirname(entryAbs),
+      loader: 'tsx',
+      sourcefile: 'harness.tsx',
+    },
     bundle: true,
     write: false,
     format: 'iife',
@@ -36,7 +45,9 @@ try {
 <script>addEventListener('error',function(e){var p=document.createElement('pre');p.style.cssText='color:#c00;white-space:pre-wrap';p.textContent=String(e.message);document.body.appendChild(p)})</script>
 <script>${js}</script></body></html>`
   fs.writeFileSync(out, html)
-  console.log(`Bundled ${path.basename(entry)} -> ${path.basename(out)} (${(html.length / 1024).toFixed(0)} KB)`)
+  console.log(
+    `Bundled ${path.basename(entry)} -> ${path.basename(out)} (${(html.length / 1024).toFixed(0)} KB)`,
+  )
 } catch {
   process.exit(1) // esbuild already printed the errors
 }

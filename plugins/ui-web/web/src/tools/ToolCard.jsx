@@ -1,8 +1,22 @@
+/**
+ * Card for one tool call: arguments or code, status, approval buttons, live output and the files
+ * the tool wrote (images, HTML previews in a sandboxed iframe, downloads).
+ *
+ * Example:
+ *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always') => ...} />
+ */
 import { memo } from 'react'
 import Markdown from '../Markdown.jsx'
 import { fileUrl } from '../api.js'
 
-const LANG = { python: 'python', js: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', react: 'tsx' }
+const LANG = {
+  python: 'python',
+  js: 'javascript',
+  jsx: 'jsx',
+  ts: 'typescript',
+  tsx: 'tsx',
+  react: 'tsx',
+}
 const STATUS = {
   pending: 'Waiting for approval',
   running: 'Running…',
@@ -13,15 +27,28 @@ const STATUS = {
   interrupted: 'Interrupted',
 }
 
-// A fence longer than any backtick run inside the code, so the code can't break out of it.
+/**
+ * Markdown code fence that is longer than any backtick run inside the code, so the code cannot
+ * break out of it.
+ *
+ * @param {string} lang
+ * @param {string} code
+ * @returns {string}
+ */
 const fence = (lang, code) => {
   const longest = Math.max(2, ...(code.match(/`+/g) || []).map((s) => s.length))
   const f = '`'.repeat(longest + 1)
   return `${f}${lang}\n${code}\n${f}`
 }
 
+/** Human readable file size. */
 const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`)
 
+/**
+ * The files a tool wrote: images inline, HTML in a sandboxed iframe, everything else as a link.
+ *
+ * @param {{files: {path: string, mime?: string, size: number}[], chatId: string}} props
+ */
 function Files({ files, chatId }) {
   return (
     <div className="tool-files">
@@ -39,10 +66,17 @@ function Files({ files, chatId }) {
             <div key={f.path} className="preview">
               <div className="preview-head">
                 <span>{f.path}</span>
-                <a href={url} target="_blank" rel="noreferrer">open ↗</a>
+                <a href={url} target="_blank" rel="noreferrer">
+                  open ↗
+                </a>
               </div>
               {/* untrusted code: opaque origin (sandbox) and the server adds a CSP with no network */}
-              <iframe title={f.path} sandbox="allow-scripts" referrerPolicy="no-referrer" src={url} />
+              <iframe
+                title={f.path}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                src={url}
+              />
             </div>
           )
         }
@@ -56,31 +90,59 @@ function Files({ files, chatId }) {
   )
 }
 
+/**
+ * Render a tool message.
+ *
+ * @param {{m: object, chatId: string, onDecide: (callId: string, choice: string) => void}} props
+ */
 export default memo(function ToolCard({ m, chatId, onDecide }) {
   const code = typeof m.args?.code === 'string' ? m.args.code : null
   const lang = LANG[m.args?.language] || ''
   const detail =
     m.status === 'done' || m.status === 'error'
-      ? [m.exitCode != null ? `exit ${m.exitCode}` : null, m.durationMs != null ? `${(m.durationMs / 1000).toFixed(1)}s` : null].filter(Boolean).join(' · ')
+      ? [
+          m.exitCode != null ? `exit ${m.exitCode}` : null,
+          m.durationMs != null ? `${(m.durationMs / 1000).toFixed(1)}s` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
       : ''
   return (
     <div className={`tool ${m.status}`}>
       <div className="tool-head">
-        <span>🛠 {m.name}{m.args?.language ? ` · ${m.args.language}` : ''}</span>
-        <span className="chip">{STATUS[m.status] || m.status}{detail ? ` · ${detail}` : ''}</span>
+        <span>
+          🛠 {m.name}
+          {m.args?.language ? ` · ${m.args.language}` : ''}
+        </span>
+        <span className="chip">
+          {STATUS[m.status] || m.status}
+          {detail ? ` · ${detail}` : ''}
+        </span>
       </div>
 
       <details open={m.status === 'pending' || m.status === 'running'}>
         <summary>{code ? 'Code' : 'Arguments'}</summary>
-        <Markdown>{code ? fence(lang, code) : fence('json', JSON.stringify(m.args ?? {}, null, 2))}</Markdown>
+        <Markdown>
+          {code ? fence(lang, code) : fence('json', JSON.stringify(m.args ?? {}, null, 2))}
+        </Markdown>
       </details>
 
       {m.status === 'pending' && (
         <div className="tool-actions">
           {m.approvalReason && <span className="tool-note">{m.approvalReason}</span>}
-          <button className="primary" onClick={() => onDecide(m.toolCallId, 'run')}>{m.tier === 'APPROVE' ? 'Approve' : 'Run in sandbox'}</button>
+          <button className="primary" onClick={() => onDecide(m.toolCallId, 'run')}>
+            {m.tier === 'APPROVE' ? 'Approve' : 'Run in sandbox'}
+          </button>
           <button onClick={() => onDecide(m.toolCallId, 'deny')}>Deny</button>
-          {m.tier !== 'APPROVE' && <button className="ghost" onClick={() => onDecide(m.toolCallId, 'always')} title={`Allow ${m.name} for the rest of this chat without asking`}>Always allow</button>}
+          {m.tier !== 'APPROVE' && (
+            <button
+              className="ghost"
+              onClick={() => onDecide(m.toolCallId, 'always')}
+              title={`Allow ${m.name} for the rest of this chat without asking`}
+            >
+              Always allow
+            </button>
+          )}
         </div>
       )}
 
@@ -90,9 +152,12 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
           {m.stderr && <span className="stderr">{m.stderr}</span>}
         </pre>
       )}
-      {!m.stdout && !m.stderr && m.status !== 'pending' && m.status !== 'running' && m.content && m.status !== 'done' && (
-        <div className="tool-note">{m.content}</div>
-      )}
+      {!m.stdout &&
+        !m.stderr &&
+        m.status !== 'pending' &&
+        m.status !== 'running' &&
+        m.content &&
+        m.status !== 'done' && <div className="tool-note">{m.content}</div>}
       {m.files?.length > 0 && <Files files={m.files} chatId={m.session || chatId} />}
     </div>
   )

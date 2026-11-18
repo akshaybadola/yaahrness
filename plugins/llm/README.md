@@ -13,3 +13,15 @@ Chat-completion provider access (Azure OpenAI, OpenAI, Claude on Azure) as the s
 | files | – | |
 
 Replace it by writing another plugin that `provides: ["llm"]` with the same `stream` contract (a test plugin does exactly that: `tests/fixtures/plugins/fake-llm`).
+
+## Example
+```js
+const llm = k.services.get("llm")
+for await (const d of llm.stream({ provider: "azure", messages: [{ role: "user", content: "hi" }], signal })) {
+  if (d.toolCalls) break              // final item
+  process.stdout.write(d.content)     // text deltas
+}
+```
+```
+GET /api/llm/config  ->  {"azure":{"ok":true,"model":"gpt-x","models":["gpt-x"]}, "openai":{"ok":false,"missing":["OPENAI_API_KEY"]}}
+```

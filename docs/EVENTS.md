@@ -40,3 +40,13 @@ Delivered as `event: ephemeral` with `{ session, type, data, ts }`:
 | `delta` | `{ stream, text, reasoning }` | agent-loop (streaming reply; the final `assistant` event has the same `stream`) |
 | `progress` | `{ call_id, stream:'stdout'\|'stderr', text }` | tool `ctx.emit` / process plugins |
 | `run` | `{ state:'started'\|'finished' }` | agent-loop |
+
+## Example
+A short session as it appears in `harness-data/sessions/<id>.jsonl` (one JSON object per line, trimmed):
+```json
+{"seq":1,"kind":"session","payload":{"title":"Demo"},"actor":"user"}
+{"seq":2,"kind":"user","payload":{"text":"run 1+1","settings":{"tools":"auto"}},"actor":"user"}
+{"seq":3,"kind":"assistant","payload":{"text":"","tool_calls":[{"id":"c1","name":"run_code","args":{"language":"python","code":"print(1+1)"}}]},"actor":"agent"}
+{"seq":4,"kind":"tool_call","payload":{"call_id":"c1","name":"run_code","tier":"ACT"},"actor":"agent"}
+{"seq":5,"kind":"tool_result","payload":{"call_id":"c1","ok":true,"content":"exit code: 0\n--- stdout ---\n2"},"actor":"system"}
+```

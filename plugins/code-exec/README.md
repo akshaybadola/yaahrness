@@ -16,3 +16,10 @@ Gives the agent the sandbox: `run_code` (python, js, jsx, ts, tsx, react) and `b
 | files | `runtimes.json` | language → file name + argv |
 
 `react` bundles the component with esbuild into one HTML file in `/work`; the UI shows it in a sandboxed iframe.
+
+## Example
+```
+run_code {"language":"python","code":"import matplotlib.pyplot as plt\nplt.plot([1,2,3])\nplt.savefig(\"p.png\")"}
+  -> "exit code: 0 ... --- files written/changed in /work ---\np.png (12345 bytes)"
+bash     {"command":"pip install requests && python -c \"import requests\""}
+```

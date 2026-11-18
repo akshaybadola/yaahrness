@@ -1,43 +1,137 @@
-// Browser-side client for the kernel API (docs/KERNEL_HTTP_API.md) and the plugins this UI uses.
+/**
+ * Browser-side client for the kernel API (docs/KERNEL_HTTP_API.md) and the plugins this UI uses.
+ *
+ * Example:
+ *   await hello()                                   // fetches the API token, must be called first
+ *   const id = await createSession('My chat')
+ *   await sendMessage(id, { text: 'hi', settings: { tools: 'off' } })
+ *   new EventSource(streamUrl(id, 0))               // live events
+ */
 let token = ''
-const json = async (res) => {
+
+/**
+ * Parse a JSON response, turning error responses into thrown Errors with the server's message.
+ *
+ * @param {Response} res
+ * @returns {Promise<any>}
+ */
+async function json(res) {
   if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) {
-    let msg = ''
-    try { msg = (await res.json()).error?.message } catch {}
-    throw new Error(msg || `${res.status} ${res.statusText}`)
+    let message = ''
+    try {
+      message = (await res.json()).error?.message
+    } catch {
+      message = ''
+    }
+    throw new Error(message || `${res.status} ${res.statusText}`)
   }
   return res.json()
 }
-const post = (url, body, method = 'POST') =>
-  fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-harness-token': token }, body: body === undefined ? undefined : JSON.stringify(body) }).then(json)
 
+/**
+ * Send a JSON request with the API token.
+ *
+ * @param {string} url
+ * @param {object} [body]
+ * @param {string} [method]
+ * @returns {Promise<any>}
+ */
+function post(url, body, method = 'POST') {
+  return fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'x-harness-token': token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).then(json)
+}
+
+/**
+ * Contact the kernel and remember the API token it hands out.
+ *
+ * @returns {Promise<object>} the /hello payload (plugins, tools, services)
+ * @throws {Error} when the API is not reachable
+ */
 export async function hello() {
   const res = await fetch('/api/hello').catch(() => null)
-  if (!res || !res.ok || !(res.headers.get('content-type') || '').includes('json')) throw new Error('Cannot reach /api/hello — start the app with `npm run dev`, `npm run preview` or `npm start`.')
-  const h = await res.json()
-  token = h.token
-  return h
+  if (!res || !res.ok || !(res.headers.get('content-type') || '').includes('json')) {
+    throw new Error(
+      'Cannot reach /api/hello — start the app with `npm run dev`, `npm run preview` or `npm start`.',
+    )
+  }
+  const info = await res.json()
+  token = info.token
+  return info
 }
-export const getToken = () => token
-export const llmConfig = () => fetch('/api/llm/config').then(json)
-export const sandboxHealth = () => fetch('/api/code-exec/health').then(json)
-export const contributions = (point) => fetch(`/api/contributions?point=${encodeURIComponent(point)}`).then(json).then((j) => j.contributions)
 
-export const listSessions = () => fetch('/api/sessions').then(json).then((j) => j.sessions)
+/** The current API token (needed for URLs that cannot carry headers, like images). */
+export const getToken = () => token
+
+/** Which LLM providers are configured on the server. */
+export const llmConfig = () => fetch('/api/llm/config').then(json)
+
+/** Sandbox health (backend, problems, warnings). */
+export const sandboxHealth = () => fetch('/api/code-exec/health').then(json)
+
+/** Contributions other plugins declared for an extension point (e.g. "ui.renderer"). */
+export const contributions = (point) =>
+  fetch(`/api/contributions?point=${encodeURIComponent(point)}`)
+    .then(json)
+    .then((j) => j.contributions)
+
+/** All sessions, newest activity first. */
+export const listSessions = () =>
+  fetch('/api/sessions')
+    .then(json)
+    .then((j) => j.sessions)
+
+/** Create a session and return its id. */
 export const createSession = (title) => post('/api/sessions', { title }).then((j) => j.id)
+
+/** Delete a session. */
 export const deleteSession = (id) => post(`/api/sessions/${id}`, undefined, 'DELETE')
+
+/** Change a session's title. */
 export const renameSession = (id, title) => post(`/api/sessions/${id}/title`, { title })
-export const getEvents = (id, since = 0) => fetch(`/api/sessions/${id}/events?since=${since}`).then(json)
-export const forkSession = (id, at, title) => post(`/api/sessions/${id}/fork`, { at, title }).then((j) => j.id)
+
+/** Events of a session after a sequence number. */
+export const getEvents = (id, since = 0) =>
+  fetch(`/api/sessions/${id}/events?since=${since}`).then(json)
+
+/** Fork a session at an event and return the new session id. */
+export const forkSession = (id, at, title) =>
+  post(`/api/sessions/${id}/fork`, { at, title }).then((j) => j.id)
+
+/** Send a user message ({text, images, settings}) and start the agent. */
 export const sendMessage = (id, body) => post(`/api/agent-loop/sessions/${id}/message`, body)
+
+/** Run the agent again without a new user message. */
 export const wake = (id, settings) => post(`/api/agent-loop/sessions/${id}/wake`, { settings })
+
+/** Cancel the agent's current run. */
 export const stop = (id) => post(`/api/agent-loop/sessions/${id}/stop`, {})
-export const agentStatus = (id) => fetch(`/api/agent-loop/sessions/${id}/status`).then(json).catch(() => ({ running: false }))
-export const decide = (session, callId, body) => post(`/api/approvals/${encodeURIComponent(callId)}`, { session, ...body })
+
+/** Is the agent running in this session? */
+export const agentStatus = (id) =>
+  fetch(`/api/agent-loop/sessions/${id}/status`)
+    .then(json)
+    .catch(() => ({ running: false }))
+
+/** Answer a pending tool approval ({granted, remember, reason}). */
+export const decide = (session, callId, body) =>
+  post(`/api/approvals/${encodeURIComponent(callId)}`, { session, ...body })
+
+/** Import old chats (localStorage or JSON export) as sessions. */
 export const importChats = (conversations) => post('/api/ui-web/import', { conversations })
 
+/** URL of a file the sandbox wrote (includes the token because <img>/<iframe> cannot send headers). */
 export const fileUrl = (session, path) =>
   `/api/code-exec/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`
-export const blobUrl = (b) => `/api/blobs/${b.blob}?mime=${encodeURIComponent(b.mime)}&token=${encodeURIComponent(token)}`
+
+/** URL of a stored blob (an image attached to a message). */
+export const blobUrl = (b) =>
+  `/api/blobs/${b.blob}?mime=${encodeURIComponent(b.mime)}&token=${encodeURIComponent(token)}`
+
+/** URL of a session's live event stream (resumes after `since`). */
 export const streamUrl = (id, since) => `/api/sessions/${id}/stream?since=${since}`
+
+/** URL of the global "something changed" stream used to refresh the session list. */
 export const globalStreamUrl = '/api/stream'

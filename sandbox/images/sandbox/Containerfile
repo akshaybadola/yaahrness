@@ -8,6 +8,8 @@ FROM ${BASE_IMAGE}
 ARG INSTALL_APT=1
 ARG INSTALL_PIP=1
 ARG INSTALL_NPM=1
+# Root is used ONLY for the build steps below. At run time the plugin starts the container with --user=<your uid>:<gid>
+# (+ --userns=keep-id), so nothing the agent runs is root, even inside the container.
 USER root
 RUN if [ "$INSTALL_APT" = 1 ]; then \
       apt-get update && apt-get install -y --no-install-recommends \

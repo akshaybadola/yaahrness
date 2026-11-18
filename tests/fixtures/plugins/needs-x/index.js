@@ -1,1 +1,10 @@
-export default { setup() {} }
+/**
+ * Test fixture: a plugin that requires a service nobody provides, so it must fail to load.
+ *
+ * Example:
+ *   boot({ plugins: ['needs-x'] })   // status "failed": requires service "x"
+ */
+export default {
+  /** Does nothing: the interesting part is its manifest, which requires a missing service. */
+  setup() {},
+}

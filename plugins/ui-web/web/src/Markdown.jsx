@@ -1,3 +1,11 @@
+/**
+ * Markdown renderer with GitHub tables, math (KaTeX), syntax highlighting and a copy button on
+ * code blocks.
+ *
+ * Example:
+ *   <Markdown>{'**bold** and $E=mc^2$'}</Markdown>
+ *   <Markdown breaks>{userTypedText}</Markdown>     // keeps single newlines
+ */
 import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,6 +17,11 @@ import 'katex/dist/katex.min.css'
 import 'highlight.js/styles/github-dark.css'
 import { nodeText, normalizeMath } from './markdown.js'
 
+/**
+ * A `<pre>` replacement that shows the language and a copy button.
+ *
+ * @param {{children: any}} props  the <code> element produced by the highlighter
+ */
 function CodeBlock({ children }) {
   const [copied, setCopied] = useState(false)
   const lang = /language-([\w-]+)/.exec(children?.props?.className || '')?.[1]
@@ -38,7 +51,11 @@ const REHYPE = [
   [rehypeHighlight, { ignoreMissing: true }],
 ]
 
-// breaks=true keeps single newlines (for what the user types with Shift+Enter)
+/**
+ * Render Markdown text. `breaks` keeps single newlines (for what the user types with Shift+Enter).
+ *
+ * @param {{children: string, breaks?: boolean}} props
+ */
 export default memo(function Markdown({ children, breaks = false }) {
   return (
     <ReactMarkdown

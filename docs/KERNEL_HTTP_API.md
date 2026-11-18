@@ -35,3 +35,13 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
 | `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
 | `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |
+
+## Example
+```bash
+TOKEN=$(curl -s localhost:8787/api/hello | jq -r .token)            # reads need no token, writes do
+ID=$(curl -s -X POST localhost:8787/api/sessions -H "x-harness-token: $TOKEN" \
+       -H 'content-type: application/json' -d '{"title":"demo"}' | jq -r .id)
+curl -s -X POST localhost:8787/api/agent-loop/sessions/$ID/message -H "x-harness-token: $TOKEN" \
+     -H 'content-type: application/json' -d '{"text":"hello"}'      # 202 {"seq":2}
+curl -N localhost:8787/api/sessions/$ID/stream                      # server-sent events
+```

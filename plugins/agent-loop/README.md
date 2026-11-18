@@ -17,3 +17,13 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 | lifecycle | `session.deleted` | stops a running agent |
 | settings (per message) | `provider, model, effort, temperature, tools: off\|ask\|auto, systemPrompt` | recorded on the `user` event; `approvals` reads `tools` |
 | files | – | |
+
+## Example
+```
+POST /api/agent-loop/sessions/<id>/message   {"text":"list the files","settings":{"tools":"auto"}}   -> 202
+POST /api/agent-loop/sessions/<id>/stop      {}                                                      -> cancels the run
+```
+```js
+const { done } = k.services.get("agent").wake(sessionId, { provider: "azure", tools: "ask" })
+await done
+```

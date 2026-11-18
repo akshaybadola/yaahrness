@@ -1,18 +1,39 @@
+/**
+ * Vite config: builds the web UI (plugins/ui-web/web) and mounts the kernel's HTTP API at /api for
+ * both `vite` (dev) and `vite preview`.
+ *
+ * Example:
+ *   npm run dev       # UI with hot reload at http://localhost:5173, API at /api
+ *   npm run build     # writes dist/ (served by `npm start` through the ui-web plugin)
+ */
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
 import { createKernel } from './kernel/index.js'
 
-// The kernel's HTTP API is mounted at /api for both `vite` (dev) and `vite preview`.
-// The web UI is the ui-web plugin: its sources live in plugins/ui-web/web.
+/**
+ * Vite plugin that starts the kernel and mounts its API at /api.
+ *
+ * @returns {import('vite').Plugin}
+ */
 const kernelApi = () => {
   let kernel
   const ready = createKernel({ root: process.cwd() }).then((k) => (kernel = k))
-  const mw = async (req, res, next) => { await ready; return kernel.handler(req, res, next) }
+  /** Wait for the kernel to be ready, then let it handle the request. */
+  const mw = async (req, res, next) => {
+    await ready
+    return kernel.handler(req, res, next)
+  }
   return {
     name: 'harness-kernel',
-    configureServer(s) { s.middlewares.use('/api', mw) },
-    configurePreviewServer(s) { s.middlewares.use('/api', mw) },
+    /** Dev server: mount the API. */
+    configureServer(s) {
+      s.middlewares.use('/api', mw)
+    },
+    /** Preview server: mount the API. */
+    configurePreviewServer(s) {
+      s.middlewares.use('/api', mw)
+    },
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "id": "sandbox-egress",
-  "version": "1.0.0",
-  "description": "Outbound network for the sandbox via an allowlist proxy on a Podman internal network. The sandbox itself has no route out; only allowlisted domains are reachable, through the proxy.",
+  "version": "2.0.0",
+  "description": "Outbound network for the sandbox through a per-session allowlist proxy on a unix socket. The sandbox itself has no network at all (--network=none); a small forwarder inside it bridges 127.0.0.1:3128 to the socket.",
   "runtime": "node",
   "entry": "index.js",
   "provides": ["egress"]

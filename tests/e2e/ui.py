@@ -1,116 +1,267 @@
-import os, subprocess
+"""Browser end-to-end test of the chat UI (Playwright, Python).
+
+It drives the real app (served by `vite preview`) against a mock LLM and the podman stub, and checks
+the user-visible behaviour: tool approval, sandboxed previews, stop, reload, regenerate.
+Started by tests/e2e/run-ui.sh, which sets the environment variables below.
+
+Example:
+    bash tests/e2e/run-ui.sh        # prints PASS/FAIL lines, exit code 1 on any failure
+
+Environment: UI_PORT (preview server port), HARNESS_HOME (kernel data dir), SHOTS (screenshot dir),
+CHROME (optional path to a Chromium/Chrome binary).
+"""
+
+import os
+import subprocess
+
 from playwright.sync_api import sync_playwright
-PORT = os.environ.get('UI_PORT', '4182'); HOME = os.environ.get('HARNESS_HOME', '')
-SHOTS = os.environ.get('SHOTS', '/tmp')
+
+PORT = os.environ.get("UI_PORT", "4182")
+HOME = os.environ.get("HARNESS_HOME", "")
+SHOTS = os.environ.get("SHOTS", "/tmp")
 fails = []
-def ok(n, c, x=''):
-    print('PASS' if c else 'FAIL', n, x)
-    if not c: fails.append(n)
 
-with sync_playwright() as p:
-    b = p.chromium.launch(**({'executable_path': os.environ['CHROME']} if os.environ.get('CHROME') else {}), headless=True, args=['--no-sandbox'])
-    pg = b.new_page(viewport={'width': 1100, 'height': 900})
-    errs = []; pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.on('response', lambda r: errs.append(f'{r.status} {r.url}') if r.status >= 400 else None)
-    pg.goto(f'http://localhost:{PORT}/'); pg.wait_for_selector('select.pick option', state='attached')
-    pg.wait_for_function("(()=>{const s=document.querySelector('select[title*=\"Podman\"]');return s&&!s.disabled})()")
-    tools_sel = pg.locator('select[title*="Podman"]')
-    def send(t):
-        pg.fill('textarea', t); pg.click('button:has-text("Send")')
-    def reply_has(txt): pg.wait_for_function("t=>[...document.querySelectorAll('.msg.assistant')].some(e=>e.innerText.includes(t))", arg=txt, timeout=20000)
 
-    # 0) plain chat without tools
-    send('hello there'); reply_has('No tool needed')
-    ok('plain chat answered via the server-side agent loop', True)
+def check(name, condition, detail=""):
+    """Print PASS/FAIL for one assertion and remember failures.
 
-    # 1) ask mode: approve
-    tools_sel.select_option('ask')
-    send('make a plot')
-    pg.wait_for_selector('.tool.pending')
-    ok('pending card shows code + buttons', pg.locator('button:has-text("Run in sandbox")').count() == 1)
-    pg.screenshot(path=f'{SHOTS}/s1_pending.png')
-    pg.click('button:has-text("Run in sandbox")')
-    pg.wait_for_selector('.tool.done img', timeout=20000)
-    pg.wait_for_selector('.msg.assistant .katex', timeout=10000)
-    loaded = pg.evaluate("()=>{const i=document.querySelector('.tool.done img');return [i.complete,i.naturalWidth,i.naturalHeight]}")
-    ok('plot image served & rendered', loaded[0] and loaded[1] == 320, str(loaded))
-    ok('stdout shown', 'saved plot.png' in pg.inner_text('.tool-out'))
-    pg.screenshot(path=f'{SHOTS}/s2_done.png')
+    Example: check("plot rendered", width == 320, str(width))
+    """
+    print("PASS" if condition else "FAIL", name, detail)
+    if not condition:
+        fails.append(name)
 
-    # 2) auto mode: React preview that actually runs
-    tools_sel.select_option('auto')
-    send('build a react counter')
-    pg.wait_for_selector('.preview iframe', timeout=20000)
-    fr = pg.frame_locator('.preview iframe')
-    fr.locator('#b').wait_for(timeout=10000)
-    fr.locator('#b').click(); fr.locator('#b').click()
-    ok('react preview runs inside sandboxed iframe', 'clicked 2' in fr.locator('#b').inner_text())
-    ok('iframe is sandboxed', pg.get_attribute('.preview iframe', 'sandbox') == 'allow-scripts')
-    probe = pg.evaluate("""()=>{const f=document.querySelector('.preview iframe');try{f.contentWindow.localStorage.getItem('x');return 'LEAK'}catch(e){return 'blocked:'+e.name}}""")
-    ok('preview cannot reach parent origin storage', probe.startswith('blocked'), probe)
 
-    # 3) bash tool
-    send('use the shell please')
-    pg.wait_for_function("[...document.querySelectorAll('.tool')].some(e=>e.innerText.includes('bash') && e.innerText.includes('from-bash'))", timeout=20000)
-    ok('bash tool ran, output shown', True)
+def count_processes(pattern):
+    """Count running processes whose command line matches a pattern (pgrep -fc).
 
-    # 4) failing program
-    send('please break it')
-    pg.wait_for_selector('.tool.error', timeout=20000)
-    reply_has('ValueError')
-    ok('error card + model sees failure', 'boom' in pg.inner_text('.tool.error .tool-out') and pg.locator('.tool.error .stderr').count() == 1)
+    Example: count_processes("[m]ain.py")  # -> "0"
+    """
+    result = subprocess.run(["pgrep", "-fc", pattern], capture_output=True, text=True)
+    return result.stdout.strip() or "0"
 
-    # 5) APPROVE tier pauses even in auto mode; deny -> not executed; approve -> executed
-    send('allow a new domain')
-    pg.wait_for_selector('.tool.pending', timeout=15000)
-    ok('APPROVE-tier tool waits for a human even with tools=auto', pg.locator('button:has-text("Approve")').count() == 1 and pg.locator('button:has-text("Always allow")').count() == 0)
-    pg.click('button:has-text("Deny")')
-    pg.wait_for_selector('.tool.denied')
-    reply_has("won't run it")
-    allow = os.path.join(HOME, 'plugins', 'sandbox-egress', 'allow.txt')
-    ok('denied domain was NOT added', 'huggingface.co' not in open(allow).read())
-    send('allow a new domain again')
-    pg.wait_for_selector('.tool.pending', timeout=15000)
-    pg.click('button:has-text("Approve")')
-    pg.wait_for_function("document.querySelectorAll('.tool.done').length>=4", timeout=15000)
-    ok('approved domain was added to the allowlist', 'huggingface.co' in open(allow).read())
 
-    # 6) 'Always allow' in ask mode
-    tools_sel.select_option('ask')
-    send('use the shell please')
-    pg.wait_for_selector('.tool.pending'); pg.click('button:has-text("Always allow")')
-    pg.wait_for_function("document.querySelectorAll('.tool.done').length>=5", timeout=15000)
-    send('use the shell please')
-    pg.wait_for_function("document.querySelectorAll('.tool.done').length>=6", timeout=15000)
-    ok('Always allow: second bash call needed no click', pg.locator('.tool.pending').count() == 0)
+class Chat:
+    """Small helper around a Playwright page for the chat UI."""
 
-    # 7) stop a long-running program
-    tools_sel.select_option('auto')
-    send('sleep please')
-    pg.wait_for_selector('.tool.running', timeout=10000)
-    pg.wait_for_function("(e=>e&&e.innerText.includes('started'))(document.querySelector('.tool.running .tool-out'))")
-    before = subprocess.run("pgrep -fc '[m]ain.py'", shell=True, capture_output=True, text=True).stdout.strip()
-    pg.click('button:has-text("Stop")')
-    pg.wait_for_selector('.tool.cancelled', timeout=10000)
-    pg.wait_for_timeout(1500)
-    after = subprocess.run("pgrep -fc '[m]ain.py'", shell=True, capture_output=True, text=True).stdout.strip()
-    ok('Stop cancels the card and kills the process', int(before) >= 1 and after == '0', f'before={before} after={after}')
-    pg.screenshot(path=f'{SHOTS}/s4_all.png')
+    def __init__(self, page):
+        self.page = page
+        self.tools = page.locator('select[title*="Podman"]')
 
-    # 8) reload: history comes from the server log
-    pg.reload(); pg.wait_for_selector('.tool.done img', timeout=15000)
-    pg.wait_for_function("document.querySelector('.tool.done img').complete")
-    ok('after reload: cards + image intact', pg.locator('.tool').count() >= 8 and pg.evaluate("document.querySelector('.tool.done img').naturalWidth") == 320)
-    ok('no pending/running leftovers', pg.locator('.tool.pending, .tool.running').count() == 0)
-    ok('session listed in sidebar', pg.locator('aside .item').count() >= 1)
+    def send(self, text):
+        """Type a message and press Send."""
+        self.page.fill("textarea", text)
+        self.page.click('button:has-text("Send")')
 
-    # 9) regenerate forks the chat
-    n = pg.locator('aside .item').count()
-    send('thanks, nothing else'); reply_has('No tool needed')
-    pg.click('button:has-text("Regenerate")')
-    pg.wait_for_function(f"document.querySelectorAll('aside .item').length>{n}", timeout=15000)
-    ok('Regenerate created a fork (new session in sidebar)', pg.locator('aside .item .title:has-text("⑂")').count() >= 1)
+    def reply_has(self, text):
+        """Wait until an assistant message contains the text."""
+        self.page.wait_for_function(
+            "t=>[...document.querySelectorAll('.msg.assistant')].some(e=>e.innerText.includes(t))",
+            arg=text,
+            timeout=20000,
+        )
 
-    ok('no page errors / failed requests', not [e for e in errs if 'favicon' not in e], str(errs[:3]))
-    b.close()
-raise SystemExit(1 if fails else 0)
+    def done_cards(self, at_least):
+        """Wait until at least N tool cards are finished."""
+        self.page.wait_for_function(
+            f"document.querySelectorAll('.tool.done').length>={at_least}", timeout=15000
+        )
+
+
+def plain_chat(chat):
+    """0) plain chat without tools."""
+    chat.send("hello there")
+    chat.reply_has("No tool needed")
+    check("plain chat answered via the server-side agent loop", True)
+
+
+def ask_mode_plot(chat):
+    """1) ask mode: the card waits, approve, the image is served and rendered."""
+    page = chat.page
+    chat.tools.select_option("ask")
+    chat.send("make a plot")
+    page.wait_for_selector(".tool.pending")
+    run_buttons = page.locator('button:has-text("Run in sandbox")').count()
+    check("pending card shows code + buttons", run_buttons == 1)
+    page.screenshot(path=f"{SHOTS}/s1_pending.png")
+    page.click('button:has-text("Run in sandbox")')
+    page.wait_for_selector(".tool.done img", timeout=20000)
+    page.wait_for_selector(".msg.assistant .katex", timeout=10000)
+    loaded = page.evaluate(
+        "()=>{const i=document.querySelector('.tool.done img');"
+        "return [i.complete,i.naturalWidth,i.naturalHeight]}"
+    )
+    check("plot image served & rendered", loaded[0] and loaded[1] == 320, str(loaded))
+    check("stdout shown", "saved plot.png" in page.inner_text(".tool-out"))
+    page.screenshot(path=f"{SHOTS}/s2_done.png")
+
+
+def react_preview(chat):
+    """2) auto mode: a React preview that really runs inside a sandboxed iframe."""
+    page = chat.page
+    chat.tools.select_option("auto")
+    chat.send("build a react counter")
+    page.wait_for_selector(".preview iframe", timeout=20000)
+    frame = page.frame_locator(".preview iframe")
+    frame.locator("#b").wait_for(timeout=10000)
+    frame.locator("#b").click()
+    frame.locator("#b").click()
+    check(
+        "react preview runs inside sandboxed iframe",
+        "clicked 2" in frame.locator("#b").inner_text(),
+    )
+    sandbox = page.get_attribute(".preview iframe", "sandbox")
+    check("iframe is sandboxed", sandbox == "allow-scripts")
+    probe = page.evaluate("""()=>{const f=document.querySelector('.preview iframe');
+        try{f.contentWindow.localStorage.getItem('x');return 'LEAK'}
+        catch(e){return 'blocked:'+e.name}}""")
+    check("preview cannot reach parent origin storage", probe.startswith("blocked"), probe)
+
+
+def bash_tool(chat):
+    """3) the bash tool runs and its output is shown."""
+    chat.send("use the shell please")
+    chat.page.wait_for_function(
+        "[...document.querySelectorAll('.tool')].some("
+        "e=>e.innerText.includes('bash') && e.innerText.includes('from-bash'))",
+        timeout=20000,
+    )
+    check("bash tool ran, output shown", True)
+
+
+def failing_program(chat):
+    """4) a failing program: error card, and the model sees the failure."""
+    page = chat.page
+    chat.send("please break it")
+    page.wait_for_selector(".tool.error", timeout=20000)
+    chat.reply_has("ValueError")
+    shows_boom = "boom" in page.inner_text(".tool.error .tool-out")
+    check(
+        "error card + model sees failure",
+        shows_boom and page.locator(".tool.error .stderr").count() == 1,
+    )
+
+
+def approve_tier(chat):
+    """5) APPROVE tier pauses even in auto mode: deny -> not executed, approve -> executed."""
+    page = chat.page
+    chat.send("allow a new domain")
+    page.wait_for_selector(".tool.pending", timeout=15000)
+    approve = page.locator('button:has-text("Approve")').count()
+    always = page.locator('button:has-text("Always allow")').count()
+    check("APPROVE-tier tool waits for a human even with tools=auto", approve == 1 and always == 0)
+    page.click('button:has-text("Deny")')
+    page.wait_for_selector(".tool.denied")
+    chat.reply_has("won't run it")
+    allow_file = os.path.join(HOME, "plugins", "sandbox-egress", "allow.txt")
+    check("denied domain was NOT added", "huggingface.co" not in open(allow_file).read())
+    chat.send("allow a new domain again")
+    page.wait_for_selector(".tool.pending", timeout=15000)
+    page.click('button:has-text("Approve")')
+    chat.done_cards(4)
+    check("approved domain was added to the allowlist", "huggingface.co" in open(allow_file).read())
+
+
+def always_allow(chat):
+    """6) 'Always allow' in ask mode: the second call needs no click."""
+    page = chat.page
+    chat.tools.select_option("ask")
+    chat.send("use the shell please")
+    page.wait_for_selector(".tool.pending")
+    page.click('button:has-text("Always allow")')
+    chat.done_cards(5)
+    chat.send("use the shell please")
+    chat.done_cards(6)
+    check(
+        "Always allow: second bash call needed no click", page.locator(".tool.pending").count() == 0
+    )
+
+
+def stop_long_run(chat):
+    """7) stop a long-running program: the card is cancelled and the process is gone."""
+    page = chat.page
+    chat.tools.select_option("auto")
+    chat.send("sleep please")
+    page.wait_for_selector(".tool.running", timeout=10000)
+    page.wait_for_function(
+        "(e=>e&&e.innerText.includes('started'))(document.querySelector('.tool.running .tool-out'))"
+    )
+    before = count_processes("[m]ain.py")
+    page.click('button:has-text("Stop")')
+    page.wait_for_selector(".tool.cancelled", timeout=10000)
+    page.wait_for_timeout(1500)
+    after = count_processes("[m]ain.py")
+    check(
+        "Stop cancels the card and kills the process",
+        int(before) >= 1 and after == "0",
+        f"before={before} after={after}",
+    )
+    page.screenshot(path=f"{SHOTS}/s4_all.png")
+
+
+def reload_page(chat):
+    """8) reload: the history comes back from the server log."""
+    page = chat.page
+    page.reload()
+    page.wait_for_selector(".tool.done img", timeout=15000)
+    page.wait_for_function("document.querySelector('.tool.done img').complete")
+    width = page.evaluate("document.querySelector('.tool.done img').naturalWidth")
+    check("after reload: cards + image intact", page.locator(".tool").count() >= 8 and width == 320)
+    check("no pending/running leftovers", page.locator(".tool.pending, .tool.running").count() == 0)
+    check("session listed in sidebar", page.locator("aside .item").count() >= 1)
+
+
+def regenerate(chat):
+    """9) Regenerate forks the chat."""
+    page = chat.page
+    before = page.locator("aside .item").count()
+    chat.send("thanks, nothing else")
+    chat.reply_has("No tool needed")
+    page.click('button:has-text("Regenerate")')
+    page.wait_for_function(
+        f"document.querySelectorAll('aside .item').length>{before}", timeout=15000
+    )
+    forks = page.locator('aside .item .title:has-text("⑂")').count()
+    check("Regenerate created a fork (new session in sidebar)", forks >= 1)
+
+
+def main():
+    """Run all scenarios in one browser session and exit non-zero when anything failed."""
+    with sync_playwright() as playwright:
+        options = {"executable_path": os.environ["CHROME"]} if os.environ.get("CHROME") else {}
+        browser = playwright.chromium.launch(**options, headless=True, args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1100, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on(
+            "response",
+            lambda r: errors.append(f"{r.status} {r.url}") if r.status >= 400 else None,
+        )
+        page.goto(f"http://localhost:{PORT}/")
+        page.wait_for_selector("select.pick option", state="attached")
+        page.wait_for_function(
+            "(()=>{const s=document.querySelector('select[title*=\"Podman\"]');"
+            "return s&&!s.disabled})()"
+        )
+        chat = Chat(page)
+        for scenario in (
+            plain_chat,
+            ask_mode_plot,
+            react_preview,
+            bash_tool,
+            failing_program,
+            approve_tier,
+            always_allow,
+            stop_long_run,
+            reload_page,
+            regenerate,
+        ):
+            scenario(chat)
+        real_errors = [e for e in errors if "favicon" not in e]
+        check("no page errors / failed requests", not real_errors, str(errors[:3]))
+        browser.close()
+    raise SystemExit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

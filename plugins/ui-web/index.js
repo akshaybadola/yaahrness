@@ -1,3 +1,11 @@
+/**
+ * ui-web plugin: serves the built web app (standalone mode) and imports old chats.
+ *
+ * Example:
+ *   node kernel/serve.js                         # GET / serves dist/index.html
+ *   POST /api/ui-web/import {"conversations":[{"title":"Old","messages":[{"role":"user","content":"hi"}]}]}
+ *     -> { ids: ["<new session id>"] }
+ */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -5,52 +13,141 @@ import { sendJson } from '../../kernel/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.resolve(HERE, '../../dist')
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.map': 'application/json' }
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json',
+}
+
+/**
+ * Import one old chat (a localStorage chat or chat-ui JSON export) as a session with real events.
+ *
+ * @param {object} k  kernel API object
+ * @param {{title?: string, messages: object[]}} conversation
+ * @returns {string} the new session id
+ */
+function importConversation(k, conversation) {
+  const session = k.log.create({
+    title: String(conversation.title || 'Imported chat').slice(0, 120),
+  })
+
+  /** Append one event to the new session. */
+  const add = (kind, payload, actor) => k.log.append(session.id, kind, payload, { actor })
+
+  for (const message of conversation.messages) {
+    if (message.role === 'user') {
+      const images = (message.images || [])
+        .filter((url) => typeof url === 'string' && url.startsWith('data:image/'))
+        .map((url) => k.log.blobs.putDataUrl(url))
+      const payload = {
+        text: message.content || '',
+        ...(images.length ? { images } : {}),
+        settings: { tools: 'off' },
+        imported: true,
+      }
+      add('user', payload, 'user')
+    } else if (message.role === 'assistant') {
+      const calls = (message.toolCalls || []).map((call) => {
+        let args = call.arguments
+        try {
+          args = JSON.parse(call.arguments)
+        } catch {
+          // keep the raw string
+        }
+        return { id: call.id, name: call.name, args }
+      })
+      const payload = {
+        text: message.content || '',
+        ...(message.reasoning ? { reasoning: message.reasoning } : {}),
+        ...(calls.length ? { tool_calls: calls } : {}),
+        ...(message.thinkingBlocks?.length ? { thinking_blocks: message.thinkingBlocks } : {}),
+        imported: true,
+      }
+      add('assistant', payload, 'agent')
+      if (message.error) {
+        add('error', { message: message.error, where: 'imported' }, 'system')
+      }
+    } else if (message.role === 'tool' && message.toolCallId) {
+      const call = {
+        call_id: message.toolCallId,
+        name: message.name,
+        args: message.args ?? {},
+        imported: true,
+      }
+      add('tool_call', call, 'agent')
+      const status = message.status
+      const result = {
+        call_id: message.toolCallId,
+        ok: !message.isError && status !== 'error',
+        content: message.content || '',
+        data: {
+          stdout: message.stdout || '',
+          stderr: message.stderr || '',
+          exitCode: message.exitCode ?? null,
+          durationMs: message.durationMs ?? null,
+          files: [],
+        },
+        ...(status === 'denied' ? { denied: true } : {}),
+        ...(status === 'cancelled' ? { aborted: true } : {}),
+        ...(status === 'interrupted' ? { interrupted: true } : {}),
+      }
+      add('tool_result', result, 'system')
+    }
+  }
+  return session.id
+}
 
 export default {
+  /**
+   * Plugin entry point: mounts the web app at "/" and registers the import route.
+   *
+   * @param {object} k  kernel API object
+   */
   setup(k) {
     // Standalone mode (node kernel/serve.js): serve the built app. Under `vite`/`vite preview` Vite serves it instead.
     k.http.mountRoot((req, res, next) => {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return next()
-      const u = new URL(req.url, 'http://x')
-      let p = path.normalize(decodeURIComponent(u.pathname)).replace(/^(\.\.[/\\])+/, '')
-      let file = path.join(DIST, p)
-      if (!file.startsWith(DIST)) return next()
-      if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html')
-      if (!fs.existsSync(file)) { res.writeHead(503, { 'Content-Type': 'text/plain' }); return res.end('UI is not built. Run: npm run build') }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': file.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable' })
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return next()
+      }
+      const url = new URL(req.url, 'http://x')
+      const relative = path.normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
+      let file = path.join(DIST, relative)
+      if (!file.startsWith(DIST)) {
+        return next()
+      }
+      if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+        file = path.join(DIST, 'index.html')
+      }
+      if (!fs.existsSync(file)) {
+        res.writeHead(503, { 'Content-Type': 'text/plain' })
+        return res.end('UI is not built. Run: npm run build')
+      }
+      res.writeHead(200, {
+        'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+        'Cache-Control': file.endsWith('.html')
+          ? 'no-cache'
+          : 'public, max-age=31536000, immutable',
+      })
       fs.createReadStream(file).pipe(res)
     })
 
-    // Old localStorage chats (and chat-ui JSON exports) -> sessions with real log events
+    // POST {conversations:[...]} -> { ids }
     k.http.route('POST', '/import', async (req, res, { json }) => {
       const { conversations } = await json()
-      if (!Array.isArray(conversations)) return sendJson(res, 400, { error: { message: 'conversations[] required' } })
-      const ids = []
-      for (const c of conversations) {
-        if (!c || !Array.isArray(c.messages)) continue
-        const s = k.log.create({ title: String(c.title || 'Imported chat').slice(0, 120) })
-        const add = (kind, payload, actor) => k.log.append(s.id, kind, payload, { actor })
-        for (const m of c.messages) {
-          if (m.role === 'user') {
-            const images = (m.images || []).filter((u) => typeof u === 'string' && u.startsWith('data:image/')).map((u) => k.log.blobs.putDataUrl(u))
-            add('user', { text: m.content || '', ...(images.length ? { images } : {}), settings: { tools: 'off' }, imported: true }, 'user')
-          } else if (m.role === 'assistant') {
-            const calls = (m.toolCalls || []).map((t) => { let args = t.arguments; try { args = JSON.parse(t.arguments) } catch {} return { id: t.id, name: t.name, args } })
-            add('assistant', { text: m.content || '', ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(calls.length ? { tool_calls: calls } : {}), ...(m.thinkingBlocks?.length ? { thinking_blocks: m.thinkingBlocks } : {}), imported: true }, 'agent')
-            if (m.error) add('error', { message: m.error, where: 'imported' }, 'system')
-          } else if (m.role === 'tool' && m.toolCallId) {
-            add('tool_call', { call_id: m.toolCallId, name: m.name, args: m.args ?? {}, imported: true }, 'agent')
-            const st = m.status
-            add('tool_result', {
-              call_id: m.toolCallId, ok: !m.isError && st !== 'error', content: m.content || '',
-              data: { stdout: m.stdout || '', stderr: m.stderr || '', exitCode: m.exitCode ?? null, durationMs: m.durationMs ?? null, files: [] },
-              ...(st === 'denied' ? { denied: true } : {}), ...(st === 'cancelled' ? { aborted: true } : {}), ...(st === 'interrupted' ? { interrupted: true } : {}),
-            }, 'system')
-          }
-        }
-        ids.push(s.id)
+      if (!Array.isArray(conversations)) {
+        return sendJson(res, 400, { error: { message: 'conversations[] required' } })
       }
+      const ids = conversations
+        .filter((conversation) => conversation && Array.isArray(conversation.messages))
+        .map((conversation) => importConversation(k, conversation))
       sendJson(res, 200, { ids })
     })
   },

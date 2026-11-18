@@ -1,3 +1,10 @@
+/**
+ * HTTP API tests: request guard (Host/Origin/token), sessions, SSE, blobs, assets, file serving and
+ * approvals through the real handler.
+ *
+ * Example:
+ *   REPO=$PWD node --test tests/http.test.mjs
+ */
 import test from 'node:test'
 import http from 'node:http'
 import assert from 'node:assert/strict'
@@ -6,10 +13,21 @@ import { boot, newSession, until } from './helpers.mjs'
 const P = ['fake-llm', 'agent-loop', 'approvals', 'ui-web']
 
 test('guard: bad Host, cross origin, cross-site refused; token required for writes and changes per start', async () => {
-  const b = await boot({ plugins: P }); try {
+  const b = await boot({ plugins: P })
+  try {
     const u = new URL(b.base)
-    const raw = (headers, method = 'GET', p = '/hello') => new Promise((res, rej) => {
-      const q = http.request({ host: u.hostname, port: u.port, path: p, method, headers }, (r) => { r.resume(); res({ status: r.statusCode }) }); q.on('error', rej); q.end() })
+    const raw = (headers, method = 'GET', p = '/hello') =>
+      new Promise((res, rej) => {
+        const q = http.request(
+          { host: u.hostname, port: u.port, path: p, method, headers },
+          (r) => {
+            r.resume()
+            res({ status: r.statusCode })
+          },
+        )
+        q.on('error', rej)
+        q.end()
+      })
     assert.equal((await raw({})).status, 200)
     assert.equal((await raw({ host: 'evil.example' })).status, 403)
     assert.equal((await raw({ origin: 'http://evil.example' })).status, 403)
@@ -17,95 +35,185 @@ test('guard: bad Host, cross origin, cross-site refused; token required for writ
     assert.equal((await b.api('POST', '/sessions', { title: 'x' }, { token: '' })).status, 403)
     assert.equal((await b.api('POST', '/sessions', { title: 'x' }, { token: 'wrong' })).status, 403)
     assert.equal((await b.api('POST', '/sessions', { title: 'x' })).status, 200)
-  } finally { await b.close() }
+  } finally {
+    await b.close()
+  }
 })
 
 test('hello lists plugins with contributions, tools and services', async () => {
-  const b = await boot({ plugins: P }); try {
+  const b = await boot({ plugins: P })
+  try {
     const h = (await b.api('GET', '/hello')).json
     assert.ok(h.token && h.plugins.find((p) => p.id === 'agent-loop').status === 'loaded')
-    assert.ok(h.plugins.find((p) => p.id === 'agent-loop').contributions.routes.includes('POST /api/agent-loop/sessions/:id/message'))
-    assert.ok(h.services.includes('llm') || h.services.some?.((s) => s.name === 'llm') || JSON.stringify(h.services).includes('llm'))
-  } finally { await b.close() }
+    assert.ok(
+      h.plugins
+        .find((p) => p.id === 'agent-loop')
+        .contributions.routes.includes('POST /api/agent-loop/sessions/:id/message'),
+    )
+    assert.ok(
+      h.services.includes('llm') ||
+        h.services.some?.((s) => s.name === 'llm') ||
+        JSON.stringify(h.services).includes('llm'),
+    )
+  } finally {
+    await b.close()
+  }
 })
 
 test('sessions CRUD, rename, events, raw log, fork, delete refuses sessions with forks', async () => {
-  const b = await boot({ plugins: P }); try {
+  const b = await boot({ plugins: P })
+  try {
     const id = (await b.api('POST', '/sessions', { title: 'A' })).json.id
     await b.api('POST', `/sessions/${id}/title`, { title: 'B' })
     assert.equal((await b.api('GET', `/sessions/${id}`)).json.title, 'B')
-    const st = b.kernel.store.open(id); const e = st.append('user', { text: 'hi' })
-    assert.equal((await b.api('GET', `/sessions/${id}/events?since=${e.seq - 1}`)).json.events.length, 1)
-    assert.match((await b.api('GET', `/sessions/${id}/log`)).text.split('\n')[0], /"kind":"session"/)
+    const st = b.kernel.store.open(id)
+    const e = st.append('user', { text: 'hi' })
+    assert.equal(
+      (await b.api('GET', `/sessions/${id}/events?since=${e.seq - 1}`)).json.events.length,
+      1,
+    )
+    assert.match(
+      (await b.api('GET', `/sessions/${id}/log`)).text.split('\n')[0],
+      /"kind":"session"/,
+    )
     const f = (await b.api('POST', `/sessions/${id}/fork`, { at: e.seq })).json.id
     assert.equal((await b.api('DELETE', `/sessions/${id}`)).status, 409)
     assert.equal((await b.api('DELETE', `/sessions/${f}`)).status, 200)
     assert.equal((await b.api('DELETE', `/sessions/${id}`)).status, 200)
     assert.equal((await b.api('GET', `/sessions/${id}`)).status, 404)
     assert.equal((await b.api('GET', '/sessions/..%2f..%2fetc')).status, 404)
-  } finally { await b.close() }
+  } finally {
+    await b.close()
+  }
 })
 
 test('SSE: replay from since, live events, ephemeral events, Last-Event-ID', async () => {
-  const b = await boot({ plugins: P }); try {
-    const s = newSession(b); const st = b.kernel.store.open(s); st.append('user', { text: 'one' })
+  const b = await boot({ plugins: P })
+  try {
+    const s = newSession(b)
+    const st = b.kernel.store.open(s)
+    st.append('user', { text: 'one' })
     const ac = new AbortController()
     const r = await fetch(`${b.base}/sessions/${s}/stream?since=0`, { signal: ac.signal })
-    const seen = []; const dec = new TextDecoder(); let buf = ''
-    ;(async () => { try { for await (const c of r.body) { buf += dec.decode(c); let i; while ((i = buf.indexOf('\n\n')) >= 0) { seen.push(buf.slice(0, i)); buf = buf.slice(i + 2) } } } catch {} })()
+    const seen = []
+    const dec = new TextDecoder()
+    let buf = ''
+    /** Collect the SSE frames from the response body into `seen`. */
+    async function collect() {
+      try {
+        for await (const c of r.body) {
+          buf += dec.decode(c)
+          let i
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            seen.push(buf.slice(0, i))
+            buf = buf.slice(i + 2)
+          }
+        }
+      } catch {
+        // the test aborts the request when it is done
+      }
+    }
+    collect()
     await until(() => seen.some((x) => x.includes('"one"')), 2000, 'replay')
-    st.append('assistant', { text: 'two' }); b.kernel.emit(s, 'delta', { text: 'x' })
-    await until(() => seen.some((x) => x.includes('"two"')) && seen.some((x) => x.includes('event: ephemeral')), 2000, 'live')
+    st.append('assistant', { text: 'two' })
+    b.kernel.emit(s, 'delta', { text: 'x' })
+    await until(
+      () =>
+        seen.some((x) => x.includes('"two"')) && seen.some((x) => x.includes('event: ephemeral')),
+      2000,
+      'live',
+    )
     ac.abort()
-    const r2 = await fetch(`${b.base}/sessions/${s}/stream`, { headers: { 'last-event-id': String(st.lastSeq) }, signal: AbortSignal.timeout(300) }).catch(() => null)
+    const r2 = await fetch(`${b.base}/sessions/${s}/stream`, {
+      headers: { 'last-event-id': String(st.lastSeq) },
+      signal: AbortSignal.timeout(300),
+    }).catch(() => null)
     assert.ok(r2 === null || r2.status === 200)
-  } finally { await b.close() }
+  } finally {
+    await b.close()
+  }
 })
 
 test('approvals route: 404 when nothing is pending, token required', async () => {
-  const b = await boot({ plugins: P }); try {
+  const b = await boot({ plugins: P })
+  try {
     const s = newSession(b)
-    assert.equal((await b.api('POST', '/approvals/nope', { session: s, granted: true })).status, 404)
-    assert.equal((await b.api('POST', '/approvals/nope', { session: s, granted: true }, { token: '' })).status, 403)
-  } finally { await b.close() }
+    assert.equal(
+      (await b.api('POST', '/approvals/nope', { session: s, granted: true })).status,
+      404,
+    )
+    assert.equal(
+      (await b.api('POST', '/approvals/nope', { session: s, granted: true }, { token: '' })).status,
+      403,
+    )
+  } finally {
+    await b.close()
+  }
 })
 
 test('blobs: sha validated, image mimes only echoed, CSP sandbox, token', async () => {
-  const b = await boot({ plugins: P }); try {
+  const b = await boot({ plugins: P })
+  try {
     const ref = b.kernel.blobs.putDataUrl('data:image/png;base64,iVBORw0KGgo=')
     const u = (m) => `/blobs/${ref.blob}?mime=${encodeURIComponent(m)}&token=${b.kernel.token}`
-    const ok = await b.api('GET', u('image/png')); assert.equal(ok.status, 200); assert.equal(ok.headers.get('content-type'), 'image/png')
-    assert.equal((await b.api('GET', u('text/html'))).headers.get('content-type'), 'application/octet-stream')
+    const ok = await b.api('GET', u('image/png'))
+    assert.equal(ok.status, 200)
+    assert.equal(ok.headers.get('content-type'), 'image/png')
+    assert.equal(
+      (await b.api('GET', u('text/html'))).headers.get('content-type'),
+      'application/octet-stream',
+    )
     assert.equal((await b.api('GET', `/blobs/${ref.blob}`, null, { token: '' })).status, 403)
-    assert.equal((await b.api('GET', `/blobs/..%2f..%2fetc%2fpasswd?token=${b.kernel.token}`)).status, 404)
-  } finally { await b.close() }
+    assert.equal(
+      (await b.api('GET', `/blobs/..%2f..%2fetc%2fpasswd?token=${b.kernel.token}`)).status,
+      404,
+    )
+  } finally {
+    await b.close()
+  }
 })
 
 test('assets + contributions: plugin browser modules are served, traversal is not', async () => {
-  const b = await boot({ plugins: [...P, 'sandbox-egress', 'sandbox-podman'], stub: true }); try {
+  const b = await boot({ plugins: [...P, 'sandbox-egress', 'sandbox-podman'], stub: true })
+  try {
     const c = (await b.api('GET', '/contributions?point=ui.renderer')).json
     const item = (c.items || c.contributions || c).find?.((x) => (x.data || x).kind === 'x.egress')
     assert.ok(item, JSON.stringify(c))
     assert.equal((await b.api('GET', '/assets/sandbox-egress/egress-event.js')).status, 200)
     assert.equal((await b.api('GET', '/assets/sandbox-egress/..%2findex.js')).status >= 400, true)
-    assert.equal((await b.api('GET', '/assets/sandbox-egress/proxy%2fegress-proxy.mjs')).status >= 400, true)
+    assert.equal(
+      (await b.api('GET', '/assets/sandbox-egress/forwarder%2fforward.py')).status >= 400,
+      true,
+    )
     assert.equal((await b.api('GET', '/assets/nope/x.js')).status, 404)
-  } finally { await b.close() }
+  } finally {
+    await b.close()
+  }
 })
 
 test('ui-web import turns old localStorage chats into sessions (images -> blobs)', async () => {
-  const b = await boot({ plugins: P }); try {
-    const conv = { id: 'old1', title: 'Old chat', messages: [
-      { role: 'user', content: 'hello', images: ['data:image/png;base64,iVBORw0KGgo='] },
-      { role: 'assistant', content: 'hi there', reasoning: 'thinking' }] }
+  const b = await boot({ plugins: P })
+  try {
+    const conv = {
+      id: 'old1',
+      title: 'Old chat',
+      messages: [
+        { role: 'user', content: 'hello', images: ['data:image/png;base64,iVBORw0KGgo='] },
+        { role: 'assistant', content: 'hi there', reasoning: 'thinking' },
+      ],
+    }
     const r = await b.api('POST', '/ui-web/import', { conversations: [conv] })
     assert.equal(r.status, 200, r.text)
     const id = r.json.ids?.[0] || r.json.sessions?.[0]?.id || r.json.imported?.[0]
-    const st = b.kernel.store.open(id); assert.ok(st, r.text)
+    const st = b.kernel.store.open(id)
+    assert.ok(st, r.text)
     assert.equal(st.title, 'Old chat')
     const ev = st.readAll()
-    assert.equal(ev.find((e) => e.kind === 'user').payload.text, 'hello'); assert.ok(ev.find((e) => e.kind === 'user').payload.images[0].blob)
+    assert.equal(ev.find((e) => e.kind === 'user').payload.text, 'hello')
+    assert.ok(ev.find((e) => e.kind === 'user').payload.images[0].blob)
     assert.equal(ev.find((e) => e.kind === 'assistant').payload.text, 'hi there')
     assert.equal((await b.api('POST', '/ui-web/import', { conversations: 'x' })).status, 400)
-  } finally { await b.close() }
+  } finally {
+    await b.close()
+  }
 })

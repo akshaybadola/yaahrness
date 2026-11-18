@@ -1,0 +1,20 @@
+# Thin layer over a local image that already has Python and Node installed via nvm (no downloads).
+#   podman build --pull=never -f sandbox/images/sandbox/Containerfile.local \
+#     --build-arg BASE_IMAGE=localhost/omp:v6 -t localhost/chat-sandbox:latest sandbox/images/sandbox
+#   SANDBOX_INIT=podman   (no tini in the image)
+ARG BASE_IMAGE=localhost/omp:v6
+FROM ${BASE_IMAGE}
+# root only for this build step; the plugin runs the container with --user=<your uid>:<gid>
+USER root
+# nvm keeps node under $HOME (often /root/.nvm, mode 700) and only puts it on PATH in login shells.
+# The sandbox runs as an unprivileged uid with a plain PATH, so copy the active node prefix to /usr/local.
+RUN set -e; \
+    NODE_BIN="$(bash -lc 'command -v node')"; \
+    [ -n "$NODE_BIN" ] || { echo "node not found via bash -lc"; exit 1; }; \
+    PREFIX="$(dirname "$(dirname "$(readlink -f "$NODE_BIN")")")"; \
+    cp -a "$PREFIX"/. /usr/local/; \
+    chmod -R a+rX /usr/local; \
+    /usr/local/bin/node -v
+COPY bundle-react.mjs /opt/sandbox/bundle-react.mjs
+ENV PATH=/usr/local/bin:$PATH PYTHONUNBUFFERED=1
+WORKDIR /work

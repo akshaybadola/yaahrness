@@ -9,3 +9,9 @@ The human-in-the-loop policy. `READ` tools always run, `ACT` tools need a click 
 | reads | latest `user` event `payload.settings.tools` (`off`/`ask`/`auto`) | |
 | routes / tools / services / context / lifecycle | – | |
 | files | – | |
+
+## Example
+```
+tools = "ask"  -> run_code pauses: the log gets an approval_request
+POST /api/approvals/<call_id>  {"session":"<id>","granted":true,"remember":true}   -> runs now, and from now on in this chat
+```

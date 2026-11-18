@@ -3,7 +3,9 @@
 # Usage (from project root): bash tests/e2e/run-ui.sh      Needs: npm i; pip install playwright; a Chromium/Chrome
 #   CHROME=/usr/bin/google-chrome (optional; otherwise Playwright's own Chromium)  SHOTS=dir for screenshots
 set -euo pipefail
-ROOT="$(pwd)"; HERE="$(cd "$(dirname "$0")" && pwd)"; TMP="$(mktemp -d)"
+ROOT="$(pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TMP="$(mktemp -d)"
 export REPO="$ROOT" STUB_DIR="$TMP/stub" MOCK_LOG="$TMP/llm.log" SHOTS="${SHOTS:-$TMP}" UI_PORT="${UI_PORT:-4182}"
 export HARNESS_HOME="$ROOT/.test-home" SANDBOX_DIR="$ROOT/.test-workspaces"   # inside the project so the host-running stub can resolve `react`
 rm -rf "$HARNESS_HOME" "$SANDBOX_DIR"

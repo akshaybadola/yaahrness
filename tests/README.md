@@ -9,9 +9,18 @@ Unzip over the project root (so `tests/` sits next to `kernel/` and `plugins/`),
 
 `tests/bin/podman` is a stub that runs commands on the host WITHOUT isolation; it exercises the plumbing, not the container boundary.
 `tests/fixtures/plugins/*` are test-only plugins (scripted llm, deliberately broken plugins, env dump).
-Not covered anywhere: real Podman (internal-network DNS, `--network a,b`, userns), the real image build, real Azure/Claude calls.
+Not covered anywhere: real Podman (unix-socket bind mounts, userns), the real image build, real Azure/Claude calls.
 
 ## Real Podman
 `REAL_PODMAN=1 npm run test:podman` (needs the image: `npm run sandbox:build` or `SANDBOX_IMAGE=localhost/...`). Checks hardening flags took effect (read-only root, CapEff 0, NoNewPrivs, no direct network/DNS),
-timeout/Stop, and the egress path (sandbox only on the internal network, proxy resolves by name, 403 for non-allowlisted hosts, 407 for bad credentials, `x.egress` events). Add `REAL_PODMAN_NET=1` for one real HTTPS HEAD to pypi.org via CONNECT.
-It creates `chatsbx-egress` and the network `chatsbx-test-internal` and removes them afterwards.
+timeout/Stop, and the egress path (`--network=none`, forwarder bridges to the in-process proxy, 403 for non-allowlisted hosts, `x.egress` events). Add `REAL_PODMAN_NET=1` for one real HTTPS HEAD to pypi.org via CONNECT.
+It creates only the per-session `chatsbx-<session>` container and a socket directory under `$TMPDIR`.
+
+## Example
+```bash
+npm test                                   # everything except real Podman and the browser test
+node --test tests/egress.test.mjs          # one file
+npm run lint:style                         # (same as node --test tests/style.test.mjs)
+REAL_PODMAN=1 npm run test:podman          # real containers
+bash tests/e2e/run-ui.sh                   # browser test (Playwright)
+```

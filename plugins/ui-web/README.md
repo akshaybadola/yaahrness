@@ -13,3 +13,9 @@ The browser UI (React + Vite, sources in `web/`). It is a client of the kernel H
 | files | `web/src/*` (sources), `dist/` (build output) | |
 
 Regenerate = fork at the user message + wake. Stop = `POST …/stop`. Approve/deny/Always allow = `POST /api/approvals/:callId`.
+
+## Example
+```
+npm run build && node kernel/serve.js        # standalone: the app is served at http://127.0.0.1:8787/
+POST /api/ui-web/import {"conversations":[{"title":"Old","messages":[{"role":"user","content":"hi"}]}]}   -> {"ids":["..."]}
+```

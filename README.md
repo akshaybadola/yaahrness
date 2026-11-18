@@ -32,7 +32,7 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 
 ## Security model
 - **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.
-- **Network**: none by default; with `sandbox-egress` the container can only reach an authenticating allowlist proxy over an internal network. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
+- **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
 - **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a per-process token for writes; files from the sandbox are served with a CSP sandbox.
 - Node plugins run with full privileges in the kernel process — install only plugins you trust. Process plugins get a minimal environment.
@@ -40,6 +40,9 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)
     tests/e2e/run-ui.sh                # browser end-to-end (Playwright + Chromium), mock LLM
-    REAL_PODMAN=1 npm run test:podman  # the same boundaries against real rootless Podman (isolation, timeout/stop, egress proxy over an internal network)
+    REAL_PODMAN=1 npm run test:podman  # the same boundaries against real rootless Podman (isolation, timeout/stop, egress via unix socket)
     REAL_PODMAN=1 REAL_PODMAN_NET=1 npm run test:podman   # + one tiny HTTPS HEAD to pypi.org through the proxy
 The stub runs commands on the host without isolation: it tests the plumbing, not the sandbox. See "Not verified" in `docs/SANDBOX_CONTRACT.md`.
+
+## Code style
+One statement per line, braces on every `if`/`for`/`while`, a doc comment on every named function and a header comment with an `Example:` in every module. `npm run format` applies prettier (JS) and black (Python); `npm run lint:style` checks all of it (formatting, comments, one statement per line).

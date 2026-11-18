@@ -1,47 +1,211 @@
 #!/usr/bin/env node
-// TEST-ONLY stand-in for podman. Emulates just enough of it (persistent containers, exec, kill, rm, ps,
-// networks, image exists) and runs commands directly on the host WITHOUT any isolation.
-// Env: REPO (project root), STUB_DIR (state + logs), STUB_MISSING=1 (images missing), STUB_FAIL_RUN=1 (run fails)
-const fs = require('fs'), cp = require('child_process'), path = require('path')
+/**
+ * TEST-ONLY stand-in for the `podman` command line tool.
+ *
+ * It emulates just enough of podman for the plugin tests (persistent named containers, exec,
+ * exec -d, kill, rm, ps, container/image exists, networks, labels) and runs commands directly on
+ * the host WITHOUT any isolation. It tests the plumbing, never the sandbox boundary
+ * (see tests/real-podman.test.mjs for that).
+ *
+ * Environment:
+ *   REPO           project root (to map /opt/sandbox to the repository)
+ *   STUB_DIR       directory for state and the call log (argv.log: one JSON array per call)
+ *   STUB_MISSING=1 pretend that images do not exist
+ *   STUB_FAIL_RUN=1 make `podman run` fail
+ *   STUB_DIE=1     containers vanish right after `run` (like a broken entrypoint)
+ *
+ * Example:
+ *   PATH=tests/bin:$PATH STUB_DIR=/tmp/stub podman run -d --name=x --volume=/tmp/ws:/work img sleep infinity
+ *   PATH=tests/bin:$PATH STUB_DIR=/tmp/stub podman exec x sh -c 'echo hi > /work/a.txt'   # writes /tmp/ws/a.txt
+ */
+const fs = require('fs')
+const cp = require('child_process')
+const path = require('path')
+
 const REPO = process.env.REPO || process.cwd()
 const DIR = process.env.STUB_DIR || '/tmp/podman-stub'
-for (const d of ['containers', 'pids', 'networks']) fs.mkdirSync(path.join(DIR, d), { recursive: true })
-const a = process.argv.slice(2)
-fs.appendFileSync(path.join(DIR, 'argv.log'), JSON.stringify(a) + '\n')
-const st = (n) => path.join(DIR, 'containers', n + '.json')
-const killAll = (n) => { for (const f of fs.readdirSync(path.join(DIR, 'pids'))) if (f.startsWith(n + '.')) { try { process.kill(+fs.readFileSync(path.join(DIR, 'pids', f), 'utf8'), 'SIGKILL') } catch {} try { fs.unlinkSync(path.join(DIR, 'pids', f)) } catch {} } }
-const flagVal = (flags, p) => { const f = flags.find((x) => x.startsWith(p)); return f ? f.slice(p.length) : undefined }
-const envOf = (flags) => Object.fromEntries(flags.filter((f) => f.startsWith('--env=')).map((f) => { const s = f.slice(6); const k = s.indexOf('='); return [s.slice(0, k), s.slice(k + 1)] }))
-const mapArg = (x, host) => x.replace(/(^|[\s"'=;&|(])\/work(?=[\s"'\/;&|)]|$)/g, '$1' + host).replace(/^\/opt\/sandbox/, REPO + '/sandbox/images/sandbox')
+for (const sub of ['containers', 'pids', 'networks']) {
+  fs.mkdirSync(path.join(DIR, sub), { recursive: true })
+}
+const args = process.argv.slice(2)
+fs.appendFileSync(path.join(DIR, 'argv.log'), JSON.stringify(args) + '\n')
 
-if (a[0] === '--version') { console.log('podman version 5.0.0-stub'); process.exit(0) }
-if (a[0] === 'image' && a[1] === 'exists') process.exit(process.env.STUB_MISSING ? 1 : 0)
-if (a[0] === 'network') { const n = path.join(DIR, 'networks', a.at(-1)); if (a[1] === 'exists') process.exit(fs.existsSync(n) ? 0 : 1); if (a[1] === 'create') { fs.writeFileSync(n, ''); process.exit(0) } process.exit(0) }
-if (a[0] === 'container' && a[1] === 'exists') process.exit(fs.existsSync(st(a[2])) ? 0 : 1)
-if (a[0] === 'ps') { for (const f of fs.readdirSync(path.join(DIR, 'containers'))) console.log(f.replace(/\.json$/, '')); process.exit(0) }
-if (a[0] === 'kill') { killAll(a.at(-1)); process.exit(0) }
-if (a[0] === 'rm') { const n = a.at(-1); killAll(n); try { fs.unlinkSync(st(n)) } catch {}; process.exit(0) }
-if (a[0] === 'logs') { setInterval(() => {}, 1e6); return }
-if (a[0] === 'run') {
-  if (process.env.STUB_FAIL_RUN) { console.error('Error: stub run failure'); process.exit(125) }
-  let i = 1; while (a[i].startsWith('-')) i++
-  const flags = a.slice(1, i)
-  const name = flagVal(flags, '--name=')
-  if (fs.existsSync(st(name))) { console.error('Error: name in use'); process.exit(125) }
-  const vol = flagVal(flags, '--volume=')
-  fs.writeFileSync(st(name), JSON.stringify({ host: vol ? vol.split(':')[0] : process.cwd(), env: envOf(flags), network: flagVal(flags, '--network=') }))
+/** Path of a container's state file. */
+const stateFile = (name) => path.join(DIR, 'containers', name + '.json')
+
+/** Kill every process that the stub started inside the named container. */
+function killAll(name) {
+  for (const file of fs.readdirSync(path.join(DIR, 'pids'))) {
+    if (!file.startsWith(name + '.')) {
+      continue
+    }
+    try {
+      process.kill(Number(fs.readFileSync(path.join(DIR, 'pids', file), 'utf8')), 'SIGKILL')
+    } catch {}
+    try {
+      fs.unlinkSync(path.join(DIR, 'pids', file))
+    } catch {}
+  }
+}
+
+/** Value of the first flag that starts with the prefix, e.g. flagValue(flags, '--name='). */
+function flagValue(flags, prefix) {
+  const flag = flags.find((f) => f.startsWith(prefix))
+  return flag ? flag.slice(prefix.length) : undefined
+}
+
+/** The --env=K=V flags as an object. */
+function envOf(flags) {
+  const env = {}
+  for (const flag of flags.filter((f) => f.startsWith('--env='))) {
+    const text = flag.slice(6)
+    const eq = text.indexOf('=')
+    env[text.slice(0, eq)] = text.slice(eq + 1)
+  }
+  return env
+}
+
+/** The --volume=host:container[:opts] flags as [{host, container}]. */
+function volumesOf(flags) {
+  return flags
+    .filter((f) => f.startsWith('--volume='))
+    .map((f) => f.slice(9).split(':'))
+    .map(([host, container]) => ({ host, container }))
+}
+
+/** Rewrite container paths in a command argument to the host paths they are mounted from. */
+function mapArg(arg, volumes) {
+  let out = arg.replace(/^\/opt\/sandbox/, REPO + '/sandbox/images/sandbox')
+  for (const { host, container } of volumes) {
+    const pattern = new RegExp(
+      '(^|[\\s"\'=;&|(])' + container.replace(/\//g, '\\/') + '(?=[\\s"\'/;&|)]|$)',
+      'g',
+    )
+    out = out.replace(pattern, '$1' + host)
+  }
+  return out
+}
+
+/** Index of the first non-flag argument at or after position i (the image or container name). */
+function skipFlags(i) {
+  let index = i
+  while (args[index].startsWith('-')) {
+    index += 1
+  }
+  return index
+}
+
+const [command, sub] = args
+
+if (command === '--version') {
+  console.log('podman version 5.0.0-stub')
+  process.exit(0)
+}
+if (command === 'image' && sub === 'exists') {
+  process.exit(process.env.STUB_MISSING ? 1 : 0)
+}
+if (command === 'network') {
+  const file = path.join(DIR, 'networks', args[args.length - 1])
+  if (sub === 'exists') {
+    process.exit(fs.existsSync(file) ? 0 : 1)
+  }
+  if (sub === 'create') {
+    fs.writeFileSync(file, '')
+  }
+  process.exit(0)
+}
+if (command === 'container' && sub === 'exists') {
+  process.exit(fs.existsSync(stateFile(args[2])) ? 0 : 1)
+}
+if (command === 'ps') {
+  for (const file of fs.readdirSync(path.join(DIR, 'containers'))) {
+    const state = JSON.parse(fs.readFileSync(path.join(DIR, 'containers', file), 'utf8'))
+    console.log(`${file.replace(/\.json$/, '')} ${state.owner || ''}`)
+  }
+  process.exit(0)
+}
+if (command === 'kill') {
+  killAll(args[args.length - 1])
+  process.exit(0)
+}
+if (command === 'rm') {
+  const name = args[args.length - 1]
+  killAll(name)
+  try {
+    fs.unlinkSync(stateFile(name))
+  } catch {}
+  process.exit(0)
+}
+if (command === 'logs') {
+  setInterval(() => {}, 1e6)
+  return
+}
+if (command === 'run') {
+  if (process.env.STUB_FAIL_RUN) {
+    console.error('Error: stub run failure')
+    process.exit(125)
+  }
+  const flags = args.slice(1, skipFlags(1))
+  const name = flagValue(flags, '--name=')
+  if (fs.existsSync(stateFile(name))) {
+    console.error('Error: name in use')
+    process.exit(125)
+  }
+  const volumes = volumesOf(flags)
+  const work = volumes.find((v) => v.container === '/work')
+  if (!process.env.STUB_DIE) {
+    const state = {
+      host: work ? work.host : process.cwd(),
+      volumes,
+      env: envOf(flags),
+      network: flagValue(flags, '--network='),
+      owner: (flagValue(flags, '--label=chatsbx.owner=') || '').trim(),
+    }
+    fs.writeFileSync(stateFile(name), JSON.stringify(state))
+  }
   console.log('stubid' + name)
   process.exit(0)
 }
-if (a[0] === 'exec') {
-  let i = 1; while (a[i].startsWith('-')) i++
-  const flags = a.slice(1, i), name = a[i], cmd = a.slice(i + 1)
-  if (!fs.existsSync(st(name))) { console.error(`Error: no container with name ${name}`); process.exit(125) }
-  const c = JSON.parse(fs.readFileSync(st(name), 'utf8'))
+if (command === 'exec') {
+  const first = skipFlags(1)
+  const flags = args.slice(1, first)
+  const name = args[first]
+  const cmd = args.slice(first + 1)
+  if (!fs.existsSync(stateFile(name))) {
+    console.error(`Error: no container with name ${name}`)
+    process.exit(125)
+  }
+  const state = JSON.parse(fs.readFileSync(stateFile(name), 'utf8'))
   const bin = cmd[0] === 'python3' || cmd[0] === 'python' ? 'python3' : cmd[0]
-  const child = cp.spawn(bin, cmd.slice(1).map((x) => mapArg(x, c.host)), { cwd: c.host, stdio: 'inherit', env: { ...process.env, ...c.env, ...envOf(flags), HOME: c.host + '/.home', PATH: REPO + '/node_modules/.bin:' + process.env.PATH } })
-  fs.writeFileSync(path.join(DIR, 'pids', `${name}.${child.pid}`), String(child.pid))
-  child.on('exit', (code, sig) => { try { fs.unlinkSync(path.join(DIR, 'pids', `${name}.${child.pid}`)) } catch {} process.exit(sig ? 137 : code) })
+  const detached = flags.includes('-d')
+  const child = cp.spawn(
+    bin,
+    cmd.slice(1).map((a) => mapArg(a, state.volumes)),
+    {
+      cwd: state.host,
+      stdio: detached ? 'ignore' : 'inherit',
+      detached,
+      env: {
+        ...process.env,
+        ...state.env,
+        ...envOf(flags),
+        HOME: state.host + '/.home',
+        PATH: REPO + '/node_modules/.bin:' + process.env.PATH,
+      },
+    },
+  )
+  const pidFile = path.join(DIR, 'pids', `${name}.${child.pid}`)
+  fs.writeFileSync(pidFile, String(child.pid))
+  if (detached) {
+    child.unref()
+    process.exit(0)
+  }
+  child.on('exit', (code, signal) => {
+    try {
+      fs.unlinkSync(pidFile)
+    } catch {}
+    process.exit(signal ? 137 : code)
+  })
   return
 }
 process.exit(0)
