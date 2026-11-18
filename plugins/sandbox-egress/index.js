@@ -1,90 +1,90 @@
 /**
  * Plugin sandbox-egress: controlled internet access for the sandbox, provided as service "egress".
  *
- * The sandbox container has NO network (--network=none). For each session this plugin runs an
- * allowlist proxy inside the kernel process, listening on a unix socket in a per-session directory.
- * That directory is bind-mounted into the container and a small forwarder there (forwarder/forward.py)
- * exposes it as 127.0.0.1:3128, so HTTP_PROXY works. The socket identifies the session; there are no
- * credentials, no second container, no Podman network.
+ * One allowlist proxy (egress_proxy.py) runs on the host as a child of the kernel. Sandbox
+ * containers start with a normal rootless network (pasta), and before any command runs in them
+ * the engine calls `attach()`, which writes nftables rules into the container's network
+ * namespace (firewall.js): loopback and the proxy's address:port are allowed, everything else
+ * is dropped. If the rules cannot be applied the container is killed.
  *
- *   sandbox container (--network=none)
- *     pip/curl/npm -> 127.0.0.1:3128 -> forward.py -> /run/egress/egress.sock
- *                                                      | (bind mount)
- *   kernel process: createEgressProxy(session) on <runDir>/<session>/egress.sock -> allowlisted hosts
+ *   sandbox container (--network=pasta, nft: only proxy:3128)
+ *     pip/curl/npm -> HTTP(S)_PROXY=http://host.containers.internal:3128
+ *                       | pasta maps host.containers.internal to the host's loopback
+ *   host: egress_proxy.py on 127.0.0.1:3128 -> allowlisted hosts (80/443, public IPs only)
  *
  * The agent can request more domains with the egress_allow tool (APPROVE tier: a human must click).
  *
  * Example (what sandbox-podman does):
  *   const egress = k.services.get('egress')
  *   const net = await egress.network('s1')
- *   // net = { network: 'none', args: ['--volume=...'], env: { HTTP_PROXY: ... },
- *   //         start: [['python3', '/opt/egress-forwarder/forward.py', ...]], ready: [...] }
- *   egress.add('huggingface.co')   // takes effect immediately for every session
+ *   // net = { network: 'pasta', args: [], env: { HTTP_PROXY: ... }, start: [], ready: null, attach }
+ *   // podman run ... ; then: await net.attach({ name, pid, exec })
+ *   egress.add('huggingface.co')   // the proxy reloads its allowlist (SIGHUP)
  */
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { num } from '../../kernel/util.js'
 import { createAllowlist } from './allowlist.js'
-import { createEgressProxy } from './proxy.js'
+import { applyFirewall, proxyAddrFromHosts } from './firewall.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
+const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
 const DEFAULT_ALLOW = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org']
-const SOCKET_NAME = 'egress.sock'
-const MAX_SOCKET_PATH = 100 // sun_path is 108 bytes on Linux
-const DEDUPE_ALLOW_MS = 60_000
-const DEDUPE_DENY_MS = 10_000
+const READY_TIMEOUT_MS = 5_000
 
 /**
  * Read the plugin configuration (environment, overridden by plugins.config["sandbox-egress"]).
  *
  * @param {object} env  process.env
  * @param {object} over  per-plugin config from harness.config.json
- * @returns {{allow: string[], port: number, runDir: string, mountOpts: string}}
+ * @returns {object} config
  */
 export function configFrom(env, over = {}) {
-  const uid = process.getuid ? process.getuid() : 0
   return {
     allow: DEFAULT_ALLOW,
-    port: num(env.SANDBOX_EGRESS_PORT, 3128), // port the forwarder listens on inside the sandbox
-    runDir: env.SANDBOX_EGRESS_RUN_DIR || path.join(os.tmpdir(), `chatsbx-${uid}`),
-    mountOpts: env.SANDBOX_EGRESS_MOUNT_OPTS || 'ro', // on SELinux hosts use "ro,z"
+    listen: env.SANDBOX_EGRESS_LISTEN || '127.0.0.1', // host address the proxy binds
+    port: num(env.SANDBOX_EGRESS_PORT, 3128),
+    podmanNetwork: env.SANDBOX_EGRESS_NETWORK || 'pasta', // podman --network for egress containers
+    proxyHost: env.SANDBOX_EGRESS_PROXY_HOST || 'host.containers.internal', // name used in HTTP_PROXY
+    proxyAddr: env.SANDBOX_EGRESS_PROXY_ADDR || '', // IP for the nft rule; '' = read from the container's /etc/hosts
+    python: env.SANDBOX_EGRESS_PYTHON || 'python3',
+    nsenter: env.SANDBOX_EGRESS_NSENTER || 'nsenter',
+    nft: env.SANDBOX_EGRESS_NFT || (fs.existsSync('/usr/sbin/nft') ? '/usr/sbin/nft' : 'nft'),
     allowPrivate: false, // tests only
     ...over,
   }
 }
 
 /**
- * Build the pieces a sandbox container needs to use the proxy (see the "egress" service contract
- * in docs/SANDBOX_CONTRACT.md).
+ * The environment a sandbox needs to use the proxy.
  *
  * @param {object} cfg  from configFrom()
- * @param {string} sessionDir  host directory that holds this session's socket
- * @returns {{network: string, args: string[], env: object, start: string[][], ready: string[]}}
+ * @returns {object} HTTP(S)_PROXY / NO_PROXY in both cases
  */
-export function containerSetup(cfg, sessionDir) {
-  const proxyUrl = `http://127.0.0.1:${cfg.port}`
+export function proxyEnv(cfg) {
+  const url = `http://${cfg.proxyAddr || cfg.proxyHost}:${cfg.port}`
   const noProxy = 'localhost,127.0.0.1'
-  const forwarder = ['python3', '/opt/egress-forwarder/forward.py']
-  const listen = ['--listen', `127.0.0.1:${cfg.port}`]
   return {
-    network: 'none',
-    args: [
-      `--volume=${sessionDir}:/run/egress:${cfg.mountOpts}`,
-      `--volume=${path.join(HERE, 'forwarder')}:/opt/egress-forwarder:${cfg.mountOpts}`,
-    ],
-    env: {
-      HTTP_PROXY: proxyUrl,
-      HTTPS_PROXY: proxyUrl,
-      http_proxy: proxyUrl,
-      https_proxy: proxyUrl,
-      NO_PROXY: noProxy,
-      no_proxy: noProxy,
-    },
-    start: [[...forwarder, ...listen, '--socket', `/run/egress/${SOCKET_NAME}`]],
-    ready: [...forwarder, ...listen, '--check'],
+    HTTP_PROXY: url,
+    HTTPS_PROXY: url,
+    http_proxy: url,
+    https_proxy: url,
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
   }
+}
+
+/**
+ * Does a command exist and run? (`<cmd> --version` exits 0)
+ *
+ * @param {string} cmd
+ * @returns {boolean}
+ */
+function runs(cmd) {
+  const r = spawnSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 })
+  return r.status === 0
 }
 
 export default {
@@ -95,106 +95,128 @@ export default {
    */
   setup(k) {
     const cfg = configFrom(process.env, k.config)
-    const allowlist = createAllowlist(path.join(k.dataDir, 'allow.txt'), cfg.allow)
-    const proxies = new Map() // session -> {server, dir}
-    const recent = new Map() // de-duplication of x.egress events
-    fs.mkdirSync(cfg.runDir, { recursive: true, mode: 0o700 })
+    const allowFile = path.join(k.dataDir, 'allow.txt')
+    const allowlist = createAllowlist(allowFile, cfg.allow)
+    let proxy = null // { child, ready: Promise }
 
-    /**
-     * Write one proxy decision to the session log as an x.egress event, collapsing bursts.
-     *
-     * @param {{session: string, host: string, port: number, verdict: string, reason?: string, method: string}} d
-     */
-    function record(d) {
-      if (!k.log.open(d.session)) {
-        return
+    /** Ask the running proxy to re-read the allowlist file. */
+    function reload() {
+      if (proxy && proxy.child.exitCode === null) {
+        proxy.child.kill('SIGHUP')
       }
-      const key = `${d.session}|${d.host}|${d.verdict}`
-      const window = d.verdict === 'deny' ? DEDUPE_DENY_MS : DEDUPE_ALLOW_MS
-      if (Date.now() - (recent.get(key) || 0) < window) {
-        return
-      }
-      recent.set(key, Date.now())
-      const payload = {
-        host: d.host,
-        port: d.port,
-        verdict: d.verdict,
-        reason: d.reason,
-        method: d.method,
-      }
-      k.log.append(d.session, 'x.egress', payload, { actor: 'system' })
     }
 
     /**
-     * Start (once) the proxy for a session on its own unix socket and return the socket directory.
+     * Start the host proxy once (again if it died) and wait until it listens.
      *
-     * @param {string} session
-     * @returns {Promise<string>}  host directory to bind-mount into the sandbox
+     * @returns {Promise<void>}
      */
-    async function ensureProxy(session) {
-      const existing = proxies.get(session)
-      if (existing) {
-        return existing.dir
+    function ensureProxy() {
+      if (proxy && proxy.child.exitCode === null && proxy.child.signalCode === null) {
+        return proxy.ready
       }
-      const dir = path.join(cfg.runDir, session)
-      const socketPath = path.join(dir, SOCKET_NAME)
-      if (socketPath.length > MAX_SOCKET_PATH) {
-        throw new Error(`socket path too long (${socketPath.length}); set SANDBOX_EGRESS_RUN_DIR`)
-      }
-      fs.rmSync(dir, { recursive: true, force: true })
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const server = createEgressProxy({
-        session,
-        isAllowed: allowlist.isAllowed,
-        onDecision: record,
-        allowPrivate: cfg.allowPrivate,
+      const args = [
+        PROXY_SCRIPT,
+        '--listen',
+        cfg.listen,
+        '--port',
+        String(cfg.port),
+        '--whitelist',
+        allowFile,
+        ...(cfg.allowPrivate ? ['--allow-private'] : []),
+      ]
+      const child = spawn(cfg.python, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+      let tail = ''
+      const ready = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`egress proxy did not start in time: ${tail.trim()}`))
+        }, READY_TIMEOUT_MS)
+        child.stderr.setEncoding('utf8')
+        child.stderr.on('data', (chunk) => {
+          tail = (tail + chunk).slice(-2000)
+          for (const line of chunk.split('\n').filter(Boolean)) {
+            k.logger(line)
+          }
+          if (/listening on/.test(tail)) {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        child.on('error', (error) => {
+          clearTimeout(timer)
+          reject(new Error(`cannot run ${cfg.python}: ${error.message}`))
+        })
+        child.on('exit', (code) => {
+          clearTimeout(timer)
+          reject(new Error(`egress proxy exited (${code}): ${tail.trim().split('\n').pop()}`))
+        })
       })
-      await new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(socketPath, resolve)
-      })
-      fs.chmodSync(socketPath, 0o600)
-      proxies.set(session, { server, dir })
-      return dir
+      ready.catch(() => {})
+      proxy = { child, ready }
+      return ready
     }
 
-    /** Stop a session's proxy and remove its socket directory (session deleted or kernel stopping). */
-    function closeProxy(session) {
-      const entry = proxies.get(session)
-      if (!entry) {
-        return
-      }
-      entry.server.close()
-      entry.server.closeAllConnections()
-      fs.rmSync(entry.dir, { recursive: true, force: true })
-      proxies.delete(session)
-    }
-
-    k.lifecycle.on('session.deleted', closeProxy)
+    fs.watchFile(allowFile, { interval: 2000 }, reload) // hand edits take effect too
     k.onStop(() => {
-      for (const session of [...proxies.keys()]) {
-        closeProxy(session)
-      }
+      fs.unwatchFile(allowFile, reload)
+      proxy?.child.kill('SIGTERM')
     })
+
+    /**
+     * Lock a freshly started container down to the proxy (called by the engine before any exec).
+     *
+     * @param {{pid: number|string, exec: (argv: string[]) => Promise<{code: number, out: string}>}} c
+     */
+    async function attach({ pid, exec }) {
+      let addr = cfg.proxyAddr
+      if (!addr) {
+        const hosts = await exec(['cat', '/etc/hosts'])
+        addr = hosts.code === 0 ? proxyAddrFromHosts(hosts.out, cfg.proxyHost) : null
+        if (!addr) {
+          throw new Error(
+            `${cfg.proxyHost} is not in the container's /etc/hosts; set SANDBOX_EGRESS_PROXY_ADDR`,
+          )
+        }
+      }
+      await applyFirewall({ pid, addr, port: cfg.port, nsenter: cfg.nsenter, nft: cfg.nft })
+    }
 
     k.services.provide('egress', {
       list: allowlist.list,
-      add: allowlist.add,
+      /** Add a domain and make the proxy pick it up immediately. */
+      add(domain) {
+        const added = allowlist.add(domain)
+        reload()
+        return added
+      },
       isAllowed: allowlist.isAllowed,
 
-      /** Health of the egress setup: the forwarder script must exist (no Podman involved). */
+      /** Health: python3 (for the proxy), nsenter and nft (for the firewall) must be runnable. */
       async health() {
         const problems = []
-        if (!fs.existsSync(path.join(HERE, 'forwarder', 'forward.py'))) {
-          problems.push('forwarder/forward.py is missing')
+        for (const [cmd, why] of [
+          [cfg.python, 'runs the egress proxy'],
+          [cfg.nsenter, 'enters the container namespaces'],
+          [cfg.nft, 'writes the sandbox firewall'],
+        ]) {
+          if (!runs(cmd)) {
+            problems.push(`'${cmd}' is not available (it ${why}).`)
+          }
         }
         return { ok: problems.length === 0, problems }
       },
 
-      /** What a sandbox container needs to reach this session's proxy (and nothing else). */
-      async network(session) {
-        const dir = await ensureProxy(session)
-        return containerSetup(cfg, dir)
+      /** What a sandbox container needs: a network mode, proxy env and the lockdown hook. */
+      async network() {
+        await ensureProxy()
+        return {
+          network: cfg.podmanNetwork,
+          args: [],
+          env: proxyEnv(cfg),
+          start: [],
+          ready: null,
+          attach,
+        }
       },
     })
 
@@ -219,6 +241,7 @@ export default {
       /** Add the domain after the human approved this call. */
       run: async ({ domain }) => {
         const added = allowlist.add(domain)
+        reload()
         return {
           content: `Allowed ${added}. It is reachable from the sandbox now (use proxy-aware tools: pip, npm, curl, git).`,
           data: { domain: added, allowlist: allowlist.list() },
@@ -235,6 +258,7 @@ export default {
       run: async () => ({ content: allowlist.list().join('\n') || '(none)' }),
     })
 
+    // older sessions contain x.egress events from the previous per-session proxy
     k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.js' })
     k.assets('ui')
   },

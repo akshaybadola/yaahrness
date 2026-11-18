@@ -1,52 +1,49 @@
 # sandbox-egress
 
-Outbound-network allowlist for the sandbox. The sandbox container runs with `--network=none`. For each
-session this plugin runs an allowlist proxy **inside the kernel process**, listening on a unix socket
-that is bind-mounted into the container. A tiny python forwarder in the container bridges
-`127.0.0.1:3128` to that socket, so `HTTP_PROXY` just works. The socket identifies the session: no
-credentials, no second container, no Podman network. Details and residual risks:
-`docs/SANDBOX_CONTRACT.md`.
+Outbound-network allowlist for the sandbox. One proxy, `egress_proxy.py` (stdlib asyncio), runs on the
+host as a child of the kernel. Sandbox containers start on podman's rootless network (pasta), and
+before any command runs in them the engine calls this plugin's `attach()`, which writes nftables
+rules into the container's network namespace with `nsenter` (`firewall.js`): everything is dropped
+except loopback and the proxy's address:port. If that fails, the container is killed. Details and
+residual risks: `docs/SANDBOX_CONTRACT.md`.
 
 ```
- sandbox (--network=none)                          kernel process
- pip/curl -> 127.0.0.1:3128 -> forward.py -> /run/egress/egress.sock ==> proxy.js (allowlist) -> internet
+ sandbox (--network=pasta, nft: drop all but proxy:3128)               host
+ pip/curl -> HTTP(S)_PROXY=http://host.containers.internal:3128  ==>  egress_proxy.py (allowlist) -> internet
 ```
 
 ## Interfaces
 | kind | name | details |
 |---|---|---|
-| provides (service) | `egress` | `list()`, `add(domain)`, `isAllowed(host)`, `health()`, `network(session)` → `{network:'none', args, env, start, ready}` (creates the session's proxy socket on first use) |
+| provides (service) | `egress` | `list()`, `add(domain)` (also SIGHUPs the proxy), `isAllowed(host)`, `health()` (python3, nsenter, nft runnable), `network(session)` → `{network:'pasta', args:[], env, start:[], ready:null, attach}` (starts the proxy on first use); `attach({pid, exec})` applies the firewall and throws on failure |
 | tools | `egress_allow` | tier **APPROVE** (always asks a human). `{domain, reason}`; adds to the allowlist; rejects IPs, `localhost`, bare-TLD wildcards |
 | | `egress_list` | tier READ |
-| events logged | `x.egress` | `{host, port, verdict: allow\|deny, reason, method}` on the session that made the request (actor `system`), de-duplicated per host |
-| lifecycle | `session.deleted` | closes that session's proxy and removes its socket directory |
-| contributes | `ui.renderer` | `{kind:'x.egress', module:'egress-event.js'}` |
+| contributes | `ui.renderer` | `{kind:'x.egress', module:'egress-event.js'}` (renders `x.egress` events in older sessions; no longer emitted) |
 | | `assets:ui` | serves `ui/*` at `/api/assets/sandbox-egress/` |
-| onStop | | closes every proxy |
-| routes / policies / context | – | |
-| env / config | `SANDBOX_EGRESS_PORT` (3128, port inside the container), `SANDBOX_EGRESS_RUN_DIR` (socket directory, default `$TMPDIR/chatsbx-<uid>`; path must stay under 100 chars), `SANDBOX_EGRESS_MOUNT_OPTS` (`ro`; use `ro,z` on SELinux hosts); config `allow: [...]` = initial allowlist | |
-| files | `<home>/plugins/sandbox-egress/allow.txt` | one host per line, `*.x.com` = subdomains only; re-read when it changes |
-| | `<runDir>/<session>/egress.sock` | per-session proxy socket (dir 0700, socket 0600) |
-| processes | none | the forwarder runs in the sandbox container via `podman exec -d` |
+| onStop | | stops the proxy, stops watching the allowlist |
+| routes / policies / context / events / lifecycle | – | |
+| env / config | `SANDBOX_EGRESS_PORT` (3128), `SANDBOX_EGRESS_LISTEN` (`127.0.0.1`, host bind address), `SANDBOX_EGRESS_NETWORK` (`pasta`), `SANDBOX_EGRESS_PROXY_HOST` (`host.containers.internal`, used in `HTTP_PROXY`), `SANDBOX_EGRESS_PROXY_ADDR` (IP for the nft rule; default: read from the container's `/etc/hosts`), `SANDBOX_EGRESS_PYTHON` / `_NSENTER` / `_NFT` (binaries); config `allow: [...]` = initial allowlist | |
+| files | `<home>/plugins/sandbox-egress/allow.txt` | one host per line, `*.x.com` = subdomains only; read by the plugin and the proxy, reloaded when it changes |
+| processes | `python3 egress_proxy.py` | one per kernel, on the host |
 
-Proxy behaviour: ports 80/443 only; host must be allowlisted; DNS resolved in the proxy and the
-connection goes to the validated address (every address is tried in order); IP literals and
-private/loopback/link-local/CGNAT/ULA/metadata targets refused; max 64 tunnels per session; one
-`x.egress` event per decision.
+Proxy behaviour: ports 80/443 only; host must be allowlisted; IP literals refused; DNS resolved in
+the proxy and non-global addresses (loopback, private, link-local/metadata, CGNAT, ULA) refused; one
+request per plain-HTTP connection; ALLOW/DENY lines go to the kernel log.
 
 ## Files
 | file | purpose |
 |---|---|
-| `index.js` | plugin entry: service, tools, per-session proxy lifecycle, container setup contract |
-| `proxy.js` | `createEgressProxy()` — the HTTP/CONNECT proxy server |
-| `filter.js` | `matches`, `parseAllow`, `isPrivateIp`, `connectAny` |
+| `index.js` | plugin entry: service, tools, proxy process, `attach()` |
+| `egress_proxy.py` | the host proxy (HTTP + CONNECT, whitelist file, SIGHUP reload) |
+| `firewall.js` | `buildRules`, `applyFirewall` (nsenter + nft, verified), `proxyAddrFromHosts` |
+| `filter.js` | `matches`, `parseAllow` |
 | `allowlist.js` | `normalizeDomain`, `createAllowlist` (file-backed list) |
-| `forwarder/forward.py` | in-container TCP → unix-socket bridge (needs `python3` in the image) |
 
 ## Example
 ```js
 const egress = k.services.get('egress')
 egress.isAllowed('pypi.org')            // true
-egress.add('https://huggingface.co/x')  // stores "huggingface.co"
-await egress.network('s1')              // { network: 'none', args: ['--volume=…'], env: {HTTPS_PROXY: …}, … }
+egress.add('https://huggingface.co/x')  // stores "huggingface.co", proxy reloads
+const net = await egress.network('s1')  // { network: 'pasta', env: {HTTPS_PROXY: …}, attach, … }
+await net.attach({ pid, exec })         // nft lockdown of that container (throws on failure)
 ```

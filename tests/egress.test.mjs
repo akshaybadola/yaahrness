@@ -1,8 +1,6 @@
 /**
- * Unit tests for the egress filter and the in-process proxy (no containers involved).
- *
- * The proxy listens on a unix socket exactly like in production; tests talk to it with
- * http.request({ socketPath }) and the python forwarder is tested by bridging a TCP port to it.
+ * Unit tests for the egress pieces without containers: allowlist matching, the nftables ruleset
+ * and the host proxy (egress_proxy.py, started as a real process on a random port).
  *
  * Example:
  *   REPO=$PWD node --test tests/egress.test.mjs
@@ -15,32 +13,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { connectAny, isPrivateIp, matches, parseAllow } from '../plugins/sandbox-egress/filter.js'
-import { createEgressProxy } from '../plugins/sandbox-egress/proxy.js'
+import { matches, parseAllow } from '../plugins/sandbox-egress/filter.js'
+import { buildRules, proxyAddrFromHosts } from '../plugins/sandbox-egress/firewall.js'
 
 const REPO = process.env.REPO || process.cwd()
-
-test('filter: private ranges', () => {
-  const privateIps = [
-    '127.0.0.1',
-    '10.1.2.3',
-    '172.16.0.1',
-    '192.168.1.1',
-    '169.254.169.254',
-    '100.64.0.1',
-    '::1',
-    'fe80::1',
-    'fd00::1',
-    '::ffff:10.0.0.1',
-    '0.0.0.0',
-  ]
-  for (const ip of privateIps) {
-    assert.ok(isPrivateIp(ip), ip)
-  }
-  for (const ip of ['8.8.8.8', '1.1.1.1', '151.101.1.1', '2606:4700::1111']) {
-    assert.ok(!isPrivateIp(ip), ip)
-  }
-})
+const SCRIPT = path.join(REPO, 'plugins/sandbox-egress/egress_proxy.py')
 
 test('filter: allowlist matching', () => {
   const allow = parseAllow('# comment\nexample.com\n*.pypi.org\n\n')
@@ -52,6 +29,28 @@ test('filter: allowlist matching', () => {
   assert.ok(matches(allow, 'EXAMPLE.com'))
 })
 
+test('firewall: ruleset drops everything but loopback and the proxy port', () => {
+  const rules = buildRules('169.254.1.2', 3128)
+  assert.match(rules, /^flush ruleset/)
+  assert.match(rules, /hook output priority 0; policy drop;/)
+  assert.match(rules, /hook input priority 0; policy drop;/)
+  assert.match(rules, /ip daddr 169\.254\.1\.2 tcp dport 3128 accept/)
+  assert.equal((rules.match(/accept/g) || []).length, 5)
+  assert.match(buildRules('fd00::2', 8080), /ip6 daddr fd00::2 tcp dport 8080 accept/)
+  assert.throws(() => buildRules('host.containers.internal', 3128), /not an IP/)
+  assert.throws(() => buildRules('1.2.3.4; flush ruleset', 3128), /not an IP/)
+  assert.throws(() => buildRules('1.2.3.4', 0), /invalid proxy port/)
+})
+
+test('firewall: proxy address comes from the container /etc/hosts (IPv4 preferred)', () => {
+  const hosts =
+    '127.0.0.1 localhost\n# 10.0.0.9 host.containers.internal\n' +
+    'fd00::2 host.containers.internal\n169.254.1.2\thost.containers.internal host.docker.internal\n'
+  assert.equal(proxyAddrFromHosts(hosts), '169.254.1.2')
+  assert.equal(proxyAddrFromHosts('fd00::2 host.containers.internal\n'), 'fd00::2')
+  assert.equal(proxyAddrFromHosts('127.0.0.1 localhost\n'), null)
+})
+
 /** Start a tiny HTTP server that answers every request with a fixed body. */
 async function startTarget() {
   const server = http.createServer((req, res) => res.end('hello-from-target'))
@@ -60,34 +59,47 @@ async function startTarget() {
   return server
 }
 
-/**
- * Start an egress proxy on a temp unix socket.
- *
- * @param {string[]} allowed  hosts on the allowlist
- * @param {number[]} ports  destination ports the proxy may use
- * @param {boolean} allowPrivate  permit loopback targets (tests only)
- */
-async function startProxy(allowed, ports, allowPrivate = true) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-'))
-  const socketPath = path.join(dir, 'e.sock')
-  const decisions = []
-  const server = createEgressProxy({
-    session: 's1',
-    isAllowed: (host) => allowed.includes(host),
-    onDecision: (decision) => decisions.push(decision),
-    ports,
-    allowPrivate,
-  })
-  server.listen(socketPath)
+/** A free TCP port on 127.0.0.1. */
+async function freePort() {
+  const server = net.createServer().listen(0, '127.0.0.1')
   await new Promise((resolve) => server.once('listening', resolve))
-  return { server, socketPath, decisions, dir }
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+  return port
 }
 
-/** GET an absolute URL through the proxy socket. */
-function getViaProxy(socketPath, url) {
+/**
+ * Start egress_proxy.py with a whitelist file; resolves when it listens.
+ *
+ * @param {string} whitelist  file contents
+ * @param {string[]} [extra]  extra arguments (e.g. --allow-private)
+ */
+async function startProxy(whitelist, extra = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-'))
+  const file = path.join(dir, 'allow.txt')
+  fs.writeFileSync(file, whitelist)
+  const port = await freePort()
+  const args = [SCRIPT, '--listen', '127.0.0.1', '--port', String(port), '--whitelist', file]
+  const child = spawn('python3', [...args, ...extra], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let log = ''
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`proxy did not start: ${log}`)), 5000)
+    child.stderr.on('data', (d) => {
+      log += d
+      if (/listening on/.test(log)) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  })
+  return { child, port, file, dir, log: () => log }
+}
+
+/** GET an absolute URL through the proxy. */
+function getViaProxy(port, url) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { socketPath, method: 'GET', path: url, headers: { host: new URL(url).host } },
+      { host: '127.0.0.1', port, method: 'GET', path: url, headers: { host: new URL(url).host } },
       (res) => {
         let body = ''
         res.on('data', (chunk) => (body += chunk))
@@ -99,10 +111,10 @@ function getViaProxy(socketPath, url) {
   })
 }
 
-/** CONNECT through the proxy socket. Resolves {status, sock?}. */
-function connectViaProxy(socketPath, hostport) {
+/** CONNECT through the proxy. Resolves {status, sock?}. */
+function connectViaProxy(port, hostport) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath, method: 'CONNECT', path: hostport })
+    const req = http.request({ host: '127.0.0.1', port, method: 'CONNECT', path: hostport })
     req.on('connect', (res, sock) => resolve({ status: res.statusCode, sock }))
     req.on('response', (res) => resolve({ status: res.statusCode }))
     req.on('error', reject)
@@ -110,129 +122,62 @@ function connectViaProxy(socketPath, hostport) {
   })
 }
 
-test('proxy: allowlist, IP literals, ports, CONNECT, decisions', async () => {
+test('proxy: allowlist, IP literals, ports, CONNECT tunnel, reload on SIGHUP', async () => {
   const target = await startTarget()
-  const port = target.address().port
-  const p = await startProxy(['localhost'], [80, 443, port])
+  const tp = target.address().port
+  const p = await startProxy(`localhost:${tp}\n`, ['--allow-private'])
   try {
-    const ok = await getViaProxy(p.socketPath, `http://localhost:${port}/`)
+    const ok = await getViaProxy(p.port, `http://localhost:${tp}/x`)
     assert.equal(ok.status, 200)
     assert.equal(ok.body, 'hello-from-target')
 
-    const denied = await getViaProxy(p.socketPath, `http://example.org:${port}/`)
-    assert.equal(denied.status, 403)
+    assert.equal((await getViaProxy(p.port, 'http://example.org/')).status, 403)
+    assert.equal((await getViaProxy(p.port, `http://127.0.0.1:${tp}/`)).status, 403)
+    assert.equal((await connectViaProxy(p.port, 'localhost:22')).status, 403)
 
-    const ip = await getViaProxy(p.socketPath, `http://127.0.0.1:${port}/`)
-    assert.equal(ip.status, 403, 'IP literal refused even though listening')
-
-    const badPort = await getViaProxy(p.socketPath, 'http://localhost:22/')
-    assert.equal(badPort.status, 403, 'port not allowed')
-
-    const tunnel = await connectViaProxy(p.socketPath, `localhost:${port}`)
+    const tunnel = await connectViaProxy(p.port, `localhost:${tp}`)
     assert.equal(tunnel.status, 200)
-    const reply = await new Promise((resolve) => {
-      let body = ''
-      tunnel.sock.on('data', (chunk) => {
-        body += chunk
-        if (body.includes('hello-from-target')) {
-          resolve(body)
-        }
-      })
-      tunnel.sock.write('GET / HTTP/1.0\r\nhost: localhost\r\n\r\n')
-    })
-    assert.match(reply, /hello-from-target/)
-    tunnel.sock.destroy()
+    tunnel.sock.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+    let raw = ''
+    for await (const chunk of tunnel.sock) {
+      raw += chunk
+    }
+    assert.match(raw, /hello-from-target/)
 
-    assert.equal((await connectViaProxy(p.socketPath, 'example.org:443')).status, 403)
-
-    assert.ok(p.decisions.some((d) => d.verdict === 'allow' && d.host === 'localhost'))
-    assert.ok(p.decisions.some((d) => d.verdict === 'deny' && d.host === 'example.org'))
-    assert.ok(p.decisions.some((d) => d.method === 'CONNECT'))
-    assert.ok(p.decisions.every((d) => d.session === 's1'))
+    fs.writeFileSync(p.file, '# emptied\n')
+    p.child.kill('SIGHUP')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal((await getViaProxy(p.port, `http://localhost:${tp}/`)).status, 403)
+    assert.match(p.log(), /DENY/)
   } finally {
-    p.server.close()
+    p.child.kill()
     target.close()
   }
 })
 
-test('proxy: private addresses are refused unless allowPrivate (production default)', async () => {
+test('proxy: hosts resolving to private addresses are refused (production default)', async () => {
   const target = await startTarget()
-  const port = target.address().port
-  const p = await startProxy(['localhost'], [port], false)
+  const tp = target.address().port
+  const p = await startProxy(`localhost:${tp}\n`)
   try {
-    const res = await getViaProxy(p.socketPath, `http://localhost:${port}/`)
-    assert.equal(res.status, 403)
+    const r = await getViaProxy(p.port, `http://localhost:${tp}/`)
+    assert.equal(r.status, 403)
+    assert.match(r.body, /private address/)
   } finally {
-    p.server.close()
+    p.child.kill()
     target.close()
   }
 })
 
-test('forwarder.py bridges a TCP proxy port to the unix socket', async () => {
-  const target = await startTarget()
-  const port = target.address().port
-  const p = await startProxy(['localhost'], [port])
-  const listen = 20000 + Math.floor(Math.random() * 20000)
-  const forwarder = spawn(
-    'python3',
-    [
-      path.join(REPO, 'plugins/sandbox-egress/forwarder/forward.py'),
-      '--listen',
-      `127.0.0.1:${listen}`,
-      '--socket',
-      p.socketPath,
-    ],
-    { stdio: 'ignore' },
-  )
+test('proxy: "*." entries match subdomains only, "." entries include the apex', async () => {
+  const p = await startProxy('*.wild.test\n.dot.test\n')
   try {
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    const body = await new Promise((resolve, reject) => {
-      const req = http.request(
-        {
-          host: '127.0.0.1',
-          port: listen,
-          method: 'GET',
-          path: `http://localhost:${port}/`,
-          headers: { host: `localhost:${port}` },
-        },
-        (res) => {
-          let text = ''
-          res.on('data', (chunk) => (text += chunk))
-          res.on('end', () => resolve(text))
-        },
-      )
-      req.on('error', reject)
-      req.end()
-    })
-    assert.equal(body, 'hello-from-target')
+    // allowed names reach DNS (502 here, *.test never resolves); refused names get 403
+    assert.equal((await getViaProxy(p.port, 'http://a.wild.test/')).status, 502)
+    assert.equal((await getViaProxy(p.port, 'http://wild.test/')).status, 403)
+    assert.equal((await getViaProxy(p.port, 'http://dot.test/')).status, 502)
+    assert.equal((await getViaProxy(p.port, 'http://a.dot.test/')).status, 502)
   } finally {
-    forwarder.kill()
-    p.server.close()
-    target.close()
-  }
-})
-
-test('connectAny: falls back across addresses (localhost resolving to ::1 first)', async () => {
-  const server = net.createServer((sock) => {
-    sock.on('error', () => {})
-    sock.end('hi')
-  })
-  server.listen(0, '127.0.0.1')
-  await new Promise((resolve) => server.once('listening', resolve))
-
-  const dead = net.createServer()
-  dead.listen(0, '127.0.0.1')
-  await new Promise((resolve) => dead.once('listening', resolve))
-  const deadPort = dead.address().port
-  dead.close()
-
-  try {
-    const addrs = [{ address: '::1' }, { address: '127.0.0.1' }]
-    const sock = await connectAny(addrs, server.address().port)
-    assert.ok(sock.remoteAddress)
-    sock.destroy()
-    await assert.rejects(connectAny(addrs, deadPort))
-  } finally {
-    server.close()
+    p.child.kill()
   }
 })

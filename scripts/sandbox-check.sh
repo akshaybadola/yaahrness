@@ -40,7 +40,7 @@ check "bash (bash tool)" 'command -v bash'
 check "tini (container init; or use SANDBOX_INIT=podman)" 'command -v tini'
 check "sleep" 'command -v sleep'
 check "node >= 20 (js/ts tools)" 'node -e "process.exit(+process.versions.node.split(\".\")[0] >= 20 ? 0 : 1)"'
-check "python3 (python tool, egress forwarder)" 'command -v python3'
+check "python3 (python tool)" 'command -v python3'
 check "/opt/sandbox/bundle-react.mjs" 'test -f /opt/sandbox/bundle-react.mjs'
 
 echo "optional (only for those languages):"

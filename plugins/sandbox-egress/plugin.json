@@ -1,7 +1,7 @@
 {
   "id": "sandbox-egress",
-  "version": "2.0.0",
-  "description": "Outbound network for the sandbox through a per-session allowlist proxy on a unix socket. The sandbox itself has no network at all (--network=none); a small forwarder inside it bridges 127.0.0.1:3128 to the socket.",
+  "version": "3.0.0",
+  "description": "Outbound network for the sandbox through one allowlist proxy on the host (egress_proxy.py). Sandbox containers get nftables rules in their network namespace that allow only the proxy's port; if the rules cannot be applied the container is killed.",
   "runtime": "node",
   "entry": "index.js",
   "provides": ["egress"]

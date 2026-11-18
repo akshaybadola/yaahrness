@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+/**
+ * TEST-ONLY stand-in for `nsenter ... nft ...` used by the egress firewall. It records each call
+ * (argv and stdin) in $STUB_DIR/nsenter.log and answers `nft list table` with a ruleset that
+ * contains "policy drop". STUB_NFT_FAIL=1 makes applying the rules fail.
+ *
+ * Example:
+ *   STUB_DIR=/tmp/stub tests/bin/nsenter -t 1 -U -n --preserve-credentials nft -f - < rules.nft
+ */
+const fs = require('fs')
+const path = require('path')
+
+const DIR = process.env.STUB_DIR || '/tmp/podman-stub'
+const args = process.argv.slice(2)
+let input = ''
+process.stdin.on('data', (d) => (input += d))
+process.stdin.on('end', () => {
+  fs.mkdirSync(DIR, { recursive: true })
+  fs.appendFileSync(path.join(DIR, 'nsenter.log'), JSON.stringify({ args, input }) + '\n')
+  if (args.includes('--version')) {
+    console.log('nsenter from util-linux (stub)')
+    process.exit(0)
+  }
+  if (args.includes('list')) {
+    console.log('table inet sandbox { chain output { policy drop; } }')
+    process.exit(0)
+  }
+  if (process.env.STUB_NFT_FAIL === '1') {
+    console.error('Error: Operation not permitted (stub)')
+    process.exit(1)
+  }
+  process.exit(0)
+})

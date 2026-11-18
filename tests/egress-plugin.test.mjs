@@ -1,6 +1,6 @@
 /**
  * Tests for the sandbox-egress plugin wired to sandbox-podman (using the podman stub): container
- * flags, the per-session socket, the forwarder, the APPROVE-tier allowlist tool and domain checks.
+ * flags, the nft lockdown (fail closed), the host proxy, the APPROVE-tier allowlist tool and domain checks.
  *
  * Example:
  *   REPO=$PWD node --test tests/egress-plugin.test.mjs
@@ -9,41 +9,84 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { boot, newSession, events, until } from './helpers.mjs'
+import { boot, newSession, events, until, REPO } from './helpers.mjs'
 
 const P = ['sandbox-egress', 'sandbox-podman', 'code-exec', 'approvals']
 /** Dispatch a tool call through the kernel as the agent would. */
 const dispatch = (b, s, name, args, id) => b.kernel.tools.dispatch(s, { id, name, args }, {})
 
-test('egress plugin: sandbox runs with --network=none, a per-session socket and an in-container forwarder', async () => {
-  const b = await boot({ plugins: P, stub: true, env: { SANDBOX_NETWORK: 'auto' } })
+/** Environment for egress tests on the podman stub (the nsenter stub records the firewall). */
+const egressEnv = (port, extra = {}) => ({
+  SANDBOX_NETWORK: 'auto',
+  SANDBOX_EGRESS_PORT: String(port),
+  SANDBOX_EGRESS_PROXY_ADDR: '127.0.0.1',
+  SANDBOX_EGRESS_NFT: path.join(REPO, 'tests/bin/nsenter'),
+  ...extra,
+})
+
+/** Calls recorded by the nsenter stub. */
+const nsenterCalls = (b) =>
+  fs.existsSync(path.join(b.stubDir, 'nsenter.log'))
+    ? fs
+        .readFileSync(path.join(b.stubDir, 'nsenter.log'), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : []
+
+test('egress plugin: pasta network, proxy env, and the nft lockdown before any command runs', async () => {
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const b = await boot({ plugins: P, stub: true, env: egressEnv(port) })
   try {
     const s = newSession(b)
     b.kernel.tools.policies = []
     const r = await dispatch(b, s, 'bash', { command: 'env | grep -i proxy' }, 'e1')
     assert.ok(r.ok, r.content)
-    assert.match(r.content, /HTTPS_PROXY=http:\/\/127\.0\.0\.1:3128/)
+    assert.match(r.content, new RegExp(`HTTPS_PROXY=http://127\\.0\\.0\\.1:${port}`))
 
     const calls = b.stubArgv()
-    const run = calls.find((a) => a[0] === 'run' && a.some((x) => x.startsWith('--name=chatsbx-')))
-    const line = run.join(' ')
-    assert.match(line, /--network=none/)
-    assert.match(line, /--volume=[^ ]+:\/run\/egress:ro/)
-    assert.match(line, /--volume=[^ ]+forwarder:\/opt\/egress-forwarder:ro/)
-    assert.ok(!calls.some((a) => a[0] === 'network'), 'no podman networks are created')
-    assert.ok(!calls.some((a) => a.includes('--name=chatsbx-egress')), 'no proxy container')
+    const runAt = calls.findIndex((a) => a[0] === 'run' && a.some((x) => x.startsWith('--name=')))
+    assert.match(calls[runAt].join(' '), /--network=pasta/)
+    assert.match(calls[runAt].join(' '), /--cap-drop=ALL/)
+    const inspectAt = calls.findIndex((a) => a[0] === 'inspect')
+    const userExecAt = calls.findIndex((a) => a[0] === 'exec' && a.join(' ').includes('grep'))
+    assert.ok(runAt < inspectAt && inspectAt < userExecAt, 'firewall applied before user code')
 
-    const detached = calls.find((a) => a[0] === 'exec' && a.includes('-d'))
-    assert.ok(detached.join(' ').includes('forward.py'), 'forwarder started with exec -d')
-    assert.ok(
-      calls.some((a) => a[0] === 'exec' && a.includes('--check')),
-      'readiness probed',
-    )
+    const fw = nsenterCalls(b).filter((c) => c.args.includes('-f'))
+    assert.equal(fw.length, 1)
+    assert.deepEqual(fw[0].args.slice(0, 5).concat(fw[0].args.slice(6)), [
+      '-t',
+      fw[0].args[1],
+      '-U',
+      '-n',
+      '--preserve-credentials',
+      '-f',
+      '-',
+    ])
+    assert.match(fw[0].input, new RegExp(`ip daddr 127\\.0\\.0\\.1 tcp dport ${port} accept`))
+    assert.match(fw[0].input, /policy drop/)
 
-    const eg = b.kernel.services.get('egress').impl
-    const net = await eg.network(s)
-    assert.equal(net.network, 'none')
-    assert.ok(fs.existsSync(path.join(net.args[0].slice(9).split(':')[0], 'egress.sock')))
+    // the host proxy is running and enforces the allowlist
+    const denied = await fetch(`http://127.0.0.1:${port}/`, { method: 'GET' }).catch((e) => e)
+    assert.ok(!(denied instanceof Error), String(denied))
+    assert.equal(denied.status, 400) // origin-form request: the proxy wants an absolute URI
+  } finally {
+    await b.close()
+  }
+})
+
+test('egress plugin: a failed lockdown kills the container and the command never runs', async () => {
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const b = await boot({ plugins: P, stub: true, env: egressEnv(port, { STUB_NFT_FAIL: '1' }) })
+  try {
+    const s = newSession(b)
+    b.kernel.tools.policies = []
+    const r = await dispatch(b, s, 'bash', { command: 'echo SHOULD-NOT-RUN' }, 'f1')
+    assert.equal(r.ok, false)
+    assert.match(r.content, /lockdown failed/)
+    const calls = b.stubArgv()
+    assert.ok(calls.some((a) => a[0] === 'kill' && a.some((x) => x.startsWith('chatsbx-'))))
+    assert.ok(!calls.some((a) => a[0] === 'exec' && a.join(' ').includes('SHOULD-NOT-RUN')))
   } finally {
     await b.close()
   }

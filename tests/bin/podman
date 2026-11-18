@@ -117,6 +117,16 @@ if (command === 'network') {
 if (command === 'container' && sub === 'exists') {
   process.exit(fs.existsSync(stateFile(args[2])) ? 0 : 1)
 }
+if (command === 'inspect') {
+  // only `inspect --format {{.State.Pid}} <name>` is used (by the egress attach hook)
+  const name = args.at(-1)
+  if (!fs.existsSync(stateFile(name))) {
+    console.error(`Error: no such object: ${name}`)
+    process.exit(125)
+  }
+  console.log(String(process.ppid))
+  process.exit(0)
+}
 if (command === 'ps') {
   for (const file of fs.readdirSync(path.join(DIR, 'containers'))) {
     const state = JSON.parse(fs.readFileSync(path.join(DIR, 'containers', file), 'utf8'))

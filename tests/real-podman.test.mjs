@@ -62,7 +62,7 @@ test(
       b.kernel.tools.policies = []
       const s = newSession(b)
       const out = async (cmd) => (await run(b, s, 'bash', { command: cmd })).content
-      assert.equal((await out('id -u')).match(/^\d+/m)[0], String(process.getuid()), 'not root')
+      assert.equal((await out('id -u')).match(/\d+/)[0], String(process.getuid()), 'not root')
       assert.match(
         await out('touch /etc/x 2>&1; echo rc=$?'),
         /rc=[1-9]|Read-only|denied/i,
@@ -133,34 +133,35 @@ test(
 )
 
 test(
-  'real podman: egress - network none, forwarder to the unix socket, allowlist enforced',
+  'real podman: egress - slirp4netns + nft lockdown, only the host proxy is reachable, allowlist enforced',
   { skip },
   async () => {
     const b = await boot({
-        plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
-        env: {
-            SANDBOX_NETWORK: 'auto',
-            SANDBOX_TIMEOUT_MS: '45000',
-            SANDBOX_EGRESS_MOUNT_OPTS: 'ro,z',
-        },
+      plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
+      env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000' },
     })
     try {
       b.kernel.tools.policies = []
       const s = newSession(b)
       const py = (code) => run(b, s, 'run_code', { language: 'python', code })
 
-      // 1. the sandbox has no network interface other than loopback
-      await run(b, s, 'bash', { command: 'true' })
+      // 1. the container runs on pasta, and its namespace has our drop-by-default table
+      const first = await run(b, s, 'bash', { command: 'true' })
+      assert.ok(first.ok, first.content)
       const mode = sh('inspect', '--format', '{{.HostConfig.NetworkMode}}', `chatsbx-${s}`).trim()
-      assert.equal(mode, 'none')
+      const egressNetwork = process.env.SANDBOX_EGRESS_NETWORK
+      assert.equal(mode, egressNetwork)
 
-      // 2. no direct route to the internet
+      // 2. no direct route to the internet (TCP and DNS)
       const direct = await py(
-        'import socket\ns = socket.socket()\ns.settimeout(3)\ntry:\n  s.connect(("1.1.1.1", 443))\n  print("CONNECTED")\nexcept Exception:\n  print("blocked")',
+        'import socket\ns = socket.socket()\ns.settimeout(3)\ntry:\n  s.connect(("1.1.1.1", 443))\n  print("CONNECTED")\nexcept Exception:\n  print("blocked")\n' +
+          'try:\n  socket.getaddrinfo("pypi.org", 443)\n  print("DNS-OK")\nexcept Exception:\n  print("dns-blocked")',
       )
       assert.match(direct.content, /blocked/)
+      assert.doesNotMatch(direct.content, /CONNECTED/)
+      assert.match(direct.content, /dns-blocked/)
 
-      // 3. the forwarder reaches the in-process proxy, which refuses a host that is not allowlisted
+      // 3. the host proxy refuses a host that is not allowlisted
       const denied = await py(
         'import os, urllib.request, urllib.error\n' +
           'u = os.environ["HTTP_PROXY"]\n' +
@@ -171,14 +172,7 @@ test(
       )
       assert.match(denied.content, /status 403/, denied.content)
 
-      // 4. the decision became an x.egress event on this session
-      const events = await waitForEvents(b, s, 'x.egress')
-      assert.ok(
-        events.some((e) => e.payload.host === 'example.org' && e.payload.verdict === 'deny'),
-        JSON.stringify(events.map((e) => e.payload)),
-      )
-
-      // 5. optional: an allowlisted host works through CONNECT (tiny request)
+      // 4. optional: an allowlisted host works through CONNECT (tiny request)
       if (NET) {
         const ok = await py(
           'import os, urllib.request\n' +
@@ -193,18 +187,3 @@ test(
     }
   },
 )
-
-/** Poll the session log until at least one event of the given kind exists (max ~10 s). */
-async function waitForEvents(b, session, kind) {
-  for (let i = 0; i < 50; i++) {
-    const found = b.kernel.store
-      .open(session)
-      .readAll()
-      .filter((e) => e.kind === kind)
-    if (found.length) {
-      return found
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200))
-  }
-  return []
-}

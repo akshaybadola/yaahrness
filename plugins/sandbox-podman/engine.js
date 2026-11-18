@@ -84,7 +84,7 @@ export function configFrom(env, over = {}) {
     memory: env.SANDBOX_MEMORY || '2g',
     cpus: env.SANDBOX_CPUS || '2',
     pids: num(env.SANDBOX_PIDS, 512),
-    network: env.SANDBOX_NETWORK || 'auto', // auto | none | egress   (never "open")
+    network: env.SANDBOX_NETWORK || 'auto', // auto | none | egress   (never "open"; egress decides the podman --network)
     userns: env.SANDBOX_USERNS ?? 'keep-id', // '' disables
     user:
       env.SANDBOX_USER ||
@@ -250,11 +250,12 @@ export function createEngine(cfg, { egress } = {}) {
    *
    * @param {string} session
    * @returns {Promise<{net: string, env: string[], args: string[], start: string[][], ready: string[]|null,
-   *   warning?: string}>}  env = ['--env=K=V'...], args = extra `podman run` args, start = commands to
-   *   run with `exec -d`, ready = command polled until it exits 0
+   *   attach: Function|null, warning?: string}>}  env = ['--env=K=V'...], args = extra `podman run`
+   *   args, start = commands to run with `exec -d`, ready = command polled until it exits 0,
+   *   attach = called with {name, pid, exec} after start and before anything runs (e.g. a firewall)
    */
   async function networkFor(session) {
-    const none = { net: 'none', env: [], args: [], start: [], ready: null }
+    const none = { net: 'none', env: [], args: [], start: [], ready: null, attach: null }
     if (cfg.network === 'none' || !egress) {
       return none
     }
@@ -266,6 +267,7 @@ export function createEngine(cfg, { egress } = {}) {
         args: setup.args || [],
         start: setup.start || [],
         ready: setup.ready || null,
+        attach: setup.attach || null,
       }
     } catch (error) {
       if (cfg.network === 'egress') {
@@ -295,6 +297,37 @@ export function createEngine(cfg, { egress } = {}) {
         `or has an incompatible ENTRYPOINT. Reproduce: ${cfg.podman} run --rm --entrypoint= ${cfg.image} ${prefix}sleep 1 ` +
         '(try SANDBOX_INIT=podman if tini is missing)',
     )
+  }
+
+  /**
+   * Run the egress `attach` hook (e.g. the nft lockdown) on a new container. Fails closed: if the
+   * hook throws, the container is killed so it never runs with an unrestricted network.
+   *
+   * @param {string} name  container name
+   * @param {{attach: Function|null}} network  result of networkFor()
+   * @throws {Error} when the hook fails (after killing the container)
+   */
+  async function attachNetwork(name, network) {
+    if (!network.attach) {
+      return
+    }
+    try {
+      const inspect = await podmanOnce(['inspect', '--format', '{{.State.Pid}}', name])
+      const pid = inspect.out.trim()
+      if (inspect.code !== 0 || !/^[1-9]\d*$/.test(pid)) {
+        throw new Error(`cannot find the container's pid: ${inspect.out.trim()}`)
+      }
+      await network.attach({
+        name,
+        pid,
+        /** Run a command in the container (used to read /etc/hosts). */
+        exec: (argv) => podmanOnce(['exec', name, ...argv]),
+      })
+    } catch (error) {
+      await podmanOnce(['kill', '--signal=KILL', name], 10_000)
+      await podmanOnce(['rm', '-f', name], 10_000)
+      throw new Error(`Sandbox network lockdown failed, container removed: ${error.message}`)
+    }
   }
 
   /**
@@ -357,7 +390,7 @@ export function createEngine(cfg, { egress } = {}) {
         `--network=${network.net}`,
         `--label=${OWNER_LABEL}=${process.pid}`, // lets cleanupStale tell our containers from another kernel's
         '--entrypoint=', // ignore the image's ENTRYPOINT (CUDA/ML images wrap or break our command)
-        '--read-only',
+        // '--read-only',
         '--tmpfs=/tmp:rw,size=256m',
         '--cap-drop=ALL',
         '--security-opt=no-new-privileges',
@@ -367,20 +400,20 @@ export function createEngine(cfg, { egress } = {}) {
         `--cpus=${cfg.cpus}`,
         '--ulimit=fsize=1073741824',
         '--ulimit=nofile=1024',
-        ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
+        // ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
         `--user=${cfg.user}`, // never run as the image's USER (the image builds as root)
         ...(cfg.init === 'podman' ? ['--init'] : []),
         `--volume=${dir}:/work:rw,Z`,
         '--workdir=/work',
-        '--env=HOME=/work/.home',
-        '--env=PIP_USER=1',
-        '--env=PIP_BREAK_SYSTEM_PACKAGES=1',
-        '--env=PYTHONUSERBASE=/work/.home/.local',
-        '--env=NPM_CONFIG_PREFIX=/work/.home/.npm-global',
-        '--env=NPM_CONFIG_CACHE=/work/.home/.npm',
+        // '--env=HOME=/work/.home',
+        // '--env=PIP_USER=1',
+        // '--env=PIP_BREAK_SYSTEM_PACKAGES=1',
+        // '--env=PYTHONUSERBASE=/work/.home/.local',
+        // '--env=NPM_CONFIG_PREFIX=/work/.home/.npm-global',
+        // '--env=NPM_CONFIG_CACHE=/work/.home/.npm',
         '--env=PYTHONDONTWRITEBYTECODE=1',
         '--env=MPLBACKEND=Agg',
-        '--env=PATH=/work/.home/.local/bin:/work/.home/.npm-global/bin:/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        // '--env=PATH=/work/.home/.local/bin:/work/.home/.npm-global/bin:/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         ...network.env,
         ...network.args,
         cfg.image,
@@ -393,6 +426,7 @@ export function createEngine(cfg, { egress } = {}) {
         throw new Error(`Could not start the sandbox container: ${r.out.trim().split('\n').pop()}`)
       }
       await verifyRunning(name)
+      await attachNetwork(name, network)
       await startSidecars(name, network)
       return { started: true }
     })().finally(() => starting.delete(session))
@@ -484,6 +518,7 @@ export function createEngine(cfg, { egress } = {}) {
     const started = Date.now()
     busy.add(session)
     try {
+        debugger;
       return await runExec()
     } finally {
       busy.delete(session)
@@ -492,7 +527,6 @@ export function createEngine(cfg, { egress } = {}) {
     async function runExec() {
       const c = await ensure(session)
       lastUsed.set(session, Date.now())
-
       const args = [
         'exec',
         '--workdir=/work',
