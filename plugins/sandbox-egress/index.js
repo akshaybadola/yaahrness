@@ -1,24 +1,16 @@
 /**
- * Plugin sandbox-egress: controlled internet access for the sandbox, provided as service "egress".
+ * Plugin sandbox-egress: the network POLICY for sandboxes, provided as service "egress".
  *
- * One allowlist proxy (egress_proxy.py) runs on the host as a child of the kernel. Sandbox
- * containers start with a normal rootless network (pasta), and before any command runs in them
- * the engine calls `attach()`, which writes nftables rules into the container's network
- * namespace (firewall.js): loopback and the proxy's address:port are allowed, everything else
- * is dropped. If the rules cannot be applied the container is killed.
+ * It owns the allowlist, the approval flow (egress_allow, APPROVE tier) and one allowlist proxy
+ * (egress_proxy.py) on the host. It does not touch containers: each sandbox backend asks for
+ * `proxy()` and enforces "only the proxy is reachable" in its own way (sandbox-podman: pasta +
+ * nftables in the container's network namespace), or reports that it cannot.
  *
- *   sandbox container (--network=pasta, nft: only proxy:3128)
- *     pip/curl/npm -> HTTP(S)_PROXY=http://host.containers.internal:3128
- *                       | pasta maps host.containers.internal to the host's loopback
- *   host: egress_proxy.py on 127.0.0.1:3128 -> allowlisted hosts (80/443, public IPs only)
- *
- * The agent can request more domains with the egress_allow tool (APPROVE tier: a human must click).
- *
- * Example (what sandbox-podman does):
+ * Example (what a sandbox backend does):
  *   const egress = k.services.get('egress')
- *   const net = await egress.network('s1')
- *   // net = { network: 'pasta', args: [], env: { HTTP_PROXY: ... }, start: [], ready: null, attach }
- *   // podman run ... ; then: await net.attach({ name, pid, exec })
+ *   const p = await egress.proxy()
+ *   // p = { host: 'host.containers.internal', addr: null, port: 3128,
+ *   //       env: { HTTP_PROXY: 'http://host.containers.internal:3128', ... } }
  *   egress.add('huggingface.co')   // the proxy reloads its allowlist (SIGHUP)
  */
 import fs from 'node:fs'
@@ -27,7 +19,6 @@ import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { num } from '../../kernel/util.js'
 import { createAllowlist } from './allowlist.js'
-import { applyFirewall, proxyAddrFromHosts } from './firewall.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
@@ -46,12 +37,9 @@ export function configFrom(env, over = {}) {
     allow: DEFAULT_ALLOW,
     listen: env.SANDBOX_EGRESS_LISTEN || '127.0.0.1', // host address the proxy binds
     port: num(env.SANDBOX_EGRESS_PORT, 3128),
-    podmanNetwork: env.SANDBOX_EGRESS_NETWORK || 'pasta', // podman --network for egress containers
     proxyHost: env.SANDBOX_EGRESS_PROXY_HOST || 'host.containers.internal', // name used in HTTP_PROXY
-    proxyAddr: env.SANDBOX_EGRESS_PROXY_ADDR || '', // IP for the nft rule; '' = read from the container's /etc/hosts
+    proxyAddr: env.SANDBOX_EGRESS_PROXY_ADDR || '', // proxy IP as seen from the sandbox; '' = backend resolves proxyHost
     python: env.SANDBOX_EGRESS_PYTHON || 'python3',
-    nsenter: env.SANDBOX_EGRESS_NSENTER || 'nsenter',
-    nft: env.SANDBOX_EGRESS_NFT || (fs.existsSync('/usr/sbin/nft') ? '/usr/sbin/nft' : 'nft'),
     allowPrivate: false, // tests only
     ...over,
   }
@@ -162,25 +150,6 @@ export default {
       proxy?.child.kill('SIGTERM')
     })
 
-    /**
-     * Lock a freshly started container down to the proxy (called by the engine before any exec).
-     *
-     * @param {{pid: number|string, exec: (argv: string[]) => Promise<{code: number, out: string}>}} c
-     */
-    async function attach({ pid, exec }) {
-      let addr = cfg.proxyAddr
-      if (!addr) {
-        const hosts = await exec(['cat', '/etc/hosts'])
-        addr = hosts.code === 0 ? proxyAddrFromHosts(hosts.out, cfg.proxyHost) : null
-        if (!addr) {
-          throw new Error(
-            `${cfg.proxyHost} is not in the container's /etc/hosts; set SANDBOX_EGRESS_PROXY_ADDR`,
-          )
-        }
-      }
-      await applyFirewall({ pid, addr, port: cfg.port, nsenter: cfg.nsenter, nft: cfg.nft })
-    }
-
     k.services.provide('egress', {
       list: allowlist.list,
       /** Add a domain and make the proxy pick it up immediately. */
@@ -191,31 +160,27 @@ export default {
       },
       isAllowed: allowlist.isAllowed,
 
-      /** Health: python3 (for the proxy), nsenter and nft (for the firewall) must be runnable. */
+      /** Health: python3 must be runnable (it runs the proxy). */
       async health() {
-        const problems = []
-        for (const [cmd, why] of [
-          [cfg.python, 'runs the egress proxy'],
-          [cfg.nsenter, 'enters the container namespaces'],
-          [cfg.nft, 'writes the sandbox firewall'],
-        ]) {
-          if (!runs(cmd)) {
-            problems.push(`'${cmd}' is not available (it ${why}).`)
-          }
+        const ok = runs(cfg.python)
+        return {
+          ok,
+          problems: ok ? [] : [`'${cfg.python}' is not available (it runs the egress proxy).`],
         }
-        return { ok: problems.length === 0, problems }
       },
 
-      /** What a sandbox container needs: a network mode, proxy env and the lockdown hook. */
-      async network() {
+      /**
+       * Start the proxy if needed and describe it for a sandbox backend.
+       *
+       * @returns {Promise<{host: string, addr: string|null, port: number, env: object}>}
+       */
+      async proxy() {
         await ensureProxy()
         return {
-          network: cfg.podmanNetwork,
-          args: [],
+          host: cfg.proxyHost,
+          addr: cfg.proxyAddr || null,
+          port: cfg.port,
           env: proxyEnv(cfg),
-          start: [],
-          ready: null,
-          attach,
         }
       },
     })

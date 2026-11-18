@@ -186,14 +186,18 @@ const opts = (extra = {}) => ({
   env: { SANDBOX_NETWORK: 'none', SANDBOX_TIMEOUT_MS: '30000', ...extra },
 })
 
+
+// REAL_PODMAN=1 SANDBOX_INIT=podman SANDBOX_EGRESS_NETWORK=slirp4netns SANDBOX_RUN_ARGS="-p 8080:3128" SANDBOX_EGRESS_LISTEN=0.0.0.0 node tests/bleh.mjs
+
 test(
-  'real podman: egress - slirp4netns + nft lockdown, only the host proxy is reachable, allowlist enforced',
+  'real podman: egress - pasta + nft lockdown, only the host proxy is reachable, allowlist enforced',
   { skip },
   async () => {
     const b = await boot({
       plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
         env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000',
-               SANDBOX_EGRESS_NETWORK:  process.env.SANDBOX_EGRESS_NETWORK || ""},
+               SANDBOX_EGRESS_NETWORK:  process.env.SANDBOX_EGRESS_NETWORK || "",
+               SANDBOX_RUN_ARGS: process.env.SANDBOX_RUN_ARGS && process.env.SANDBOX_RUN_ARGS.split(";") || []},
     })
     try {
       b.kernel.tools.policies = []
@@ -212,7 +216,6 @@ test(
         'import socket\ns = socket.socket()\ns.settimeout(3)\ntry:\n  s.connect(("1.1.1.1", 443))\n  print("CONNECTED")\nexcept Exception:\n  print("blocked")\n' +
           'try:\n  socket.getaddrinfo("pypi.org", 443)\n  print("DNS-OK")\nexcept Exception:\n  print("dns-blocked")',
       )
-        debugger;
       assert.match(direct.content, /blocked/)
       assert.doesNotMatch(direct.content, /CONNECTED/)
       assert.match(direct.content, /dns-blocked/)
@@ -243,3 +246,4 @@ test(
     }
   },
 )
+

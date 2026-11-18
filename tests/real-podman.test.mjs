@@ -62,7 +62,8 @@ test(
       b.kernel.tools.policies = []
       const s = newSession(b)
       const out = async (cmd) => (await run(b, s, 'bash', { command: cmd })).content
-      assert.equal((await out('id -u')).match(/\d+/)[0], String(process.getuid()), 'not root')
+      // root inside the container is your own uid on the host (rootless), with no capabilities
+      assert.match(await out('cat /proc/self/uid_map'), /^\s*0\s+\d+\s+1\b/m, 'user namespace')
       assert.match(
         await out('touch /etc/x 2>&1; echo rc=$?'),
         /rc=[1-9]|Read-only|denied/i,
@@ -98,6 +99,10 @@ test(
         await out('echo workspace-write-ok > /work/w.txt && cat /work/w.txt'),
         /workspace-write-ok/,
       )
+      // the harness reads it through the container, not from a host folder
+      const sb = b.kernel.services.get('sandbox').impl
+      assert.equal((await sb.readFile(s, 'w.txt')).data.toString(), 'workspace-write-ok\n')
+      await assert.rejects(sb.readFile(s, '../etc/passwd'), (e) => e.status === 400)
       assert.doesNotMatch(
         await out(
           'ls /work/../ 2>&1 | head -50; test -e /home/claude && echo HOSTLEAK || echo nohost',
@@ -133,12 +138,14 @@ test(
 )
 
 test(
-  'real podman: egress - slirp4netns + nft lockdown, only the host proxy is reachable, allowlist enforced',
+  'real podman: egress - pasta + nft lockdown, only the host proxy is reachable, allowlist enforced',
   { skip },
   async () => {
     const b = await boot({
       plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
-      env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000' },
+        env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000',
+               SANDBOX_EGRESS_NETWORK:  process.env.SANDBOX_EGRESS_NETWORK || "",
+               SANDBOX_RUN_ARGS: process.env.SANDBOX_RUN_ARGS && process.env.SANDBOX_RUN_ARGS.split(";") || []},
     })
     try {
       b.kernel.tools.policies = []

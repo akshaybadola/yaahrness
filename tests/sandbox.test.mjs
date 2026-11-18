@@ -8,6 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { boot, newSession, events, until } from './helpers.mjs'
 
@@ -66,9 +67,12 @@ test('sandbox: container flags are the hardened ones; network none by default; o
       assert.ok(f.includes(want), want)
     }
     assert.ok(
-      f.includes(`--user=${process.getuid()}:${process.getgid()}`),
-      'runs as the unprivileged host uid, not root',
+      !f.includes('--user=') && !f.includes('--userns='),
+      'image USER, podman default userns',
     )
+    assert.ok(f.includes(`--volume=chatsbx-ws-${s}:/work `), 'workspace is a named volume')
+    assert.ok(f.includes('--workdir=/work'))
+    assert.ok(!f.includes('--env='), 'no hardcoded environment')
     assert.ok(!f.includes('--privileged') && !f.includes('--network=host'))
   } finally {
     await b.close()
@@ -148,8 +152,10 @@ test('sandbox: fork clones the workspace; delete removes it', async () => {
     const ev = b.kernel.store.open(s).read().at(-1)
     const f = (await b.api('POST', `/sessions/${s}/fork`, { at: ev.seq })).json.id
     assert.match((await run(b, f, 'bash', { command: 'cat f.txt' })).content, /mine/)
+    assert.ok(b.stubArgv().some((a) => a[0] === 'run' && a.includes('/from/.')))
     await b.api('DELETE', `/sessions/${f}`)
-    assert.ok(!fs.existsSync(sb.workspacePath(f)))
+    assert.ok(!fs.existsSync(path.join(b.stubDir, 'volumes', sb.volumeName(f))))
+    assert.match((await run(b, s, 'bash', { command: 'cat f.txt' })).content, /mine/)
   } finally {
     await b.close()
   }
@@ -178,6 +184,94 @@ test('sandbox: invalid session ids never touch the filesystem', async () => {
   try {
     const sb = b.kernel.services.get('sandbox').impl
     await assert.rejects(sb.exec({ session: '../evil', argv: ['true'] }), /invalid session/)
+  } finally {
+    await b.close()
+  }
+})
+
+test('sandbox: run_code writes its file through the container (exec -i), never on the host', async () => {
+  const b = await boot({ plugins: P, stub: true })
+  try {
+    b.kernel.tools.policies = []
+    const s = newSession(b)
+    const r = await run(b, s, 'run_code', { language: 'python', code: 'print("via-stdin")' })
+    assert.ok(r.ok, r.content)
+    assert.match(r.content, /via-stdin/)
+    const write = b.stubArgv().find((a) => a[0] === 'exec' && a[1] === '-i')
+    assert.ok(write, 'file written with podman exec -i')
+    assert.deepEqual(write.slice(-2), ['sh', '/work/main.py'])
+    const sb = b.kernel.services.get('sandbox').impl
+    assert.equal((await sb.readFile(s, 'main.py')).data.toString(), 'print("via-stdin")')
+    await sb.writeFile(s, 'sub/dir/x.bin', Buffer.from([0, 1, 2, 255]))
+    assert.deepEqual([...(await sb.readFile(s, 'sub/dir/x.bin')).data], [0, 1, 2, 255])
+    assert.ok((await sb.listFiles(s)).some((f) => f.path === 'sub/dir/x.bin' && f.size === 4))
+    await assert.rejects(sb.writeFile(s, '../escape', 'x'), (e) => e.status === 400)
+  } finally {
+    await b.close()
+  }
+})
+
+test('sandbox: the admin controls workdir, env file, user, read-only, workspace and extra args', async () => {
+  const envFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sbenv-')), 'sandbox.env')
+  fs.writeFileSync(envFile, '# comment\nFROM_FILE=yes\n')
+  const b = await boot({
+    plugins: P,
+    stub: true,
+    env: {
+      SANDBOX_WORKDIR: '/srv/ws',
+      SANDBOX_ENV_FILE: envFile,
+      SANDBOX_USER: '1000:1000',
+      SANDBOX_READ_ONLY: '0',
+      SANDBOX_TMPFS: '',
+      SANDBOX_WORKSPACE: 'bind',
+      SANDBOX_RUN_ARGS: '["--gpus=all", "--volume=agent-home:/home/agent"]',
+    },
+    config: { plugins: { config: { 'sandbox-podman': { env: { FROM_CONFIG: 'ok' } } } } },
+  })
+  try {
+    b.kernel.tools.policies = []
+    const s = newSession(b)
+    const r = await run(b, s, 'bash', {
+      command: 'echo $FROM_FILE $FROM_CONFIG > out.txt; cat out.txt',
+    })
+    assert.match(r.content, /yes ok/)
+    const f = b
+      .stubArgv()
+      .find((a) => a[0] === 'run')
+      .join(' ')
+    assert.ok(f.includes(`--env-file=${envFile}`))
+    assert.ok(f.includes('--user=1000:1000'))
+    assert.ok(f.includes('--workdir=/srv/ws'))
+    assert.ok(f.includes('--gpus=all') && f.includes('--volume=agent-home:/home/agent'))
+    assert.ok(!f.includes('--read-only') && !f.includes('--tmpfs'))
+    const sb = b.kernel.services.get('sandbox').impl
+    assert.ok(f.includes(`--volume=${sb.hostDir(s)}:/srv/ws:Z`))
+    assert.ok(fs.existsSync(path.join(sb.hostDir(s), 'out.txt')))
+    assert.equal(sb.capabilities().workdir, '/srv/ws')
+  } finally {
+    await b.close()
+  }
+})
+
+test('contract: code-exec runs on any sandbox backend (in-memory fake, no podman)', async () => {
+  const b = await boot({ plugins: ['sandbox-fake', 'code-exec'] })
+  try {
+    b.kernel.tools.policies = []
+    const s = newSession(b)
+    const r = await run(b, s, 'run_code', { language: 'python', code: 'print(42)\n' })
+    assert.ok(r.ok, r.content)
+    assert.match(r.content, /ran main\.py: print\(42\)/)
+    assert.match((await run(b, s, 'bash', { command: 'echo hi > a.txt' })).content, /exit code: 0/)
+    const file = await b.api(
+      'GET',
+      `/code-exec/file?session=${s}&path=a.txt&token=${b.kernel.token}`,
+    )
+    assert.equal(file.status, 200)
+    assert.equal(file.text, 'hi\n')
+    const bad = await b.api('GET', `/code-exec/file?session=${s}&path=../x&token=${b.kernel.token}`)
+    assert.equal(bad.status, 400)
+    const calls = b.kernel.services.get('sandbox').impl.calls
+    assert.deepEqual(calls[0], ['writeFile', s, 'main.py'])
   } finally {
     await b.close()
   }

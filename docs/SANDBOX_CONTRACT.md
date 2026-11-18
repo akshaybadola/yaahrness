@@ -1,30 +1,52 @@
 # Sandbox service contract (`sandbox`)
 
-Any plugin may provide the service `sandbox`; `code-exec` (and any future tool plugin) depends only on this interface, never on Podman.
-Only `sandbox-podman` is implemented. Two other backends fit the same contract: Docker (same CLI shape) and a restricted
-file/command API (no code interpreter exposed). A restricted API only limits what the *tool* offers; anything that can run
-python/node can shell out, so such a backend is only as strong as the languages it allows.
+A sandbox is anything that can run code and read and write its own files: a local Podman container, a VM, a remote REST or
+JSON-RPC service. Any plugin may provide the service `sandbox`; `code-exec` (and any future tool plugin) depends only on
+this interface. **The harness never touches the sandbox's filesystem, process ids or network namespaces**: code goes in with
+`writeFile` (or `stdin`), results come out with `readFile`. Paths are relative to the backend's `workdir`.
 
 ```js
+sandbox.capabilities()            → { backend, workdir, network: 'none'|'egress', persistentFiles: bool }
 sandbox.health()                  → { ok, backend, problems:[string], warnings:[string], version? }
-sandbox.exec({ session, argv:[string], files?:{name:content}, env?:{}, timeoutMs?, onOutput?({stream,text}), signal? })
+sandbox.exec({ session, argv:[string], stdin?, env?:{}, cwd?, timeoutMs?, onOutput?({stream,text}), signal? })
                                   → { stdout, stderr, exitCode, timedOut, aborted, truncated, durationMs, files:[{path,size,mime}] }
-sandbox.writeFiles(session, files)
-sandbox.readFile(session, relPath) → { abs, size, mime }   // throws {status:400|403|404}; must refuse traversal and symlink escapes
-sandbox.workspacePath(session)
+sandbox.writeFile(session, relPath, data)       // creates parent folders
+sandbox.readFile(session, relPath) → { data: Buffer, size, mime }   // throws {status:400|403|404|413}; refuses escapes out of workdir
+sandbox.listFiles(session, dir?)  → [{ path, size, mime }]
 sandbox.reset(session)            // stop processes, keep files
 sandbox.destroy(session)          // stop processes, delete files
-sandbox.cloneWorkspace(from, to)  // used on fork
+sandbox.fork(from, to)            // copy a session's files (on session fork)
 ```
-Required semantics: per-session isolation; files persist between calls, processes need not; timeout/abort must stop the work;
-output is capped (`truncated:true`); no network except what an `egress` service grants.
+Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);
+timeout/abort must stop the work; output is capped (`truncated:true`); `files` in an exec result lists what the command
+wrote (may be `[]` if the backend cannot tell). Network: none, unless the backend enforces the `egress` service's proxy.
+
+Egress is a request, not a mechanism. The `egress` service owns the allowlist, the approval flow and a host proxy and
+exposes `proxy()` → `{host, addr, port, env}`. A backend that can confine its sandbox to that proxy does so and reports
+`network:'egress'`; one that cannot reports `network:'none'`. A remote backend can run its own proxy or firewall.
+
+Backends: `sandbox-podman` (below) and `tests/fixtures/plugins/sandbox-fake` (in memory, used by the contract test). Docker,
+a VM, or a restricted file/command API fit the same contract. A restricted API only limits what the *tool* offers;
+anything that can run python/node can shell out.
 
 ## `sandbox-podman` specifics
-- One rootless container per session, `podman run -d --rm --entrypoint= --label=chatsbx.owner=<kernel pid> … tini -- sleep infinity`, commands via `podman exec`. Workspace `harness-data/workspaces/<session>` is mounted at `/work`; `HOME=/work/.home`
-  so `pip install` (PIP_USER) and `npm install -g` persist. Idle containers are stopped after `SANDBOX_IDLE_MIN` (30); leftovers from a previous run are removed at start, but only containers whose owner-label kernel pid is dead.
-- Flags: `--network=none` (or the egress network, see below) `--read-only --tmpfs=/tmp --cap-drop=ALL --security-opt=no-new-privileges --pids-limit --memory --memory-swap --cpus --ulimit=fsize,nofile --userns=keep-id --user=<your uid>:<gid> --volume=<ws>:/work:rw,Z`.
+- One rootless container per session, `podman run -d --rm --entrypoint= --label=chatsbx.owner=<kernel pid> … tini -- sleep infinity`, commands via `podman exec`.
+  Files are written and read with `podman exec -i … sh -c 'cat > "$1"'` and `podman exec … cat` (with a `realpath` check that the file is inside the workdir);
+  changed files are listed with `find -printf` (GNU find; without it `files` is `[]`, `SANDBOX_TRACK_FILES=0` turns it off).
+- Workspace (`SANDBOX_WORKSPACE`): `volume` (default) a named volume `chatsbx-ws-<session>` at the workdir (podman copies the image's folder content in on first
+  use); `bind` a host folder `<SANDBOX_DIR>/<session>` (`:Z` unless `SANDBOX_VOLUME_OPTS` says otherwise); `image` the container's own layer, lost when it stops.
+  Fork copies the volume with a one-off `podman run … cp -a`.
+- Nothing about the image's layout is hardcoded. `SANDBOX_WORKDIR` (`/work`) is the working folder; the environment comes from the image itself, an env file
+  (`SANDBOX_ENV_FILE`, default `<home>/sandbox.env` if present; see `sandbox/sandbox.env.example`) and `plugins.config["sandbox-podman"].env`;
+  `SANDBOX_RUN_ARGS` (JSON array or words) adds `podman run` arguments, e.g. a second volume for the image's home folder or `--gpus=all`.
+- Fixed hardening: `--cap-drop=ALL --security-opt=no-new-privileges --pids-limit --memory --memory-swap --cpus --ulimit=fsize,nofile`. Configurable:
+  `--read-only` (`SANDBOX_READ_ONLY`, default on), `--tmpfs` (`SANDBOX_TMPFS`, default `/tmp:rw,size=256m`), `--user` (`SANDBOX_USER`, default the image's USER),
+  `--userns` (`SANDBOX_USERNS`, default none). Under rootless Podman, root inside the container is your own uid on the host, with no capabilities.
+  `keep-id` is no longer needed (nothing on the host writes into the workspace) and breaks the egress firewall (nested user namespace).
+- Idle containers are stopped after `SANDBOX_IDLE_MIN` (30); leftovers from a previous run are removed at start, but only containers whose owner-label kernel pid is dead.
 - **Timeout or Stop kills the whole container** (individual exec'd processes cannot be targeted reliably); it restarts on the next call. Background processes die with it.
 - One image: `npm run sandbox:build` → `localhost/chat-sandbox:latest` (Debian, Python 3, Node 22, git, curl, jq, numpy/pandas/matplotlib/scipy/sympy, tsx/esbuild/react).
+  Its own `ENV` puts HOME, pip and npm under `/work/.home`, so installs persist with the workspace.
 
 ## Network egress (`egress` service, plugin `sandbox-egress`)
 ```
@@ -32,10 +54,10 @@ sandbox (--network=pasta; nft in its netns: output policy drop, only proxy-ip:31
   pip/curl -> HTTP(S)_PROXY=http://host.containers.internal:3128
 host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the kernel) -> allowlisted hosts
 ```
-- Containers that get egress start with podman's rootless network (`SANDBOX_EGRESS_NETWORK`, default `pasta`). Right after `podman run`, and before any
-  `exec`, the engine calls the service's `attach({name, pid, exec})`. It reads `host.containers.internal` from the container's `/etc/hosts` (or uses
-  `SANDBOX_EGRESS_PROXY_ADDR`) and writes an nftables ruleset into the container's namespaces from the host:
-  `nsenter -t <pid> -U -n --preserve-credentials nft -f -` (`firewall.js`). Output and input default to drop; loopback, established traffic and
+- How sandbox-podman enforces it: egress containers start with podman's rootless network (`SANDBOX_EGRESS_NETWORK`, default `pasta`). Right after
+  `podman run`, and before any `exec`, the backend reads `host.containers.internal` from the container's `/etc/hosts` (or uses `SANDBOX_EGRESS_PROXY_ADDR`)
+  and writes an nftables ruleset into the container's namespaces from the host (`plugins/sandbox-podman/firewall.js`):
+  `nsenter -t <pid> -U -n --preserve-credentials nft -f -` (`SANDBOX_NSENTER`, `SANDBOX_NFT`). Output and input default to drop; loopback, established traffic and
   `proxy-ip tcp dport 3128` are allowed; IPv6 is covered by the `inet` table. DNS is blocked too: clients send host names to the proxy.
 - **Fails closed**: if the pid, the address or the rules cannot be obtained/applied (checked with `nft list table inet sandbox`), the container is killed and
   removed and the tool call fails. A container never runs code with an unfiltered network.
@@ -44,8 +66,8 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 - The proxy (`egress_proxy.py`, stdlib asyncio) is one process for all sessions. It allows only allowlisted hosts on ports 80/443, refuses IP literals,
   resolves DNS itself and refuses hosts that resolve to non-global addresses (loopback, RFC1918, link-local/metadata, CGNAT, ULA), and connects to the
   validated address. One request per plain-HTTP connection (no keep-alive host smuggling). It logs ALLOW/DENY lines to the kernel log.
-- Container contract: `egress.network(session)` returns `{ network: <podman --network>, args, env: {HTTP(S)_PROXY…}, start: [argv…] (podman exec -d),
-  ready: argv|null (polled until exit 0), attach?: async ({name, pid, exec}) }`. The engine consumes it generically.
+- Service contract: `egress.proxy()` → `{ host, addr|null, port, env: {HTTP(S)_PROXY…} }` (starts the proxy on first use), `list()`, `add(domain)`,
+  `isAllowed(host)`, `health()`. Nothing in it is Podman-specific.
 - The allowlist is `harness-data/plugins/sandbox-egress/allow.txt` (default: pypi.org, files.pythonhosted.org, registry.npmjs.org); the proxy reads the same
   file and reloads it on SIGHUP, which the plugin sends after `egress_allow` and when the file is edited by hand. The agent can *request* a domain with the
   `egress_allow` tool, which is `APPROVE` tier: a human must click Approve each time.
@@ -60,8 +82,9 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 ## Example
 ```js
 const sandbox = k.services.get('sandbox')
-const r = await sandbox.exec({ session: 's1', argv: ['python3', '-c', 'print(6*7)'], timeoutMs: 10_000 })
+await sandbox.writeFile('s1', 'main.py', 'print(6*7)')              // lands in <workdir>/main.py, written inside the sandbox
+const r = await sandbox.exec({ session: 's1', argv: ['python3', 'main.py'], timeoutMs: 10_000 })
 // r.stdout === '42\n', r.exitCode === 0, r.files === []
-await sandbox.writeFiles('s1', { 'data.txt': 'hello' })       // lands in /work/data.txt
-await sandbox.reset('s1')                                      // kill the container, keep the files
+const f = await sandbox.readFile('s1', 'main.py')                    // { data: <Buffer>, size: 10, mime: 'text/plain' }
+await sandbox.reset('s1')                                            // kill the container, keep the files
 ```

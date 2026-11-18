@@ -20,7 +20,7 @@ const egressEnv = (port, extra = {}) => ({
   SANDBOX_NETWORK: 'auto',
   SANDBOX_EGRESS_PORT: String(port),
   SANDBOX_EGRESS_PROXY_ADDR: '127.0.0.1',
-  SANDBOX_EGRESS_NFT: path.join(REPO, 'tests/bin/nsenter'),
+  SANDBOX_NFT: path.join(REPO, 'tests/bin/nsenter'),
   ...extra,
 })
 

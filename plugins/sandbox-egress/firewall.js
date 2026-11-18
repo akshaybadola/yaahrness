@@ -107,7 +107,6 @@ export async function applyFirewall({ pid, addr, port, nsenter = 'nsenter', nft 
   if (!/^[1-9]\d*$/.test(String(pid))) {
     throw new Error(`invalid container pid "${pid}"`)
   }
-    // debugger;
   const enter = ['-t', String(pid), '-U', '-n', '--preserve-credentials', nft]
   const applied = await run(nsenter, [...enter, '-f', '-'], buildRules(addr, port))
   if (applied.code !== 0) {

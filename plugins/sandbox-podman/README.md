@@ -1,18 +1,18 @@
 # sandbox-podman
-One rootless Podman container per session as the service `sandbox` (contract: `docs/SANDBOX_CONTRACT.md`). The only isolation boundary for model-written code.
+A `sandbox` backend (contract: `docs/SANDBOX_CONTRACT.md`) on rootless Podman: one container per session. The only isolation boundary for model-written code. Files go in and out through `podman exec`; nothing on the host writes into the sandbox.
 
 ## Interfaces
 | kind | name | details |
 |---|---|---|
-| provides (service) | `sandbox` | `health, exec, writeFiles, readFile, workspacePath, reset, destroy, cloneWorkspace, cleanupStale, stop, snapshot` — see SANDBOX_CONTRACT.md |
-| uses (service, optional) | `egress` | `egress.network(session)` → `{network:'none', args, env, start, ready}` (extra run args, proxy env, helper started with `exec -d`, readiness probe); without it (or `SANDBOX_NETWORK=none`) the container has **no network** |
+| provides (service) | `sandbox` | `capabilities, health, exec, writeFile, readFile, listFiles, reset, destroy, fork` (the contract) + `cleanupStale, stop, volumeName, hostDir` |
+| uses (service, optional) | `egress` | `egress.proxy()` → `{host, addr, port, env}`; this backend confines the container to it (pasta + nftables via nsenter, `firewall.js`) and kills the container if that fails. Without it (or `SANDBOX_NETWORK=none`) the container has **no network** |
 | lifecycle | `session.deleted` | destroys container + workspace |
 | | `session.forked` | copies the parent's current workspace to the child |
 | onStop | | kills and removes this process's containers |
 | routes / tools / policies / context / events | – | |
-| env / config | `SANDBOX_PODMAN` (podman), `SANDBOX_IMAGE` (localhost/chat-sandbox:latest), `SANDBOX_DIR` (`<home>/workspaces`), `SANDBOX_MEMORY` (2g), `SANDBOX_CPUS` (2), `SANDBOX_PIDS` (512), `SANDBOX_NETWORK` (auto\|none\|egress), `SANDBOX_USERNS` (keep-id; empty disables), `SANDBOX_USER` (uid:gid inside the container; default your own uid:gid, never root), `SANDBOX_INIT` (tini \| podman \| none: `podman` uses `podman --init`, so the image needs no tini), `SANDBOX_TIMEOUT_MS` (60000), `SANDBOX_MAX_TIMEOUT_MS` (600000), `SANDBOX_MAX_OUTPUT` (65536/stream), `SANDBOX_MAX_DIR_MB` (500), `SANDBOX_IDLE_MIN` (30) | plugin config (`plugins.config["sandbox-podman"]`) overrides env |
-| files | `<SANDBOX_DIR>/<session>/` | the workspace, mounted at `/work` |
-| processes | `podman run/exec/exec -d/kill/rm/ps/image` (containers carry label `chatsbx.owner=<kernel pid>`; startup cleanup only removes containers of dead owners) | container name `chatsbx-<session>` |
+| env / config | `SANDBOX_PODMAN` (podman), `SANDBOX_IMAGE` (localhost/chat-sandbox:latest), `SANDBOX_WORKDIR` (/work), `SANDBOX_WORKSPACE` (volume \| bind \| image), `SANDBOX_DIR` (`<home>/workspaces`, for bind), `SANDBOX_VOLUME_OPTS` (e.g. `U`, `Z`), `SANDBOX_ENV_FILE` (default `<home>/sandbox.env` if present), `SANDBOX_RUN_ARGS` (extra `podman run` args, JSON array or words), `SANDBOX_READ_ONLY` (1), `SANDBOX_TMPFS` (`/tmp:rw,size=256m`; empty disables), `SANDBOX_USER` (default: the image's USER), `SANDBOX_USERNS` (default none), `SANDBOX_INIT` (tini \| podman \| none), `SANDBOX_MEMORY` (2g), `SANDBOX_CPUS` (2), `SANDBOX_PIDS` (512), `SANDBOX_NETWORK` (auto\|none\|egress), `SANDBOX_EGRESS_NETWORK` (pasta), `SANDBOX_NSENTER`, `SANDBOX_NFT`, `SANDBOX_TRACK_FILES` (1), `SANDBOX_TIMEOUT_MS` (60000), `SANDBOX_MAX_TIMEOUT_MS` (600000), `SANDBOX_MAX_OUTPUT` (65536/stream), `SANDBOX_MAX_DIR_MB` (500), `SANDBOX_MAX_READ_MB` (20), `SANDBOX_IDLE_MIN` (30); config `env: {KEY: value}` | plugin config (`plugins.config["sandbox-podman"]`) overrides env |
+| files | volume `chatsbx-ws-<session>` (or `<SANDBOX_DIR>/<session>/` with bind) | the workspace, mounted at the workdir |
+| processes | `podman run/exec/exec -i/kill/rm/ps/inspect/image/volume`, `nsenter … nft` with egress (containers carry label `chatsbx.owner=<kernel pid>`; startup cleanup only removes containers of dead owners) | container name `chatsbx-<session>` |
 
 Build the image first: `npm run sandbox:build`. To reuse a local image instead of pulling `docker.io/library/node:22-bookworm-slim`:
 
@@ -20,13 +20,18 @@ Build the image first: `npm run sandbox:build`. To reuse a local image instead o
     SANDBOX_BASE_IMAGE=localhost/some-image SANDBOX_INSTALL=pip,npm npm run sandbox:build # install only those layers
     npm run sandbox:check -- localhost/some-image                                        # lists what the image has / lacks
 
-or skip the build and point the plugin at an image directly: `SANDBOX_IMAGE=localhost/some-image` (it must contain bash, python3, node ≥ 20, `sleep`, tini or `SANDBOX_INIT=podman`, and `/opt/sandbox/bundle-react.mjs` + `/node_modules/{react,esbuild}` for the `react` language). Images with an ENTRYPOINT (e.g. NVIDIA) are fine: it is reset with `--entrypoint=`. With egress enabled the image also needs `python3`. `SANDBOX_NETWORK=auto` uses the egress service if `sandbox-egress` is enabled, else `none` (with a warning in `health()`).
+or skip the build and point the plugin at an image directly: `SANDBOX_IMAGE=localhost/some-image` (it must contain bash, python3, node ≥ 20, `sleep`, tini or `SANDBOX_INIT=podman`, and `/opt/sandbox/bundle-react.mjs` + `/node_modules/{react,esbuild}` for the `react` language). Images with an ENTRYPOINT (e.g. NVIDIA) are fine: it is reset with `--entrypoint=`. With egress enabled the host needs `nsenter` and `nft`; the image needs nothing extra. `SANDBOX_NETWORK=auto` uses the egress service if `sandbox-egress` is enabled, else `none` (with a warning in `health()`).
 
 ## Example
 ```bash
-SANDBOX_IMAGE=localhost/omp:v6 SANDBOX_INIT=podman npm start     # use an existing image, no tini needed
+# your own image: workspace at /work, home at /home/agent kept in a second volume, environment from a file
+cp sandbox/sandbox.env.example harness-data/sandbox.env      # edit HOME, PATH, pip/npm paths
+SANDBOX_IMAGE=localhost/omp:v6 SANDBOX_INIT=podman SANDBOX_READ_ONLY=0 \
+  SANDBOX_RUN_ARGS='["--volume=omp-home:/home/agent"]' npm start
 podman ps --filter name=chatsbx-                                 # one container per session
 ```
 ```js
-await k.services.get("sandbox").exec({ session: "s1", argv: ["bash", "-c", "echo hi > a.txt"] })   // files: [{path:"a.txt",...}]
+const sb = k.services.get("sandbox")
+await sb.writeFile("s1", "a.py", "print('hi')")
+await sb.exec({ session: "s1", argv: ["python3", "a.py"] })      // stdout "hi\n"
 ```

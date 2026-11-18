@@ -78,6 +78,9 @@ export async function boot({ plugins = [], config = {}, env = {}, stub = false }
     set(k, v)
   }
   globalThis.__llm = { script: [], requests: [] }
+  if (env.SANDBOX_RUN_ARGS) {
+      Object.assign(config, {...config, runArgs: env.SANDBOX_RUN_ARGS});
+  }
   const kernel = await createKernel({
     root: REPO,
     home,

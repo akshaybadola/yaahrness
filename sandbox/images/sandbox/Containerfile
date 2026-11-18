@@ -8,8 +8,8 @@ FROM ${BASE_IMAGE}
 ARG INSTALL_APT=1
 ARG INSTALL_PIP=1
 ARG INSTALL_NPM=1
-# Root is used ONLY for the build steps below. At run time the plugin starts the container with --user=<your uid>:<gid>
-# (+ --userns=keep-id), so nothing the agent runs is root, even inside the container.
+# The image runs as root inside the container. Under rootless Podman that is your own uid on the host, with
+# --cap-drop=ALL and no-new-privileges (set SANDBOX_USER to run as another user).
 USER root
 RUN if [ "$INSTALL_APT" = 1 ]; then \
       apt-get update && apt-get install -y --no-install-recommends \
@@ -22,5 +22,11 @@ RUN if [ "$INSTALL_PIP" = 1 ]; then pip install --no-cache-dir --break-system-pa
 RUN if [ "$INSTALL_NPM" = 1 ]; then cd / && npm init -y >/dev/null \
       && npm install --no-audit --no-fund react@18 react-dom@18 esbuild tsx typescript @types/react @types/react-dom @types/node; fi
 COPY bundle-react.mjs /opt/sandbox/bundle-react.mjs
-ENV PATH=/node_modules/.bin:$PATH PYTHONUNBUFFERED=1
+# The image's own conventions (the harness hardcodes none of them; other images bring their own, or use an env file,
+# see sandbox/sandbox.env.example). HOME lives in /work so pip/npm installs persist with the workspace.
+ENV HOME=/work/.home \
+    PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 PYTHONUSERBASE=/work/.home/.local \
+    NPM_CONFIG_PREFIX=/work/.home/.npm-global NPM_CONFIG_CACHE=/work/.home/.npm \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MPLBACKEND=Agg \
+    PATH=/work/.home/.local/bin:/work/.home/.npm-global/bin:/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /work

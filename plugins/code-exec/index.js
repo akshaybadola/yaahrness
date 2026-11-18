@@ -64,7 +64,7 @@ function format(r, extra = '') {
   }
   if (r.files?.length) {
     parts.push(
-      '--- files written/changed in /work ---\n' +
+      '--- files written/changed ---\n' +
         r.files.map((f) => `${f.path} (${f.size} bytes)`).join('\n'),
     )
   }
@@ -109,7 +109,7 @@ export default {
       name: 'run_code',
       tier: 'ACT',
       description:
-        'Run a program in the sandbox. Languages: python, js, jsx, ts, tsx (Node), react (bundles a component into a live preview shown to the user). Returns stdout, stderr, exit code and files written to /work.',
+        'Run a program in the sandbox. Languages: python, js, jsx, ts, tsx (Node), react (bundles a component into a live preview shown to the user). Returns stdout, stderr, exit code and the files it wrote in the working folder.',
       parameters: {
         type: 'object',
         required: ['language', 'code'],
@@ -119,13 +119,13 @@ export default {
           timeout_seconds: { type: 'number', description: 'Optional limit (default 60 s)' },
         },
       },
-      /** Write the code to a file in /work and run it with the language's interpreter. */
+      /** Write the code into the sandbox's workdir (through the sandbox) and run it there. */
       async run({ language, code, timeout_seconds }, ctx) {
         const rt = RUNTIMES[language]
+        await sandbox.writeFile(ctx.session, rt.file, code)
         const r = await sandbox.exec({
           session: ctx.session,
           argv: rt.argv,
-          files: { [rt.file]: code },
           timeoutMs: secs(timeout_seconds),
           onOutput: ctx.emit,
           signal: ctx.signal,
@@ -138,7 +138,7 @@ export default {
       name: 'bash',
       tier: 'ACT',
       description:
-        'Run a bash command in the sandbox (cwd /work, persistent between calls). Use it for pip/npm installs, git, curl, file inspection, running scripts.',
+        'Run a bash command in the sandbox (in its working folder, which persists between calls). Use it for pip/npm installs, git, curl, file inspection, running scripts.',
       parameters: {
         type: 'object',
         required: ['command'],
@@ -147,7 +147,7 @@ export default {
           timeout_seconds: { type: 'number', description: 'Optional limit (default 60 s)' },
         },
       },
-      /** Run `bash -c <command>` in /work. */
+      /** Run `bash -c <command>` in the sandbox's working folder. */
       async run({ command, timeout_seconds }, ctx) {
         const r = await sandbox.exec({
           session: ctx.session,
@@ -168,8 +168,14 @@ export default {
         const net = egress
           ? `Network: the sandbox has no direct internet. Only these domains are reachable (through a proxy that pip, npm, curl and git honour): ${egress.list().join(', ') || '(none)'}. To reach another domain call egress_allow (the user must approve).`
           : 'Network: none.'
-        return `You can run code with the run_code and bash tools in a sandbox container (Debian, Python 3, Node 22, git, curl, jq). ${net}
-- /work is your persistent workspace for this chat (HOME is /work/.home): files and "pip install" / "npm install -g" results survive between calls. Processes do not survive a timeout or Stop.
+        const cap = sandbox.capabilities
+          ? sandbox.capabilities()
+          : { workdir: '/work', persistentFiles: true }
+        const files = cap.persistentFiles
+          ? `${cap.workdir} is your workspace for this chat: files there survive between calls.`
+          : `${cap.workdir} is your working folder; files there may be lost when the sandbox restarts.`
+        return `You can run code with the run_code and bash tools in a sandbox (Python 3, Node, git, curl, jq). ${net}
+- ${files} Processes do not survive a timeout or Stop.
 - python: numpy, pandas, matplotlib, scipy, sympy preinstalled; save plots with plt.savefig('plot.png') and the user sees them.
 - js / jsx / ts / tsx run with Node 22 (via tsx). react and react-dom are installed; react: provide a component as the default export, it is bundled into preview.html and shown to the user as a live preview (only react and react-dom, no CDN imports).
 - Default time limit 60 s per call. Print results to stdout; stdout, stderr and the files written are returned to you. Prefer small, focused programs.`
@@ -189,7 +195,8 @@ export default {
       '/file',
       async (req, res, { query }) => {
         try {
-          const f = await sandbox.readFile(query.get('session'), query.get('path'))
+          const rel = query.get('path')
+          const f = await sandbox.readFile(query.get('session'), rel)
           if (f.size > 10 * 1024 * 1024) {
             return fail(res, 404, 'Not found')
           }
@@ -202,11 +209,11 @@ export default {
             'Cache-Control': 'no-store',
             ...(type === 'application/octet-stream'
               ? {
-                  'Content-Disposition': `attachment; filename="${path.basename(f.abs).replace(/"/g, '')}"`,
+                  'Content-Disposition': `attachment; filename="${path.posix.basename(String(rel)).replace(/["\r\n]/g, '')}"`,
                 }
               : {}),
           })
-          fs.createReadStream(f.abs).pipe(res)
+          res.end(f.data)
         } catch (e) {
           fail(res, e.status || 400, e.message)
         }

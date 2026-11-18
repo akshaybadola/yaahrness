@@ -14,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { matches, parseAllow } from '../plugins/sandbox-egress/filter.js'
-import { buildRules, proxyAddrFromHosts } from '../plugins/sandbox-egress/firewall.js'
+import { buildRules, proxyAddrFromHosts } from '../plugins/sandbox-podman/firewall.js'
 
 const REPO = process.env.REPO || process.cwd()
 const SCRIPT = path.join(REPO, 'plugins/sandbox-egress/egress_proxy.py')

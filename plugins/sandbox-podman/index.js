@@ -4,9 +4,11 @@
  *
  * Example:
  *   const sandbox = k.services.get('sandbox')
- *   const r = await sandbox.exec({ session: 's1', argv: ['bash', '-c', 'echo hi > a.txt'] })
- *   // r = { stdout, stderr, exitCode: 0, files: [{ path: 'a.txt', size: 3, mime: 'text/plain' }], ... }
+ *   await sandbox.writeFile('s1', 'a.py', 'print(1)')
+ *   const r = await sandbox.exec({ session: 's1', argv: ['python3', 'a.py'] })
+ *   // r = { stdout: '1\n', stderr: '', exitCode: 0, files: [], ... }
  */
+import fs from 'node:fs'
 import path from 'node:path'
 import { configFrom, createEngine } from './engine.js'
 
@@ -18,15 +20,18 @@ export default {
    */
   setup(k) {
     const egress = k.services.optional('egress')
+    const defaultEnvFile = path.join(k.home, 'sandbox.env')
     const cfg = configFrom(process.env, {
       baseDir: path.resolve(process.env.SANDBOX_DIR || path.join(k.home, 'workspaces')),
+      envFile:
+        process.env.SANDBOX_ENV_FILE || (fs.existsSync(defaultEnvFile) ? defaultEnvFile : ''),
       ...k.config,
     })
     const engine = createEngine(cfg, { egress })
     k.services.provide('sandbox', engine)
     k.lifecycle.on('session.deleted', (id) => engine.destroy(id))
     // a fork continues from the parent's CURRENT workspace (a copy, not the state at the fork point)
-    k.lifecycle.on('session.forked', (parent, child) => engine.cloneWorkspace(parent, child))
+    k.lifecycle.on('session.forked', (parent, child) => engine.fork(parent, child))
     engine.cleanupStale().catch(() => {})
     k.onStop(() => engine.stop())
   },
