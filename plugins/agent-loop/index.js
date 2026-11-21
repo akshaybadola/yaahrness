@@ -151,8 +151,12 @@ export default {
         calls: [],
         blocks: [],
         usage: undefined,
+        timing: undefined,
+        contextWindow: undefined,
         failure: null,
       }
+      const t0 = Date.now()
+      let tFirst = 0
       try {
         const stream = llm.stream({
           ...params,
@@ -165,8 +169,13 @@ export default {
             reply.calls = delta.toolCalls
             reply.blocks = delta.thinkingBlocks || []
             reply.usage = delta.usage
+            reply.contextWindow = delta.contextWindow
+            if (delta.timings) {
+              reply.timing = { server: delta.timings }
+            }
             continue
           }
+          tFirst ||= Date.now()
           reply.text += delta.content
           reply.reasoning += delta.reasoning || ''
           k.events.emit(session, 'delta', {
@@ -180,6 +189,8 @@ export default {
           reply.failure = error.message
         }
       }
+      const end = Date.now()
+      reply.timing = { ...reply.timing, totalMs: end - t0, ...(tFirst ? { ttftMs: tFirst - t0 } : {}) }
       return reply
     }
 
@@ -202,6 +213,8 @@ export default {
         ...(reply.blocks.length ? { thinking_blocks: reply.blocks } : {}),
         model: settings.model || null,
         ...(reply.usage ? { usage: reply.usage } : {}),
+        ...(reply.timing ? { timing: reply.timing } : {}),
+        ...(reply.contextWindow ? { context_window: reply.contextWindow } : {}),
         ...(reply.failure ? { error: reply.failure } : {}),
         ...(signal.aborted ? { aborted: true } : {}),
       }

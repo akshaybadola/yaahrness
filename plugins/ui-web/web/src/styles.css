@@ -181,3 +181,15 @@ button.small { font-size: 12px; padding: 2px 8px; }
 .pname:disabled { cursor: default; color: inherit; opacity: 1; }
 .confirm { margin: 8px 0 4px 28px; padding: 8px 10px; border: 1px solid #d99a2b66; background: #d99a2b14; border-radius: 8px; font-size: 13px; }
 .confirm .row { margin-top: 8px; }
+
+/* waiting indicator */
+.dots { display: inline-flex; gap: 5px; align-items: flex-end; height: 1.6em; padding: 0 2px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: dot-bounce 1.2s infinite ease-in-out; }
+.dots i:nth-child(2) { animation-delay: .15s; }
+.dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes dot-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-7px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: dot-fade 1.2s infinite; } }
+@keyframes dot-fade { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+
+/* token / timing / context line above the input */
+.stats { max-width: 760px; width: 100%; margin: 0 auto; padding: 0 20px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

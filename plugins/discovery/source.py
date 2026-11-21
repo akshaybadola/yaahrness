@@ -20,8 +20,8 @@ COMMENT_RE = re.compile(r"(?<!\\)%.*")
 ARXIV_RE = re.compile(r"^(\d{4}\.\d{4,5}|[a-z\-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
 
 
-def _members(blob):
-    """Map of member name -> text for every .tex/.bbl/.sty file in a source blob.
+def _members(blob, exts=(".tex", ".bbl")):
+    """Map of member name -> text for every file with one of `exts` in a source blob.
 
     arXiv serves a gzipped tar, or a single gzipped .tex for one-file papers.
 
@@ -31,7 +31,7 @@ def _members(blob):
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as tar:
             out = {}
             for m in tar.getmembers():
-                if m.isfile() and m.name.endswith((".tex", ".bbl")):
+                if m.isfile() and m.name.endswith(exts):
                     out[m.name] = tar.extractfile(m).read().decode("utf-8", "replace")
             return out
     except tarfile.TarError:
@@ -104,9 +104,13 @@ class Source:
     """
 
     def __init__(self, cfg, cache_dir):
-        """Config keys: srcUrl (with {id}), timeout (s). Blobs are cached under `cache_dir`."""
-        self.src_url = cfg.get("srcUrl", "https://arxiv.org/src/{id}")
-        self.timeout = cfg.get("timeout", 60)
+        """Config keys: srcUrl (with {id}), timeout (s), cacheDir (overrides `cache_dir`).
+
+        Blobs are cached as `<id>.gz`; an existing `<id>.gzip` (the old tools_impl cache) is reused.
+        """
+        self.src_url = cfg.get("srcUrl") or "https://arxiv.org/src/{id}"
+        self.timeout = cfg.get("timeout") or 60
+        cache_dir = os.path.expanduser(cfg.get("cacheDir") or cache_dir)
         self.cache_dir = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
 
@@ -117,10 +121,12 @@ class Source:
         """
         if not ARXIV_RE.match(arxiv_id):
             return None
-        path = os.path.join(self.cache_dir, arxiv_id.replace("/", "_") + ".gz")
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                return f.read()
+        stem = os.path.join(self.cache_dir, arxiv_id.replace("/", "_"))
+        path = stem + ".gz"
+        for cached in (path, stem + ".gzip"):
+            if os.path.exists(cached):
+                with open(cached, "rb") as f:
+                    return f.read()
         req = urllib.request.Request(
             self.src_url.format(id=arxiv_id), headers={"User-Agent": "harness-discovery/1"}
         )
@@ -134,6 +140,14 @@ class Source:
         with open(path, "wb") as f:
             f.write(data)
         return data
+
+    def members(self, arxiv_id, exts=(".tex", ".bbl", ".bib")):
+        """{member name: text} of the cached/downloaded source, {} when there is none.
+
+        Example: src.members("2101.00001", (".bib",))
+        """
+        data = self.blob(arxiv_id)
+        return _members(data, exts) if data else {}
 
     def latex(self, arxiv_id):
         """Flattened LaTeX of the paper, or None.

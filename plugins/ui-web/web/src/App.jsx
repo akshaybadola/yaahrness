@@ -10,8 +10,61 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from './Markdown.jsx'
 import * as api from './api.js'
 import ConfigEditor from './config/ConfigEditor.jsx'
-import { fold } from './events.js'
+import { fold, usageStats } from './events.js'
 import { useSession } from './session.js'
+
+/** Three bouncing dots: the model is working on a reply. */
+function Dots() {
+  return (
+    <span className="dots" role="status" aria-label="Waiting for the model">
+      <i />
+      <i />
+      <i />
+    </span>
+  )
+}
+
+/** Compact token count: 950, 12.3k, 1.05M. */
+const fmtTok = (n) =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`
+
+/** Seconds with one decimal. */
+const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
+
+/**
+ * One muted line above the input: last reply's tokens and timings, session totals, context use.
+ *
+ * @param {{stats: ReturnType<typeof usageStats>}} props
+ */
+function StatsLine({ stats }) {
+  const l = stats.last
+  if (!l) {
+    return null
+  }
+  const parts = [`last ${fmtTok(l.in)} in${l.cached ? ` (${fmtTok(l.cached)} cached)` : ''} / ${fmtTok(l.out)} out`]
+  const t = []
+  if (l.ttftMs != null) {
+    t.push(`${fmtSec(l.ttftMs)} to first token`)
+  }
+  if (l.totalMs != null) {
+    t.push(`${fmtSec(l.totalMs)} total`)
+  }
+  if (l.tps) {
+    t.push(`${l.tps.toFixed(1)} tok/s`)
+  }
+  if (t.length) {
+    parts.push(t.join(', '))
+  }
+  if (stats.replies > 1) {
+    parts.push(`session ${fmtTok(stats.totalIn)} in / ${fmtTok(stats.totalOut)} out`)
+  }
+  parts.push(
+    l.window
+      ? `context ${fmtTok(l.ctx)} / ${fmtTok(l.window)} (${Math.round((100 * l.ctx) / l.window)}%)`
+      : `context ${fmtTok(l.ctx)}`,
+  )
+  return <div className="stats">{parts.join(' · ')}</div>
+}
 import ToolCard from './tools/ToolCard.jsx'
 import PluginEvent from './PluginEvent.jsx'
 import { MAX_IMAGES, fileToDataUrl } from './images.js'
@@ -82,7 +135,7 @@ const Message = memo(function Message({
                 <div className="plain">{m.reasoning}</div>
               </details>
             )}
-            <Markdown>{m.content || (streaming && !m.reasoning ? '…' : '')}</Markdown>
+            {m.content ? <Markdown>{m.content}</Markdown> : streaming && <Dots />}
             {m.error && <div className="error">⚠ {m.error}</div>}
             {!running && !m.draft && m.content && (
               <div className="actions">
@@ -544,6 +597,11 @@ export default function App() {
     () => fold(events, live, new Set(Object.keys(renderers))),
     [events, live, renderers],
   )
+  const stats = useMemo(() => usageStats(events), [events])
+  const last = messages[messages.length - 1]
+  // between sending and the first token (and between tool rounds) nothing else is on screen
+  const waiting =
+    running && !messages.some((m) => m.draft) && !(last?.role === 'tool' && last.status === 'running')
 
   useEffect(() => {
     const el = scrollRef.current
@@ -885,13 +943,22 @@ export default function App() {
                 renderers={renderers}
               />
             ))
-          ) : (
+          ) : null}
+          {waiting && (
+            <div className="msg assistant">
+              <div className="bubble">
+                <Dots />
+              </div>
+            </div>
+          )}
+          {!messages.length && !waiting && (
             <div className="empty">
               <h1>How can I help?</h1>
             </div>
           )}
         </div>
 
+        <StatsLine stats={stats} />
         <Composer
           streaming={running}
           onSend={send}

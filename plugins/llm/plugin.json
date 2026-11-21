@@ -8,6 +8,20 @@
     "llm": "1.0.0"
   },
   "settings": {
+    "fields": [
+      {
+        "key": "contextWindows",
+        "type": "json",
+        "label": "Context windows",
+        "help": "Tokens per model, e.g. {\"gpt-4.1\": 1047576, \"*\": 128000}. Shown as context used/available under the chat."
+      },
+      {
+        "key": "probeProps",
+        "type": "boolean",
+        "label": "Probe llama.cpp /props",
+        "help": "Read n_ctx from the OpenAI-compatible server when no window is set"
+      }
+    ],
     "env": [
       {
         "key": "AZURE_API_ENDPOINT",

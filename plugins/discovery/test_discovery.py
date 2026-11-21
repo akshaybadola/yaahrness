@@ -9,6 +9,7 @@ import io
 import tarfile
 import unittest
 
+from citations import _parse_bbl, bib_entries, entry_arxiv, resolve, surnames
 from fold import fold
 from models import DiscoveryPreferences, RankerWeights
 from pipeline import heuristic, parse_json
@@ -121,6 +122,65 @@ class HeuristicTest(unittest.TestCase):
         """Model answers with fences or chatter still parse."""
         self.assertEqual(parse_json('ok:\n```json\n{"a": {"b": 1}}\n``` bye'), {"a": {"b": 1}})
         self.assertIsNone(parse_json("no json"))
+
+
+try:
+    import bibtexparser  # noqa: F401
+
+    HAVE_BIB = True
+except ImportError:
+    HAVE_BIB = False
+
+REFS = [
+    {"paperId": "d", "title": "Journal paper", "externalIds": {"DOI": "10.1/ABC"}},
+    {"paperId": "a", "title": "BERT: Pre-training of deep bidirectional transformers",
+     "externalIds": {"ArXiv": "1810.04805"}, "authors": [{"name": "Jacob Devlin"}]},
+    {"paperId": "f", "title": "Probing classifiers: promises, shortcomings, and advances",
+     "authors": [{"name": "Yonatan Belinkov"}], "year": 2022},
+    {"paperId": "z", "title": "Attention is all you need", "authors": [{"name": "Ashish Vaswani"}]},
+]
+
+
+class CitationsTest(unittest.TestCase):
+    """Bib parsing and matching order: DOI, arXiv, exact title, fuzzy, none."""
+
+    def test_helpers(self):
+        """Surnames from both BibTeX name forms; arXiv ids from eprint or journal text."""
+        self.assertEqual(surnames("Devlin, Jacob and Ming-Wei Chang and others"), {"devlin", "chang"})
+        self.assertEqual(entry_arxiv({"eprint": "1810.04805v2"}), "1810.04805")
+        self.assertEqual(entry_arxiv({"journal": "arXiv preprint arXiv:2101.00001"}), "2101.00001")
+        self.assertIsNone(entry_arxiv({"journal": "ACL"}))
+
+    def test_match_order(self):
+        """Each method wins where it applies; a near title with matching authors is fuzzy."""
+        entries = [
+            {"ID": "k1", "doi": "10.1/abc", "title": "whatever"},
+            {"ID": "k2", "title": "{BERT}", "eprint": "1810.04805"},
+            {"ID": "k3", "title": "Probing Classifiers: Promises, Shortcomings, and Advances"},
+            {"ID": "k4", "title": "Attention is all we need", "author": "Vaswani, Ashish and Shazeer, Noam"},
+            {"ID": "k5", "title": "Unrelated", "journal": "arXiv:2301.00001"},
+            {"ID": "k6", "title": "Totally unrelated work"},
+        ]
+        got = {r["key"]: (r["method"], r["paper"] and r["paper"]["paperId"]) for r in resolve(entries, REFS)}
+        self.assertEqual(got["k1"], ("doi", "d"))
+        self.assertEqual(got["k2"], ("arxiv", "a"))
+        self.assertEqual(got["k3"], ("title", "f"))
+        self.assertEqual(got["k4"], ("fuzzy", "z"))
+        self.assertEqual(got["k5"], ("arxiv_only", None))
+        self.assertEqual(got["k6"], ("none", None))
+
+    def test_bbl(self):
+        """natbib-style \\bibitem with \\newblock: key, authors, title, year."""
+        bbl = "\\begin{thebibliography}{1}\n\\bibitem[V(2017)]{vas17} A. Vaswani.\n\\newblock Attention is all you need.\n\\newblock In NeurIPS, 2017.\n\\end{thebibliography}"
+        (e,) = _parse_bbl(bbl)
+        self.assertEqual((e["ID"], e["title"], e["year"]), ("vas17", "Attention is all you need", "2017"))
+
+    @unittest.skipUnless(HAVE_BIB, "bibtexparser not installed")
+    def test_bib_preferred_and_deduped(self):
+        """.bib wins over .bbl; duplicate keys across .bib files are kept once."""
+        bib = "@article{k1, title={Journal paper}, doi={10.1/abc}}\n"
+        files = {"a.bib": bib, "b.bib": bib + "@misc{k2, title={X}}", "m.bbl": "\\bibitem{zz} Z."}
+        self.assertEqual([e["ID"] for e in bib_entries(files)], ["k1", "k2"])
 
 
 if __name__ == "__main__":

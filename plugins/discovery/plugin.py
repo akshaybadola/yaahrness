@@ -16,13 +16,16 @@ import json
 import os
 from dataclasses import asdict
 
+from citations import bib_entries, resolve
 from fold import fold
+from s2client import S2Client, compact
+from source import Source
 from models import DiscoveryPreferences, wrap
 from models import RankerWeights
 from pipeline import DEFAULT_LIMITS, Run
 from proto import Plugin
 
-STATE = {"config": {}, "dataDir": "."}
+STATE = {"config": {}, "effective": {}, "dataDir": "."}
 
 TOOLS = [
     {
@@ -83,6 +86,25 @@ TOOLS = [
         },
     },
     {
+        "name": "discovery_resolve_citations",
+        "description": "Map a paper's LaTeX citation keys (from its arXiv .bib/.bbl) to Semantic "
+        "Scholar papers among its references: DOI, arXiv id, title, then fuzzy title+authors. "
+        "Use it to tell which \\cite{key} in the source is which paper.",
+        "tier": "READ",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "paper_id": {"type": "string", "description": "Semantic Scholar paper id"},
+                "arxiv_id": {
+                    "type": "string",
+                    "description": "Optional: arXiv id of the source, when S2 has none",
+                },
+                "unresolved_only": {"type": "boolean"},
+            },
+            "required": ["paper_id"],
+        },
+    },
+    {
         "name": "discovery_paper",
         "description": "Everything known about one paper: metadata, provenance (which feed and seed "
         "surfaced it), score breakdown, judgment, summary, decision, errors.",
@@ -128,6 +150,7 @@ def init(params):
         "limits": {**DEFAULT_LIMITS, **(cfg.get("limits") or {})},
         "weights": asdict(RankerWeights.from_dict(cfg.get("weights"))),
     }
+    STATE["effective"] = effective  # what Run uses: one place for the defaults
     return {
         "effectiveConfig": effective,
         "tools": TOOLS,
@@ -160,6 +183,50 @@ def record_view(rec):
     return asdict(rec)
 
 
+def resolve_citations(args):
+    """discovery_resolve_citations: bib entries of the paper's source, matched to its S2 references.
+
+    Example: resolve_citations({"paper_id": "abc"})["data"]["data"]["resolved"]
+    """
+    cfg = STATE["effective"] or STATE["config"]
+    pid = args["paper_id"]
+    try:
+        info = S2Client(cfg.get("s2") or {}).paper(pid)
+    except OSError as e:
+        return {"content": f"s2cache error for {pid}: {e}", "isError": True}
+    arxiv = args.get("arxiv_id") or (info["details"].get("externalIds") or {}).get("ArXiv")
+    if not arxiv:
+        return {"content": f"{pid} has no arXiv id; pass arxiv_id.", "isError": True}
+    src = Source(cfg.get("arxiv") or {}, os.path.join(STATE["dataDir"], "src"))
+    files = src.members(str(arxiv), (".bib", ".bbl"))
+    if not files:
+        return {"content": f"No arXiv source (or no .bib/.bbl) for {arxiv}.", "isError": True}
+    try:
+        entries = bib_entries(files)
+    except ImportError:
+        return {
+            "content": "This source has .bib files: install bibtexparser (pip install bibtexparser).",
+            "isError": True,
+        }
+    if not entries:
+        return {"content": f"No bibliography entries in the source of {arxiv}.", "isError": True}
+    rows = resolve(entries, info["references"])
+    for r in rows:
+        r["paper"] = compact(r["paper"]) if r["paper"] else None
+    n_ok = sum(1 for r in rows if r["paper"])
+    shown = [r for r in rows if not r["paper"]] if args.get("unresolved_only") else rows
+    lines = [
+        f"{n_ok}/{len(rows)} citation keys of {arxiv} resolved "
+        f"against {len(info['references'])} S2 references ({', '.join(sorted(files))})."
+    ]
+    for r in shown:
+        p = r["paper"]
+        target = f"{p.get('paperId')} | {p.get('title')}" if p else (r["arxiv"] and f"arXiv:{r['arxiv']}") or "?"
+        lines.append(f"- {r['key']}: {r['method']} {r['score']} -> {target}")
+    view = {"paper_id": pid, "arxiv": str(arxiv), "resolved": n_ok, "total": len(rows), "items": rows}
+    return {"content": "\n".join(lines)[:12000], "data": wrap(view, "CitationMap")}
+
+
 def tool(name, args, ctx):
     """Dispatch one tool call.
 
@@ -188,7 +255,7 @@ def tool(name, args, ctx):
         n = sum(len(v) for v in st.tags.values())
         return f"Imported {len(st.tags)} tags ({n} tagged papers) and {len(st.notes)} notes."
     if name == "discovery_run":
-        return Run(ctx.kernel, ctx, STATE["config"], args.get("limits"), STATE["dataDir"]).execute()
+        return Run(ctx.kernel, ctx, STATE["effective"], args.get("limits"), STATE["dataDir"]).execute()
     if name == "discovery_inbox":
         st = state_of(ctx)
         items = st.inbox(bool(args.get("include_deferred")))[: int(args.get("limit") or 20)]
@@ -202,6 +269,8 @@ def tool(name, args, ctx):
             "content": "\n".join(lines),
             "data": wrap([record_view(r) for r in items], "PaperRecord[]"),
         }
+    if name == "discovery_resolve_citations":
+        return resolve_citations(args)
     if name == "discovery_paper":
         st = state_of(ctx)
         rec = st.papers.get(args["paper_id"])

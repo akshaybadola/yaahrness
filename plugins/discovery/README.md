@@ -16,6 +16,7 @@ wait in an inbox until you decide. **State is the session log only**: every reco
 | tool | `discovery_import` | READ. Reads the file in config `emacsExport` → `discovery.import` |
 | tool | `discovery_run` | ACT. One triage pass, bounded by `limits`; progress lines while it runs |
 | tool | `discovery_inbox` | READ. `{limit?, include_deferred?}` → `PaperRecord[]` |
+| tool | `discovery_resolve_citations` | READ. `{paper_id, arxiv_id?, unresolved_only?}` → `CitationMap` `{items: [{key, title, method: doi\|arxiv\|title\|fuzzy\|arxiv_only\|none, score, paper, arxiv}]}`. Bib entries come from the arXiv source's `.bib` files (needs `bibtexparser`, 1.x or 2.x) or else its `.bbl`, and are matched against the paper's S2 references |
 | tool | `discovery_paper` | READ. `{paper_id}` → `PaperRecord` (provenance, scores, judgment, summary, decision, errors) |
 | user events | `discovery.decision` `discovery.import` `discovery.objective` | posted by a UI (web, Emacs) to `POST /api/sessions/:id/events` |
 | context | `discovery` | short note: the user decides; run only on request |
@@ -42,7 +43,7 @@ scored (below the judge cutoff) is scored again in later runs, with more sources
 ```json
 {
   "s2": { "url": "http://127.0.0.1:9999", "paper": "/s2_paper_local", "recommend": "/s2_recommendations", "timeout": 120 },
-  "arxiv": { "srcUrl": "https://arxiv.org/src/{id}", "timeout": 60 },
+  "arxiv": { "srcUrl": "https://arxiv.org/src/{id}", "timeout": 60, "cacheDir": "" },
   "llm": { "provider": "azure", "model": "", "temperature": 0, "timeoutMs": 300000 },
   "limits": { "maxSeeds": 20, "maxCandidates": 300, "recommend": 30, "judge": 30, "summarize": 10, "llmCalls": 60, "maxSourceChars": 120000 },
   "weights": { "citation": 0.3, "influential": 0.2, "venue": 0.1, "year": 0.2, "keyword": 0.3, "sources": 0.2 },
@@ -54,7 +55,7 @@ PaperDetails or S2's `{citingPaper}`/`{citedPaper}` wrappers. `s2.recommend` (se
 and returns a list of PaperDetails (or `{recommendedPapers}`). Change the paths if your service uses other routes.
 
 ## Files
-`<dataDir>/src/` holds the arXiv source cache. `<dataDir>/memo/` caches model answers by (stage, paper, prompt sha, model, input sha), so the same
+`<dataDir>/src/` (or `arxiv.cacheDir`) holds the arXiv source cache as `<id>.gz`; existing `<id>.gzip` files from the old tools are reused. `<dataDir>/memo/` caches model answers by (stage, paper, prompt sha, model, input sha), so the same
 judgment is never paid for twice, even across sessions. The log still records a `discovery.judged`/`summary` event with `cached: true`.
 
 ## Example

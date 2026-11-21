@@ -159,3 +159,45 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
   }
   return out
 }
+
+/**
+ * Token, timing and context figures for the stats line: the last reply with usage, and session totals.
+ * Usage is OpenAI-shaped (`prompt_tokens`, `completion_tokens`); the llm plugin translates Claude's.
+ *
+ * Example: usageStats(events).last  // {in: 1200, out: 80, ttftMs: 700, totalMs: 4100, ctx: 1280, window: 32768}
+ *
+ * @param {object[]} events  session log events
+ * @returns {{last: object|null, totalIn: number, totalOut: number, replies: number}}
+ */
+export function usageStats(events) {
+  let last = null
+  let totalIn = 0
+  let totalOut = 0
+  let replies = 0
+  for (const e of events) {
+    const p = e.payload
+    if (e.kind !== 'assistant' || !p?.usage) {
+      continue
+    }
+    const u = p.usage
+    const inp = u.prompt_tokens ?? u.input_tokens ?? 0
+    const out = u.completion_tokens ?? u.output_tokens ?? 0
+    totalIn += inp
+    totalOut += out
+    replies++
+    const t = p.timing || {}
+    const gen = t.server?.predicted_per_second
+    last = {
+      in: inp,
+      out,
+      cached: u.prompt_tokens_details?.cached_tokens || 0,
+      ttftMs: t.ttftMs,
+      totalMs: t.totalMs,
+      // llama.cpp reports decode speed; otherwise estimate it from wall time after the first token
+      tps: gen || (t.totalMs && out ? out / (Math.max(t.totalMs - (t.ttftMs || 0), 1) / 1000) : null),
+      ctx: u.total_tokens ?? inp + out,
+      window: p.context_window || null,
+    }
+  }
+  return { last, totalIn, totalOut, replies }
+}

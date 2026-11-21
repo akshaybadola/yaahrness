@@ -35,9 +35,29 @@
         "help": "Empty: default route; set the JSON value null to disable"
       },
       {
+        "key": "s2.timeout",
+        "type": "integer",
+        "min": 1,
+        "label": "s2cache timeout (s)",
+        "placeholder": "120"
+      },
+      {
         "key": "arxiv.srcUrl",
         "type": "string",
         "placeholder": "https://arxiv.org/src/{id}"
+      },
+      {
+        "key": "arxiv.timeout",
+        "type": "integer",
+        "min": 1,
+        "label": "arXiv timeout (s)",
+        "placeholder": "60"
+      },
+      {
+        "key": "arxiv.cacheDir",
+        "type": "string",
+        "label": "arXiv source cache",
+        "help": "Folder of downloaded sources (<id>.gz or <id>.gzip). Empty: <plugin data>/src"
       },
       {
         "key": "llm.provider",
@@ -81,6 +101,13 @@
         "type": "integer",
         "min": 0,
         "label": "Max model calls per run"
+      },
+      {
+        "key": "limits.maxSourceChars",
+        "type": "integer",
+        "min": 1000,
+        "label": "Max LaTeX chars sent to the summarizer",
+        "placeholder": "120000"
       },
       {
         "key": "weights",

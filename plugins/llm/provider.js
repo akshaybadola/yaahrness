@@ -254,6 +254,7 @@ export function anthropicToOpenAI() {
   const blocks = {} // block index -> thinking block being accumulated
   const toolIdx = {} // block index -> OpenAI tool_calls index
   let nTools = 0
+  const usage = { prompt_tokens: 0, completion_tokens: 0 }
   /** Wrap a delta as one OpenAI-style SSE data frame. */
   const frame = (delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
   /** Translate one SSE line from Anthropic into zero or one OpenAI-style frames. */
@@ -268,6 +269,24 @@ export function anthropicToOpenAI() {
       return ''
     }
     switch (j.type) {
+      case 'message_start': {
+        // input is split into uncached + cache reads + cache writes; the window sees all three
+        const u = j.message?.usage || {}
+        const cached = u.cache_read_input_tokens || 0
+        usage.prompt_tokens =
+          (u.input_tokens || 0) + cached + (u.cache_creation_input_tokens || 0)
+        usage.completion_tokens = u.output_tokens || 0
+        if (cached) {
+          usage.prompt_tokens_details = { cached_tokens: cached }
+        }
+        return ''
+      }
+      case 'message_delta':
+        if (j.usage?.output_tokens != null) {
+          usage.completion_tokens = j.usage.output_tokens
+        }
+        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
+        return `data: ${JSON.stringify({ choices: [], usage })}\n\n`
       case 'content_block_start': {
         const cb = j.content_block || {}
         if (cb.type === 'tool_use') {
@@ -379,6 +398,9 @@ export function upstream(provider, input) {
 
   const body = { ...input }
   delete body.model
+  if (body.stream) {
+    body.stream_options = { include_usage: true } // otherwise streamed replies carry no usage
+  }
   // client-only fields (thinking blocks, error flag) are not part of the OpenAI schema
   body.messages = (body.messages || []).map(({ thinking_blocks, is_error, ...m }) => m)
   // Reasoning models reject temperature, so effort wins when both are present.

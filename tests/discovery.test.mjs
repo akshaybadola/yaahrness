@@ -54,7 +54,35 @@ const GRAPH = {
     ],
     references: [],
   },
+  x1: {
+    details: P('x1', 'Paper with a bibliography', { externalIds: { ArXiv: '2202.00002' } }),
+    citations: [],
+    references: [
+      P('r-doi', 'Some journal paper', { externalIds: { DOI: '10.1234/ABC' } }),
+      P('r-ax', 'Deep contextual things', { externalIds: { ArXiv: '1810.04805' } }),
+      P('r-fz', 'Probing classifiers: promises, shortcomings, and advances', {
+        authors: [{ name: 'Yonatan Belinkov' }],
+        year: 2022,
+      }),
+    ],
+  },
 }
+
+/** A .bbl as arXiv submissions ship it (natbib style, no .bib). */
+const BBL = String.raw`\begin{thebibliography}{3}
+\bibitem[A(2020)]{doi20} A. Author.
+\newblock Some journal paper.
+\newblock \emph{J}, 2020. doi:10.1234/abc.
+\bibitem[B(2019)]{bert} J. Devlin and M. Chang.
+\newblock {BERT}: something else entirely.
+\newblock \emph{arXiv preprint arXiv:1810.04805}, 2019.
+\bibitem[Belinkov(2022)]{belinkov} Yonatan Belinkov.
+\newblock Probing classifiers: Promises, shortcomings, and advances.
+\newblock \emph{Computational Linguistics}, 2022.
+\bibitem[C(2021)]{missing} C. Nobody.
+\newblock A paper nobody cites.
+\newblock 2021.
+\end{thebibliography}`
 
 /** Start the fake s2cache + arXiv server; returns {url, close, recBodies}. */
 async function fakeServices() {
@@ -67,6 +95,14 @@ async function fakeServices() {
   fs.writeFileSync(path.join(dir, 'src', 'sec', 'intro.tex'), 'INTRO-INLINED % a comment\n')
   execFileSync('tar', ['czf', path.join(dir, 'src.tgz'), '-C', path.join(dir, 'src'), '.'])
   const tgz = fs.readFileSync(path.join(dir, 'src.tgz'))
+  fs.mkdirSync(path.join(dir, 'bib'))
+  fs.writeFileSync(
+    path.join(dir, 'bib', 'main.tex'),
+    '\\documentclass{article}\\begin{document}x\\end{document}',
+  )
+  fs.writeFileSync(path.join(dir, 'bib', 'main.bbl'), BBL)
+  execFileSync('tar', ['czf', path.join(dir, 'bib.tgz'), '-C', path.join(dir, 'bib'), '.'])
+  const bibTgz = fs.readFileSync(path.join(dir, 'bib.tgz'))
   const recBodies = []
   const server = http.createServer((req, res) => {
     let body = ''
@@ -82,6 +118,10 @@ async function fakeServices() {
         recBodies.push(JSON.parse(body))
         res.writeHead(200, { 'Content-Type': 'application/json' })
         return res.end(JSON.stringify([P('r1', 'Relevant recommended paper')]))
+      }
+      if (u.pathname === '/src/2202.00002') {
+        res.writeHead(200)
+        return res.end(bibTgz)
       }
       if (u.pathname === '/src/2101.00001') {
         res.writeHead(200)
@@ -270,6 +310,41 @@ test('discovery: llm budget stops the run early and the next run resumes', t, as
     const r2 = await tool('discovery_run', { limits: { llmCalls: 20 } })
     assert.equal(r2.ok, true, r2.content)
     assert.deepEqual([...r2.data.data.inbox].sort(), ['c1', 'c3'])
+  } finally {
+    await b.close()
+    await svc.close()
+  }
+})
+
+test('discovery: resolve citation keys from a .bbl against S2 references', t, async () => {
+  const svc = await fakeServices()
+  const b = await boot({
+    plugins: ['fake-llm', 'discovery'],
+    config: {
+      plugins: {
+        config: {
+          discovery: { s2: { url: svc.url }, arxiv: { srcUrl: svc.url + '/src/{id}' } },
+        },
+      },
+    },
+  })
+  try {
+    allowAll(b)
+    const s = (await b.api('POST', '/sessions', { title: 'cites' })).json.id
+    const r = await b.kernel.tools.dispatch(s, {
+      id: 'rc1',
+      name: 'discovery_resolve_citations',
+      args: { paper_id: 'x1' },
+    })
+    assert.equal(r.ok, true, r.content)
+    const by = Object.fromEntries(r.data.data.items.map((i) => [i.key, i]))
+    assert.equal(by.doi20.method, 'doi')
+    assert.equal(by.doi20.paper.paperId, 'r-doi')
+    assert.equal(by.bert.method, 'arxiv')
+    assert.equal(by.bert.paper.paperId, 'r-ax')
+    assert.equal(by.belinkov.method, 'title')
+    assert.equal(by.missing.method, 'none')
+    assert.match(r.content, /^3\/4 citation keys/)
   } finally {
     await b.close()
     await svc.close()
