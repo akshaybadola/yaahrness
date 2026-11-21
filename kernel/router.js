@@ -13,6 +13,7 @@
  *
  * @returns {{tools: string[], routes: string[], provides: string[], uses: string[], subscribes: string[],
  *   emits: string[], policies: string[], context: string[], contributes: string[], lifecycle: string[],
+ *   userEvents: string[],
  *   logKinds: string[]}}
  */
 export function newRecord() {
@@ -28,6 +29,7 @@ export function newRecord() {
     contributes: [],
     lifecycle: [],
     logKinds: [],
+    userEvents: [],
   }
 }
 

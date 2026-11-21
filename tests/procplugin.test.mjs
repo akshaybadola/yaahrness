@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { boot, newSession, events, until } from './helpers.mjs'
+import { boot, newSession, events, until, allowAll } from './helpers.mjs'
 
 let py = true
 try {
@@ -46,6 +46,7 @@ test(
   async () => {
     const b = await boot({ plugins: ['echo-py'] })
     try {
+      allowAll(b) // py_slow is ACT: without an allowing policy it would wait for a human
       const s = newSession(b)
       const prog = []
       b.kernel.ephemeral.on('e', (e) => e.type === 'progress' && prog.push(e.data.text))

@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { render } from '../plugins/agent-loop/render.js'
+import { render, rebuildRequest } from '../plugins/agent-loop/render.js'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 /** POST a user message to the agent loop. */
@@ -154,28 +154,105 @@ test('agent: every dangling/aborted tool call is still answered in what the mode
   }
 })
 
-test('property: the request sent to the model is exactly render(log) at that moment', async () => {
+test('property: every request sent to the model is rebuilt exactly from the log (messages, tools, params)', async () => {
   const b = await boot({ plugins: P })
   try {
     b.kernel.tools.register({ name: 'act', description: 'd', tier: 'READ', run: () => 'R' }, 'test')
     const s = newSession(b)
-    globalThis.__llm.script.push(tc('p1', 'act', {}), tc('p2', 'act', {}), { content: 'fin' })
-    const seen = []
-    globalThis.__llm.script.unshift(...[])
-    await send(b, s, 'one', { tools: 'auto' })
+    const thinking = [{ type: 'thinking', thinking: 'plan', signature: 'sig' }]
+    globalThis.__llm.script.push(
+      { ...tc('p1', 'act', {}), thinkingBlocks: thinking }, // replayed only inside this tool loop
+      tc('p2', 'act', {}),
+      { content: 'fin' },
+    )
+    await send(b, s, 'one', { tools: 'auto', systemPrompt: 'Be brief.', model: 'm1' })
     await finished(b, s)
-    await send(b, s, 'two')
+    // the system prompt changes, a plugin adds a tool, and the model changes in turn 2
+    b.kernel.tools.register(
+      { name: 'later', description: 'added later', tier: 'READ', run: () => 'L' },
+      'test',
+    )
+    globalThis.__llm.script.push({ content: 'two-done' })
+    await send(b, s, 'two', { systemPrompt: 'Be very brief.', model: 'm2', temperature: 0.2 })
     await finished(b, s)
+
     const all = events(b, s)
-    // replaying: for each request, the messages equal render of the log prefix that existed when it was sent
-    for (const req of globalThis.__llm.requests) {
-      const upto = req.messages.filter((m) => m.role !== 'system').length
-      const full = render(all, { blobs: b.kernel.blobs }).filter((m) => m.role !== 'system')
-      assert.deepEqual(
-        req.messages.filter((m) => m.role !== 'system'),
-        full.slice(0, upto),
-      )
-    }
+    const requests = all.filter((e) => e.kind === 'request')
+    const sent = globalThis.__llm.requests
+    assert.equal(requests.length, sent.length)
+    assert.equal(requests.length, 4)
+    sent.forEach((req, i) => {
+      const rebuilt = rebuildRequest(all, requests[i].seq, { blobs: b.kernel.blobs })
+      assert.deepEqual(rebuilt.messages, req.messages, `messages of request ${i}`)
+      assert.deepEqual(rebuilt.tools, req.tools, `tools of request ${i}`)
+      for (const [key, value] of Object.entries(rebuilt.params)) {
+        assert.deepEqual(req[key], value, `param ${key} of request ${i}`)
+      }
+    })
+    // the cases a full-log render would get wrong
+    assert.ok(
+      sent[1].messages.some((m) => m.thinking_blocks),
+      'thinking replayed inside the loop',
+    )
+    assert.ok(!sent[3].messages.some((m) => m.thinking_blocks), 'not after the next user message')
+    assert.equal(sent[0].messages[0].content, 'Be brief.')
+    assert.equal(sent[3].messages[0].content, 'Be very brief.')
+    assert.ok(!sent[0].tools.some((t) => t.function.name === 'later'))
+    assert.ok(sent[3].tools.some((t) => t.function.name === 'later'))
+    assert.equal(all.filter((e) => e.kind === 'tools').length, 2, 'tools logged only when changed')
+    assert.throws(() => rebuildRequest(all, 1), /no request event/)
+  } finally {
+    await b.close()
+  }
+})
+
+test('agent: injects queue behind a running turn, land after its tool results, and are de-duplicated', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    b.kernel.tools.register({ name: 'act', description: 'd', tier: 'READ', run: () => 'R' }, 'test')
+    const s = newSession(b)
+    const agent = b.kernel.services.get('agent').impl
+    globalThis.__llm.script.push(
+      { ...tc('k1', 'act', {}), wait: 300 },
+      { content: 'turn one done' },
+      { content: 'handled the alert' },
+    )
+    await send(b, s, 'go', { tools: 'auto' })
+    await until(() => agent.running(s), 2000, 'run started')
+    const alert = { source: 'watchdog', event: 'RUN_FAILED', run_id: 'r7', text: 'run r7 failed' }
+    const first = agent.inject(s, alert)
+    assert.equal(first.queued, true)
+    assert.equal(agent.inject(s, { ...alert }).duplicate, true)
+    assert.equal(agent.queued(s), 1)
+    assert.equal(events(b, s, 'inject').length, 0, 'not logged while the turn runs')
+
+    await until(
+      () => events(b, s, 'assistant').some((e) => e.payload.text === 'handled the alert'),
+      5000,
+    )
+    await until(() => !agent.running(s), 2000)
+    const all = events(b, s)
+    const injectAt = all.findIndex((e) => e.kind === 'inject')
+    const lastResultAt = all.findLastIndex(
+      (e) => e.kind === 'tool_result' && e.payload.call_id === 'k1',
+    )
+    assert.ok(injectAt > lastResultAt, 'inject logged after the tool result')
+    assert.equal(all[injectAt].actor, 'watchdog')
+    const lastReq = globalThis.__llm.requests.at(-1)
+    assert.match(lastReq.messages.at(-1).content, /\[watchdog:RUN_FAILED\] run r7 failed/)
+
+    // idle: runs at once; over HTTP too
+    globalThis.__llm.script.push({ content: 'ok' })
+    const r = await b.api('POST', `/agent-loop/sessions/${s}/inject`, {
+      source: 'cron',
+      event: 'DAILY',
+    })
+    assert.equal(r.status, 202)
+    await until(() => events(b, s, 'inject').length === 2, 2000)
+    assert.equal(
+      (await b.api('POST', `/agent-loop/sessions/${s}/inject`, { event: 'x' })).status,
+      400,
+    )
   } finally {
     await b.close()
   }

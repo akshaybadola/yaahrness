@@ -49,15 +49,18 @@ export default {
       /**
        * Policy check: ACT tools need approval unless the mode is "auto" or the tool was allowed.
        *
-       * @returns {'allow' | {approve: string}}
+       * @returns {undefined | {allow: string} | {approve: string}}
        */
       check({ session, spec }) {
         if (spec.tier !== 'ACT') {
-          return 'allow'
-        } // READ: always; APPROVE: the kernel forces approval regardless of policies
+          return undefined
+        } // READ: always runs; APPROVE: the kernel forces approval regardless of policies
         const mode = k.log.latest(session, 'user')?.payload.settings?.tools || 'off'
-        if (mode === 'auto' || allowed(session).has(spec.name)) {
-          return 'allow'
+        if (mode === 'auto') {
+          return { allow: 'tools mode is auto' }
+        }
+        if (allowed(session).has(spec.name)) {
+          return { allow: `"${spec.name}" is always allowed in this session` }
         }
         return { approve: `"${spec.name}" runs code in the sandbox` }
       },

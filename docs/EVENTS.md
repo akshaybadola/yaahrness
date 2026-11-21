@@ -15,18 +15,26 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `session` | kernel | `{ title, fork?: {parent, at} }` header (first line) |
 | `meta` | UI / agent | `{ title }` (latest wins) |
 | `system` | agent-loop | `{ text, sources:[context ids] }` — the system prompt actually used (latest wins) |
+| `tools` | agent-loop | `{ hash, tools:[OpenAI function defs] }` — the tool definitions offered to the model; appended only when they change (latest wins) |
+| `request` | agent-loop | `{ provider, model, effort, temperature, tools: bool }` — one per model call, appended **before** the call |
 | `user` | agent-loop | `{ text, images?:[{blob,mime}], settings:{provider,model,effort,temperature,tools,systemPrompt} }` |
 | `assistant` | agent-loop | `{ stream, text, reasoning?, tool_calls?:[{id,name,args}], thinking_blocks?, model, usage?, error?, aborted? }` |
 | `tool_call` | dispatcher | `{ call_id, name, args \| args_raw, tier }` |
 | `approval_request` | dispatcher | `{ call_id, tool, args, tier, reason }` |
 | `approval` | kernel route / dispatcher | `{ call_id, granted, by:'user'\|'system', reason?, remember?, tool? }` |
 | `tool_result` | dispatcher | `{ call_id, ok, content, data?, truncated?, full_ref?, denied?, aborted?, interrupted?, duration_ms }` |
+| `llm_call` | kernel, for a process plugin's `llm.complete` | `{ purpose, request: {provider, model, effort, temperature, messages}, response: {content, usage} }` or `{ purpose, request, error }` — appended **after** the call; not rendered to the agent's model |
+| `<plugin>.<name>` posted by a UI | `POST /sessions/:id/events` (actor `user`) | any JSON object; only kinds a plugin accepted with `k.events.acceptUser` (or `userEvents` in a process plugin's `initialize` reply) |
 | `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |
 
 Rules the dispatcher guarantees: every `tool_call` ends with exactly one `tool_result` (on restart the kernel closes dangling calls with an
-`interrupted` result); every model-visible message is derivable from the log (`plugins/agent-loop/render.js` is the only path to the LLM).
+`interrupted` result); every model request is rebuildable from the log: `rebuildRequest(events, requestSeq)` in `plugins/agent-loop/render.js` returns
+`{messages, tools, params}`, where messages = `render(events before the request)` (render looks only at the events it is given, so a prefix
+renders exactly as it did then), tools = the latest `tools` event before it (if `tools:true`), params = the `request` payload. A property test
+checks this against every request actually sent, including a system-prompt change, a tool added mid-session and thinking blocks.
+Not covered: provider-side defaults the harness does not send (e.g. max tokens from environment variables) and the provider's own chat template.
 
 ## Forks
 `fork(session, atSeq)` creates a new file whose header is `{fork:{parent, at}}`; nothing is copied. `readAll()` = parent events up to `at` + own events;

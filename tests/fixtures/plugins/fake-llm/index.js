@@ -33,7 +33,11 @@ export default {
         if (step.content) {
           yield { content: step.content, reasoning: '' }
         }
-        yield { toolCalls: step.toolCalls || [], thinkingBlocks: [], usage: { total_tokens: 1 } }
+        yield {
+          toolCalls: step.toolCalls || [],
+          thinkingBlocks: step.thinkingBlocks || [],
+          usage: { total_tokens: 1 },
+        }
       },
     })
   },

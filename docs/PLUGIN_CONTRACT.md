@@ -17,7 +17,7 @@ and every plugin's README must list it (a test enforces that).
 | `requires` | service names that must be provided by another **enabled** plugin, else this plugin fails to load |
 | `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
-| `permissions` | `["http:root"]` allows `k.http.mountRoot` |
+| `permissions` | `["http:root"]` allows `k.http.mountRoot`; `["llm"]` allows a process plugin's `llm.complete` |
 | `default` | `false` = not enabled unless listed in config |
 
 Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
@@ -51,6 +51,7 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 | `on(kind \| '*', fn)` → off | called **after** the event is persisted, asynchronously; exceptions are caught and logged |
 | `emit(session, type, data)` | **ephemeral** event: delivered to SSE clients, never persisted, never in model context (live deltas, tool progress, run state) |
 | `onEphemeral(fn)` → off | subscribe to ephemeral events |
+| `acceptUser(kind, {validate?})` | let UIs append events of `kind` (must be `<plugin id>.<name>`, one owner per kind) through `POST /api/sessions/:id/events`; `validate(payload)` throws to reject with a 400. Listed in `/api/hello` under `contributions.userEvents` |
 
 ### Tools — `k.tools`
 ```js

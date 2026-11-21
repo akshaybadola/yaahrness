@@ -19,6 +19,9 @@ import { loadPlugins } from './plugins.js'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
 
+/** Event kinds a UI may post: namespaced, same alphabet as log kinds. */
+const KIND_RE = /^[a-z][a-z0-9-]*\.[a-z][\w.:-]*$/
+
 /** Reported to plugins as `k.kernelVersion` and by GET /hello. */
 export const KERNEL_VERSION = '1.0.0'
 /** Route prefixes owned by the kernel; a plugin cannot use these as its id. */
@@ -75,6 +78,7 @@ class Kernel {
     this.assetDirs = new Map() // plugin -> abs dir
     this.lifecycle = new Map() // name -> [{plugin, fn}]
     this.subs = [] // { kind, fn, plugin }
+    this.userKinds = new Map() // kind -> { plugin, validate } (accepted by POST /sessions/:id/events)
     this.ephemeral = new EventEmitter().setMaxListeners(0)
     this.plugins = new Map() // id -> { manifest, status, error, contributions }
     this.stoppers = []
@@ -191,6 +195,25 @@ class Kernel {
   }
 
   /**
+   * Register an event kind that UIs may append with POST /sessions/:id/events.
+   *
+   * @param {string} pluginId  owner; the kind must be namespaced "<pluginId>.<name>"
+   * @param {string} kind
+   * @param {Function} [validate]  `(payload) => void`, throws to reject
+   * @throws {Error} on a bad or already-owned kind
+   */
+  acceptUserKind(pluginId, kind, validate) {
+    if (typeof kind !== 'string' || !kind.startsWith(pluginId + '.') || !KIND_RE.test(kind)) {
+      throw new Error(`user event kind "${kind}" must look like "${pluginId}.<name>"`)
+    }
+    const owner = this.userKinds.get(kind)
+    if (owner && owner.plugin !== pluginId) {
+      throw new Error(`user event kind "${kind}" is already accepted by "${owner.plugin}"`)
+    }
+    this.userKinds.set(kind, { plugin: pluginId, validate })
+  }
+
+  /**
    * Build the object a plugin receives (`k`). Every call is recorded in `rec` so GET /hello can
    * list what each plugin actually uses (and a test can check that against its README).
    *
@@ -262,6 +285,15 @@ class Kernel {
         emit: (session, type, data) => {
           note(rec.emits, type)
           kernel.emit(session, type, data)
+        },
+        /**
+         * Accept events of `kind` posted by a UI (`POST /api/sessions/:id/events`). The kind must
+         * start with "<plugin id>." and only one plugin may own it. `validate(payload)` may throw
+         * to reject a payload (the error message is returned to the client as a 400).
+         */
+        acceptUser: (kind, opts = {}) => {
+          kernel.acceptUserKind(pluginId, kind, opts.validate)
+          note(rec.userEvents, kind)
         },
         /** Listen to every ephemeral event. Returns an unsubscribe function. */
         onEphemeral: (fn) => {

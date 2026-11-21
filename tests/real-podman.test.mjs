@@ -10,7 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
-import { boot, newSession } from './helpers.mjs'
+import { boot, newSession, allowAll } from './helpers.mjs'
 
 const skip = !process.env.REAL_PODMAN && 'set REAL_PODMAN=1 to run against real podman'
 const NET = !!process.env.REAL_PODMAN_NET
@@ -34,7 +34,7 @@ const opts = (extra = {}) => ({
 test('real podman: health, python, files persist, bash', { skip }, async () => {
   const b = await boot(opts())
   try {
-    b.kernel.tools.policies = []
+    allowAll(b)
     const h = (await b.api('GET', '/code-exec/health')).json
     assert.ok(h.ok, JSON.stringify(h))
     const s = newSession(b)
@@ -59,7 +59,7 @@ test(
   async () => {
     const b = await boot(opts())
     try {
-      b.kernel.tools.policies = []
+      allowAll(b)
       const s = newSession(b)
       const out = async (cmd) => (await run(b, s, 'bash', { command: cmd })).content
       // root inside the container is your own uid on the host (rootless), with no capabilities
@@ -121,7 +121,7 @@ test(
   async () => {
     const b = await boot(opts())
     try {
-      b.kernel.tools.policies = []
+      allowAll(b)
       const s = newSession(b)
       const r = await run(b, s, 'bash', { command: 'sleep 60', timeout_seconds: 2 })
       assert.equal(r.data.timedOut, true)
@@ -143,12 +143,10 @@ test(
   async () => {
     const b = await boot({
       plugins: ['sandbox-egress', 'sandbox-podman', 'code-exec'],
-        env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000',
-               SANDBOX_EGRESS_NETWORK:  process.env.SANDBOX_EGRESS_NETWORK || "",
-               SANDBOX_RUN_ARGS: process.env.SANDBOX_RUN_ARGS && process.env.SANDBOX_RUN_ARGS.split(";") || []},
+      env: { SANDBOX_NETWORK: 'egress', SANDBOX_TIMEOUT_MS: '45000' },
     })
     try {
-      b.kernel.tools.policies = []
+      allowAll(b)
       const s = newSession(b)
       const py = (code) => run(b, s, 'run_code', { language: 'python', code })
 
@@ -156,8 +154,7 @@ test(
       const first = await run(b, s, 'bash', { command: 'true' })
       assert.ok(first.ok, first.content)
       const mode = sh('inspect', '--format', '{{.HostConfig.NetworkMode}}', `chatsbx-${s}`).trim()
-      const egressNetwork = process.env.SANDBOX_EGRESS_NETWORK
-      assert.equal(mode, egressNetwork)
+      assert.equal(mode, 'pasta')
 
       // 2. no direct route to the internet (TCP and DNS)
       const direct = await py(

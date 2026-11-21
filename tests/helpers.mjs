@@ -78,9 +78,6 @@ export async function boot({ plugins = [], config = {}, env = {}, stub = false }
     set(k, v)
   }
   globalThis.__llm = { script: [], requests: [] }
-  if (env.SANDBOX_RUN_ARGS) {
-      Object.assign(config, {...config, runArgs: env.SANDBOX_RUN_ARGS});
-  }
   const kernel = await createKernel({
     root: REPO,
     home,
@@ -150,3 +147,15 @@ export const events = (b, s, kind) =>
     .open(s)
     .readAll()
     .filter((e) => !kind || e.kind === kind)
+
+/**
+ * Replace the policy chain with one that allows every ACT call (tests that are not about approvals).
+ * Clearing the chain is not enough: with no policy, ACT tools wait for a human (fail closed).
+ *
+ * @param {{kernel: object}} b  result of boot()
+ */
+export function allowAll(b) {
+  b.kernel.tools.policies = [
+    { id: 'test-allow-all', owner: 'test', check: () => ({ allow: 'test' }) },
+  ]
+}

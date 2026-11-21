@@ -14,9 +14,10 @@ The plugin answers within 10 s with everything it contributes:
 {"jsonrpc":"2.0","id":1,"result":{
   "tools":[{"name":"py_echo","description":"…","parameters":{"type":"object","properties":{…}},"tier":"READ","timeoutMs":0}],
   "subscribe":["inject"],
-  "context":[{"id":"my-plugin","text":"system-prompt fragment","requiresTools":true}] }}
+  "context":[{"id":"my-plugin","text":"system-prompt fragment","requiresTools":true}],
+  "userEvents":["my-plugin.decision"] }}
 ```
-Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
+`userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
 Process plugins cannot provide services, policies, HTTP routes or UI contributions in v1 (use a Node plugin for those).
 
 ## 2. Kernel → plugin
@@ -37,6 +38,7 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 | `session.list` / `session.create` | request | `{}` / `{title?}` | list / `{id}` |
 | `events.emit` | request | `{session, type, data}` | null (ephemeral event) |
 | `tools.list` / `tools.dispatch` | request | `{}` / `{session, call:{id,name,args}}` | tools / the logged `tool_result` payload |
+| `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `"permissions": ["llm"]` in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |
 | `tool.progress` | notification | `{session, call_id, stream, text}` | none (shown live in the tool card) |
 | `log` | notification | `{message}` | none (kernel log) |
 

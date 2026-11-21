@@ -15,6 +15,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `DELETE /sessions/:id` | token | runs `session.deleted` hooks, deletes the log (409 if it has forks) |
 | `POST /sessions/:id/title` `{title}` | token | appends a `meta` event |
 | `GET /sessions/:id/events?since=N` | none | `{events, lastSeq}` along the branch |
+| `POST /sessions/:id/events` `{kind, payload}` | token | append a UI event of a kind some plugin accepted (`k.events.acceptUser`); actor `user`; 403 unknown kind, 400 bad payload (plugin validator), 413 > 1 MB → `{seq}` |
 | `GET /sessions/:id/log` | none | raw JSONL download |
 | `POST /sessions/:id/fork` `{at, title?}` | token | `{id}`; runs `session.forked` hooks |
 | `GET /sessions/:id/stream?since=N` | none | SSE. `event: event` (id = seq, resumable via `Last-Event-ID`) and `event: ephemeral` |

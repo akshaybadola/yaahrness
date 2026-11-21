@@ -92,6 +92,8 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
     'events.emit': (p) => k.events.emit(p.session, p.type, p.data),
     'tools.list': () => k.tools.list(),
     'tools.dispatch': (p) => k.tools.dispatch(p.session, p.call, { signal: undefined }),
+    /** One model call through the "llm" service, logged as an `llm_call` event. Needs permission "llm". */
+    'llm.complete': (p) => llmComplete(k, manifest, config, p),
   }
   const rl = readline.createInterface({ input: child.stdout })
   /** Handle one line from the plugin: a request for the kernel, a notification, or a response. */
@@ -177,6 +179,9 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       },
     })
   }
+  for (const kind of init?.userEvents || []) {
+    k.events.acceptUser(kind)
+  }
   for (const kind of init?.subscribe || []) {
     k.events.on(kind, (event) => notify('event', { event }))
   }
@@ -189,4 +194,61 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       system: () => c.text,
     })
   }
+}
+
+/** Default timeout of one plugin model call. */
+const LLM_TIMEOUT_MS = 300_000
+
+/**
+ * Run one non-streaming completion for a process plugin and log it. The plugin never sees API keys;
+ * the kernel calls the "llm" service and appends one `llm_call` event (request and response, or the
+ * error) to the session, so every model judgment a plugin makes can be rebuilt from the log.
+ *
+ * Example params: {session, messages:[{role:'user', content:'…'}], purpose:'judge', model?, provider?}
+ * Defaults for provider/model/temperature/effort come from the plugin config key `llm`.
+ *
+ * @param {object} k  the plugin's kernel API
+ * @param {object} manifest
+ * @param {object} config  the plugin config
+ * @param {object} p  request params
+ * @returns {Promise<{content: string, usage: object, seq: number}>}
+ * @throws {Error} without permission "llm", without an "llm" service, or on an upstream error
+ */
+async function llmComplete(k, manifest, config, p) {
+  if (!(manifest.permissions || []).includes('llm')) {
+    throw new Error('permission "llm" is not granted in plugin.json')
+  }
+  if (!p?.session || !Array.isArray(p.messages) || !p.messages.length) {
+    throw new Error('llm.complete needs {session, messages:[...]}')
+  }
+  const llm = k.services.optional('llm')
+  if (!llm) {
+    throw new Error('no plugin provides the "llm" service')
+  }
+  const d = config?.llm || {}
+  const request = {
+    provider: p.provider || d.provider || 'azure',
+    model: p.model || d.model || '',
+    effort: p.effort ?? d.effort ?? '',
+    temperature: p.temperature ?? d.temperature ?? '',
+    messages: p.messages,
+  }
+  const purpose = String(p.purpose || '').slice(0, 80)
+  const signal = AbortSignal.timeout(Number(d.timeoutMs) || LLM_TIMEOUT_MS)
+  let content = ''
+  let usage = null
+  try {
+    for await (const delta of llm.stream({ ...request, signal })) {
+      if (delta.toolCalls) {
+        usage = delta.usage || null
+        break
+      }
+      content += delta.content || ''
+    }
+  } catch (e) {
+    k.log.append(p.session, 'llm_call', { purpose, request, error: e.message })
+    throw e
+  }
+  const ev = k.log.append(p.session, 'llm_call', { purpose, request, response: { content, usage } })
+  return { content, usage, seq: ev.seq }
 }

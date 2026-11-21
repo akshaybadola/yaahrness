@@ -11,6 +11,8 @@ import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
 import { fail, sendJson } from './util.js'
 
+/** Largest accepted payload of a UI-posted event (serialized JSON). */
+const MAX_USER_EVENT = 1_000_000
 const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/
 /** Shorthand: build a kernel-owned route. */
 const R = (method, p, handler, auth) => compileRoute(method, p, handler, auth, 'kernel')
@@ -112,6 +114,29 @@ export function coreRoutes(k) {
       const s = sess(params.id)
       const since = Number(query.get('since')) || 0
       sendJson(res, 200, { events: s.readAll().filter((e) => e.seq > since), lastSeq: s.lastSeq })
+    }),
+    // UI-originated events of kinds a plugin accepted with k.events.acceptUser (e.g. a triage decision).
+    R('POST', '/sessions/:id/events', async (req, res, { params, json }) => {
+      const s = sess(params.id)
+      const b = await json()
+      const owner = k.userKinds.get(b.kind)
+      if (!owner) {
+        return fail(res, 403, `No plugin accepts user events of kind "${b.kind}".`)
+      }
+      const payload = b.payload ?? {}
+      if (typeof payload !== 'object' || Array.isArray(payload)) {
+        return fail(res, 400, 'payload must be a JSON object')
+      }
+      if (JSON.stringify(payload).length > MAX_USER_EVENT) {
+        return fail(res, 413, `payload larger than ${MAX_USER_EVENT} bytes`)
+      }
+      try {
+        await owner.validate?.(payload)
+      } catch (e) {
+        return fail(res, 400, e.message || 'invalid payload')
+      }
+      const ev = s.append(b.kind, payload, { actor: 'user' })
+      sendJson(res, 200, { seq: ev.seq })
     }),
     R('GET', '/sessions/:id/log', (req, res, { params }) => {
       const s = sess(params.id)

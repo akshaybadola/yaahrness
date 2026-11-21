@@ -1,0 +1,10 @@
+{
+  "id": "discovery",
+  "version": "0.1.0",
+  "description": "Research-paper triage: feeds from your local s2cache service (citations, references, recommendations of tagged or accepted papers), heuristic ranking, model judgment and structured summaries, and an inbox you decide on. State is the session log.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "optional": ["llm"],
+  "permissions": ["llm"],
+  "default": false
+}

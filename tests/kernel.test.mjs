@@ -7,7 +7,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { boot, newSession, events, until, wait } from './helpers.mjs'
+import { boot, newSession, events, until, wait, allowAll } from './helpers.mjs'
 
 /** Register a test tool owned by "test". */
 const reg = (b, spec) => b.kernel.tools.register({ description: 'd', ...spec }, 'test')
@@ -47,7 +47,7 @@ test('dispatcher: READ runs; log has call then result; unknown tool and bad args
 test('dispatcher: APPROVE tier always pauses, even when every policy allows; deny and approve both resolve', async () => {
   const b = await boot()
   try {
-    b.kernel.tools.addPolicy({ id: 'yes', check: () => 'allow' })
+    b.kernel.tools.addPolicy({ id: 'yes', check: () => ({ allow: 'everything' }) })
     let ran = 0
     reg(b, {
       name: 'danger',
@@ -75,6 +75,40 @@ test('dispatcher: APPROVE tier always pauses, even when every policy allows; den
   }
 })
 
+test('dispatcher: ACT fails closed: no policy (or no opinion) means a human must approve', async () => {
+  const b = await boot()
+  try {
+    let ran = 0
+    reg(b, { name: 'act1', tier: 'ACT', run: () => ++ran })
+    const s = newSession(b)
+    b.kernel.tools.policies = [] // e.g. the approvals plugin is disabled or failed to load
+    const p = call(b, s, 'act1', {}, 'x1')
+    await until(() => events(b, s, 'approval_request').length, 2000, 'approval_request')
+    assert.match(events(b, s, 'approval_request')[0].payload.reason, /no policy allowed it/)
+    assert.equal(ran, 0)
+    b.kernel.tools.resolveApproval(s, 'x1', { granted: false })
+    assert.equal((await p).denied, true)
+
+    b.kernel.tools.addPolicy({ id: 'shrug', check: () => undefined })
+    b.kernel.tools.addPolicy({ id: 'legacy-string', check: () => 'allow' }) // not an explicit allow
+    const p2 = call(b, s, 'act1', {}, 'x2')
+    await until(() => b.kernel.tools.pending.has(`${s}:x2`), 2000, 'still waits')
+    b.kernel.tools.resolveApproval(s, 'x2', { granted: false })
+    await p2
+
+    b.kernel.tools.addPolicy({ id: 'ok', check: () => ({ allow: 'fine' }) })
+    assert.equal((await call(b, s, 'act1', {}, 'x3')).ok, true)
+    assert.equal(ran, 1)
+    b.kernel.tools.addPolicy({ id: 'ask', check: () => ({ approve: 'ask anyway' }) })
+    const p4 = call(b, s, 'act1', {}, 'x4')
+    await until(() => b.kernel.tools.pending.has(`${s}:x4`), 2000, 'approve beats allow')
+    b.kernel.tools.resolveApproval(s, 'x4', { granted: false })
+    await p4
+  } finally {
+    await b.close()
+  }
+})
+
 test('dispatcher: policy deny wins; throwing policy denies; abort while waiting for approval cancels', async () => {
   const b = await boot()
   try {
@@ -92,7 +126,7 @@ test('dispatcher: policy deny wins; throwing policy denies; abort while waiting 
     ac.abort()
     const r = await p
     assert.equal(r.aborted, true)
-    b.kernel.tools.policies = []
+    allowAll(b)
     b.kernel.tools.addPolicy({
       id: 'boom',
       check: () => {

@@ -11,7 +11,7 @@
  */
 import { validateArgs } from './util.js'
 
-/** Tool tiers: READ (safe), ACT (needs a policy decision), APPROVE (a human must always confirm). */
+/** Tool tiers: READ (safe), ACT (runs only if a policy allows it, else a human confirms), APPROVE (a human always confirms). */
 export const Tier = { READ: 'READ', ACT: 'ACT', APPROVE: 'APPROVE' }
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_INLINE = 16_000 // chars of tool output that stay inline in the log / model context
@@ -88,7 +88,9 @@ export class Tools {
   }
   /**
    * Add a policy to the chain. `check({session, call, spec, actor, kernel})` returns undefined
-   * (no opinion), `{deny: reason}` or `{approve: reason}`.
+   * (no opinion), `{deny: reason}`, `{approve: reason}` (ask a human) or `{allow: reason}`.
+   * Precedence: deny > approve > allow. ACT runs without a human only if some policy says allow;
+   * with no policy loaded (or none with an opinion) ACT waits for approval: it fails closed.
    *
    * @param {{id: string, check: Function}} p
    * @param {string} [owner]  plugin id
@@ -192,8 +194,9 @@ export class Tools {
       return finish({ aborted: true, content: 'Cancelled by the user.' })
     }
 
-    // ---- policy chain (+ the non-negotiable APPROVE tier)
+    // ---- policy chain (+ the non-negotiable APPROVE tier, + ACT fails closed)
     let approve = spec.tier === Tier.APPROVE ? `"${spec.name}" always needs approval` : null
+    let allowed = false
     for (const p of this.policies) {
       let d
       try {
@@ -221,6 +224,12 @@ export class Tools {
       if (d && d.approve && !approve) {
         approve = d.approve
       }
+      if (d && d.allow) {
+        allowed = true
+      }
+    }
+    if (spec.tier === Tier.ACT && !approve && !allowed) {
+      approve = `"${spec.name}" is an ACT tool and no policy allowed it`
     }
 
     if (approve) {

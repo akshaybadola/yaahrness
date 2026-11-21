@@ -1,0 +1,10 @@
+{
+  "id": "llm-proc",
+  "version": "1.0.0",
+  "description": "Test fixture: a process plugin that calls llm.complete and accepts a user event kind.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "optional": ["llm"],
+  "permissions": ["llm"],
+  "default": false
+}

@@ -1,6 +1,12 @@
 /**
  * render(events, {blobs}) -> OpenAI-style messages. This is the ONLY path from the log to the LLM:
- * anything the model sees was an event first (a test rebuilds every request from the log).
+ * anything the model sees was an event first. Each model call is logged as a `request` event
+ * (parameters) after any `system` / `tools` event it needs, so rebuildRequest(events, seq) returns
+ * exactly what was sent: messages = render(events before the request), the tool definitions in
+ * force, and the parameters. render() only looks at the events it is given (no clock, no state), so
+ * rendering a prefix of the log gives the request as it was at that point.
+ *
+ *   rebuildRequest(log, 42)  // { messages: [...], tools: [...] | undefined, params: {provider, model, ...} }
  *
  * Example:
  *   render([
@@ -91,4 +97,24 @@ export function render(events, { blobs } = {}) {
     }
   })
   return out
+}
+
+/**
+ * Rebuild the model request logged as the `request` event with this seq.
+ *
+ * @param {object[]} events  events along the session branch (at least up to the request)
+ * @param {number} seq  seq of the `request` event
+ * @param {{blobs?: object}} [options]
+ * @returns {{messages: object[], tools: object[]|undefined, params: object}}
+ * @throws {Error} when there is no `request` event with that seq
+ */
+export function rebuildRequest(events, seq, options) {
+  const index = events.findIndex((e) => e.seq === seq && e.kind === 'request')
+  if (index < 0) {
+    throw new Error(`no request event with seq ${seq}`)
+  }
+  const prefix = events.slice(0, index)
+  const { tools: toolsOn, ...params } = events[index].payload
+  const defs = toolsOn ? prefix.findLast((e) => e.kind === 'tools')?.payload.tools : undefined
+  return { messages: render(prefix, options), tools: defs, params }
 }

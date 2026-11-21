@@ -9,7 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { boot, newSession, events, until, REPO } from './helpers.mjs'
+import { boot, newSession, events, until, REPO, allowAll } from './helpers.mjs'
 
 const P = ['sandbox-egress', 'sandbox-podman', 'code-exec', 'approvals']
 /** Dispatch a tool call through the kernel as the agent would. */
@@ -39,7 +39,7 @@ test('egress plugin: pasta network, proxy env, and the nft lockdown before any c
   const b = await boot({ plugins: P, stub: true, env: egressEnv(port) })
   try {
     const s = newSession(b)
-    b.kernel.tools.policies = []
+    allowAll(b)
     const r = await dispatch(b, s, 'bash', { command: 'env | grep -i proxy' }, 'e1')
     assert.ok(r.ok, r.content)
     assert.match(r.content, new RegExp(`HTTPS_PROXY=http://127\\.0\\.0\\.1:${port}`))
@@ -80,7 +80,7 @@ test('egress plugin: a failed lockdown kills the container and the command never
   const b = await boot({ plugins: P, stub: true, env: egressEnv(port, { STUB_NFT_FAIL: '1' }) })
   try {
     const s = newSession(b)
-    b.kernel.tools.policies = []
+    allowAll(b)
     const r = await dispatch(b, s, 'bash', { command: 'echo SHOULD-NOT-RUN' }, 'f1')
     assert.equal(r.ok, false)
     assert.match(r.content, /lockdown failed/)

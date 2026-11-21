@@ -10,17 +10,24 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { boot, newSession, events, until } from './helpers.mjs'
+import { boot, newSession, events, until, allowAll } from './helpers.mjs'
 
 const P = ['sandbox-podman', 'code-exec']
 /** Dispatch a tool call with a random id. */
 const run = (b, s, name, args, id = 'x' + Math.random().toString(36).slice(2, 6), opts) =>
   b.kernel.tools.dispatch(s, { id, name, args }, opts)
 
+/** boot() with an allow-all policy: these tests are about the sandbox, not approvals (ACT fails closed). */
+async function bootAllowed(options) {
+  const b = await boot(options)
+  allowAll(b)
+  return b
+}
+
 test('sandbox: python, bash, files persist across calls, workspace per session', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
-    b.kernel.tools.policies = []
+    allowAll(b)
     const s1 = newSession(b),
       s2 = newSession(b)
     const r = await run(b, s1, 'run_code', {
@@ -47,7 +54,7 @@ test('sandbox: python, bash, files persist across calls, workspace per session',
 })
 
 test('sandbox: container flags are the hardened ones; network none by default; one container per session', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
     const s = newSession(b)
     await run(b, s, 'bash', { command: 'true' })
@@ -80,7 +87,7 @@ test('sandbox: container flags are the hardened ones; network none by default; o
 })
 
 test('sandbox: timeout kills the container and reports it; the next call still works', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
     const s = newSession(b)
     const r = await run(b, s, 'run_code', {
@@ -98,7 +105,7 @@ test('sandbox: timeout kills the container and reports it; the next call still w
 })
 
 test('sandbox: Stop (abort) cancels a running command', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
     const s = newSession(b)
     const ac = new AbortController()
@@ -115,7 +122,7 @@ test('sandbox: Stop (abort) cancels a running command', async () => {
 })
 
 test('sandbox: readFile refuses traversal and symlink escapes; file route enforces token + CSP', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
     const s = newSession(b)
     const sb = b.kernel.services.get('sandbox').impl
@@ -144,7 +151,7 @@ test('sandbox: readFile refuses traversal and symlink escapes; file route enforc
 })
 
 test('sandbox: fork clones the workspace; delete removes it', async () => {
-  const b = await boot({ plugins: [...P, 'ui-web'], stub: true })
+  const b = await bootAllowed({ plugins: [...P, 'ui-web'], stub: true })
   try {
     const s = newSession(b)
     const sb = b.kernel.services.get('sandbox').impl
@@ -162,7 +169,7 @@ test('sandbox: fork clones the workspace; delete removes it', async () => {
 })
 
 test('sandbox: health reports missing podman image and failing run is an error result', async () => {
-  let b = await boot({ plugins: P, stub: true, env: { STUB_MISSING: '1' } })
+  let b = await bootAllowed({ plugins: P, stub: true, env: { STUB_MISSING: '1' } })
   try {
     const h = (await b.api('GET', '/code-exec/health')).json
     assert.equal(h.ok, false)
@@ -170,7 +177,7 @@ test('sandbox: health reports missing podman image and failing run is an error r
   } finally {
     await b.close()
   }
-  b = await boot({ plugins: P, stub: true, env: { STUB_FAIL_RUN: '1' } })
+  b = await bootAllowed({ plugins: P, stub: true, env: { STUB_FAIL_RUN: '1' } })
   try {
     const r = await run(b, newSession(b), 'bash', { command: 'true' })
     assert.equal(r.ok, false)
@@ -180,7 +187,7 @@ test('sandbox: health reports missing podman image and failing run is an error r
 })
 
 test('sandbox: invalid session ids never touch the filesystem', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
     const sb = b.kernel.services.get('sandbox').impl
     await assert.rejects(sb.exec({ session: '../evil', argv: ['true'] }), /invalid session/)
@@ -190,9 +197,9 @@ test('sandbox: invalid session ids never touch the filesystem', async () => {
 })
 
 test('sandbox: run_code writes its file through the container (exec -i), never on the host', async () => {
-  const b = await boot({ plugins: P, stub: true })
+  const b = await bootAllowed({ plugins: P, stub: true })
   try {
-    b.kernel.tools.policies = []
+    allowAll(b)
     const s = newSession(b)
     const r = await run(b, s, 'run_code', { language: 'python', code: 'print("via-stdin")' })
     assert.ok(r.ok, r.content)
@@ -214,7 +221,7 @@ test('sandbox: run_code writes its file through the container (exec -i), never o
 test('sandbox: the admin controls workdir, env file, user, read-only, workspace and extra args', async () => {
   const envFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sbenv-')), 'sandbox.env')
   fs.writeFileSync(envFile, '# comment\nFROM_FILE=yes\n')
-  const b = await boot({
+  const b = await bootAllowed({
     plugins: P,
     stub: true,
     env: {
@@ -229,7 +236,7 @@ test('sandbox: the admin controls workdir, env file, user, read-only, workspace 
     config: { plugins: { config: { 'sandbox-podman': { env: { FROM_CONFIG: 'ok' } } } } },
   })
   try {
-    b.kernel.tools.policies = []
+    allowAll(b)
     const s = newSession(b)
     const r = await run(b, s, 'bash', {
       command: 'echo $FROM_FILE $FROM_CONFIG > out.txt; cat out.txt',
@@ -254,9 +261,9 @@ test('sandbox: the admin controls workdir, env file, user, read-only, workspace 
 })
 
 test('contract: code-exec runs on any sandbox backend (in-memory fake, no podman)', async () => {
-  const b = await boot({ plugins: ['sandbox-fake', 'code-exec'] })
+  const b = await bootAllowed({ plugins: ['sandbox-fake', 'code-exec'] })
   try {
-    b.kernel.tools.policies = []
+    allowAll(b)
     const s = newSession(b)
     const r = await run(b, s, 'run_code', { language: 'python', code: 'print(42)\n' })
     assert.ok(r.ok, r.content)

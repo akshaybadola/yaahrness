@@ -20,6 +20,7 @@ const ALL = [
   'code-exec',
   'ui-web',
   'echo-py',
+  'discovery',
 ]
 /** Contents of a plugin's README. */
 const readme = (id) =>
@@ -44,6 +45,7 @@ test('every plugin README lists everything the plugin registers at runtime', asy
         ...rec.subscribes,
         ...rec.context,
         ...rec.lifecycle,
+        ...rec.userEvents,
         ...rec.routes.map((r) => r.replace(/^(GET|POST|DELETE|PUT) /, '')),
         ...rec.contributes.map((c) => c.replace(/^assets:.*/, 'assets:')),
         ...(p.manifest.permissions || []),

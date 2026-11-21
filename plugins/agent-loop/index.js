@@ -12,6 +12,7 @@
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
 import { render } from './render.js'
+import crypto from 'node:crypto'
 import { fail, sendJson } from '../../kernel/util.js'
 
 /** Maximum model/tool round trips per run (a safety net against endless loops). */
@@ -101,6 +102,22 @@ export default {
     }
 
     /**
+     * Make sure the log holds the tool definitions offered to the model. A `tools` event is
+     * appended only when they changed (a plugin was enabled, upgraded or removed).
+     *
+     * @param {string} session
+     * @returns {object[]} the definitions
+     */
+    function ensureTools(session) {
+      const tools = toolDefinitions()
+      const hash = crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex')
+      if (k.log.latest(session, 'tools')?.payload.hash !== hash) {
+        k.log.append(session, 'tools', { hash, tools }, { actor: 'system' })
+      }
+      return tools
+    }
+
+    /**
      * Stream one model reply, forwarding text deltas to the UI.
      *
      * @param {string} session
@@ -112,6 +129,14 @@ export default {
      */
     async function streamReply(session, settings, tools, signal) {
       const messages = render(k.log.readAll(session), { blobs: k.log.blobs })
+      const params = {
+        provider: settings.provider,
+        model: settings.model,
+        effort: settings.effort,
+        temperature: settings.temperature,
+      }
+      // logged BEFORE the call: the request is rebuildable even if the call fails or the kernel dies
+      k.log.append(session, 'request', { ...params, tools: !!tools }, { actor: 'agent' })
       const reply = {
         streamId: newStream(),
         text: '',
@@ -123,10 +148,7 @@ export default {
       }
       try {
         const stream = llm.stream({
-          provider: settings.provider,
-          model: settings.model,
-          effort: settings.effort,
-          temperature: settings.temperature,
+          ...params,
           messages,
           tools,
           signal,
@@ -222,7 +244,7 @@ export default {
       status(session, 'started')
       try {
         const toolsOn = ensureSystem(session, settings)
-        const tools = toolsOn ? toolDefinitions() : undefined
+        const tools = toolsOn ? ensureTools(session) : undefined
         for (let step = 0; step < MAX_STEPS; step += 1) {
           const reply = await streamReply(session, settings, tools, signal)
           const parsed = parseCalls(reply.calls)
@@ -252,7 +274,43 @@ export default {
       } finally {
         runs.delete(session)
         status(session, 'finished')
+        setImmediate(() => drain(session)) // queued wakes run after this one
       }
+    }
+
+    const queues = new Map() // session -> [{payload, settings}] (in memory: a lost wake is re-fired by its source)
+
+    /**
+     * Start a run (caller has checked that none is active).
+     *
+     * @param {string} session
+     * @param {object} settings
+     * @returns {{done: Promise<void>}}
+     */
+    function start(session, settings) {
+      const controller = new AbortController()
+      runs.set(session, controller)
+      return { done: run(session, settings, controller) }
+    }
+
+    /**
+     * If the session is idle, log the next queued `inject` event and run the agent on it.
+     * The event is appended only now, so it never lands between a tool call and its result.
+     *
+     * @param {string} session
+     */
+    function drain(session) {
+      const queue = queues.get(session)
+      if (runs.has(session) || !queue?.length) {
+        return
+      }
+      const { payload, settings } = queue.shift()
+      if (!queue.length) {
+        queues.delete(session)
+      }
+      const actor = payload.source === 'user' ? 'user' : 'watchdog'
+      k.log.append(session, 'inject', payload, { actor })
+      start(session, settings || settingsOf({}, session))
     }
 
     // service "agent": wake(session, settings) starts a run; one run per session at a time.
@@ -278,10 +336,37 @@ export default {
           const message = 'The agent is already running in this session.'
           throw Object.assign(new Error(message), { status: 409 })
         }
-        const controller = new AbortController()
-        runs.set(session, controller)
-        return { done: run(session, settings, controller) }
+        return start(session, settings)
       },
+
+      /**
+       * Queue an event for the agent (watchdog alerts, scheduled jobs). It is logged as an
+       * `inject` event and the agent runs on it as soon as the session is idle; an identical
+       * event (same source, event and run_id) already waiting is not queued twice.
+       *
+       * @param {string} session
+       * @param {{source: string, event?: string, run_id?: string, text?: string, data?: any}} payload
+       * @param {object} [settings]  run settings (default: those of the last user message)
+       * @returns {{queued: boolean, position: number, duplicate?: boolean}}
+       */
+      inject(session, payload, settings) {
+        if (!payload?.source) {
+          throw Object.assign(new Error('inject needs a source'), { status: 400 })
+        }
+        const queue = queues.get(session) || []
+        const key = (p) => `${p.source}|${p.event || ''}|${p.run_id || ''}`
+        if (queue.some((q) => key(q.payload) === key(payload))) {
+          return { queued: true, position: queue.length, duplicate: true }
+        }
+        queue.push({ payload, settings })
+        queues.set(session, queue)
+        const position = queue.length
+        drain(session)
+        return { queued: runs.has(session) && queues.has(session), position }
+      },
+
+      /** Number of queued events for a session. */
+      queued: (session) => queues.get(session)?.length || 0,
 
       /**
        * Cancel the active run, if any.
@@ -363,6 +448,18 @@ export default {
       sendJson(res, 202, { ok: true })
     })
 
+    // POST {source, event?, run_id?, text?, data?, settings?} -> queue an inject event (watchdogs, schedulers)
+    k.http.route('POST', '/sessions/:id/inject', async (req, res, { params, json }) => {
+      const session = ensure(params.id)
+      const { settings, ...payload } = await json()
+      const result = agent.inject(
+        session.id,
+        payload,
+        settings ? settingsOf({ settings }, session.id) : undefined,
+      )
+      sendJson(res, 202, result)
+    })
+
     // POST -> cancel the active run
     k.http.route('POST', '/sessions/:id/stop', (req, res, { params }) => {
       ensure(params.id)
@@ -376,6 +473,9 @@ export default {
       sendJson(res, 200, { running: agent.running(params.id) })
     })
 
-    k.lifecycle.on('session.deleted', (id) => agent.stop(id))
+    k.lifecycle.on('session.deleted', (id) => {
+      queues.delete(id)
+      agent.stop(id)
+    })
   },
 }
