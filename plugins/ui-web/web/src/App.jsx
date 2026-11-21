@@ -419,6 +419,9 @@ export default function App() {
   const [hello, setHello] = useState(null)
   const [helloError, setHelloError] = useState('')
   const [sessions, setSessions] = useState([])
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  const autoPicked = useRef(false)
+  const created = useRef(new Set()) // ids created here that the list may not show yet
   const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
   const [settings, setSettings] = useState(() => mergeSettings(load(KEYS.settings, {})))
   const fileRef = useRef(null)
@@ -451,7 +454,10 @@ export default function App() {
     () =>
       api
         .listSessions()
-        .then(setSessions)
+        .then((list) => {
+          setSessions(list)
+          setSessionsLoaded(true)
+        })
         .catch(() => {}),
     [],
   )
@@ -505,20 +511,23 @@ export default function App() {
       .catch((e) => setSandbox({ ok: false, problems: [e.message] }))
   }, [toolsAvailable, settings.tools])
 
-  // pick a session once the list is known
+  // Once the list is loaded: drop a remembered id the kernel no longer has (e.g. harness-data was
+  // cleared), and open the newest chat on first load only, so "New chat" (activeId null) sticks.
   useEffect(() => {
-    if (!sessions.length && hello) {
+    if (!sessionsLoaded) {
       return
     }
-    if (activeId && sessions.some((s) => s.id === activeId)) {
+    if (activeId && (created.current.has(activeId) || sessions.some((s) => s.id === activeId))) {
+      autoPicked.current = true
       return
     }
-    if (sessions.length) {
+    if (activeId) {
+      setActiveId(sessions[0]?.id ?? null)
+    } else if (!autoPicked.current && sessions.length) {
       setActiveId(sessions[0].id)
-    } else if (hello) {
-      setActiveId(null)
     }
-  }, [sessions, hello, activeId])
+    autoPicked.current = true
+  }, [sessions, sessionsLoaded, activeId])
   useEffect(() => {
     save(KEYS.settings, settings)
   }, [settings])
@@ -526,7 +535,16 @@ export default function App() {
     save(KEYS.active, activeId)
   }, [activeId])
 
-  const { events, live, running, error: sessionError, setRunning } = useSession(activeId)
+  // follow only ids the kernel knows: a stale remembered id would 404 before the effect above drops it
+  const known =
+    sessionsLoaded && (created.current.has(activeId) || sessions.some((s) => s.id === activeId))
+  const {
+    events,
+    live,
+    running,
+    error: sessionError,
+    setRunning,
+  } = useSession(known ? activeId : null)
   const messages = useMemo(
     () => fold(events, live, new Set(Object.keys(renderers))),
     [events, live, renderers],
@@ -559,7 +577,8 @@ export default function App() {
       return activeId
     }
     const id = await api.createSession('New chat')
-    setActiveId(id)
+    created.current.add(id)
+    setActiveId(id) // before sending, so the session's stream is followed from the start
     await refreshSessions()
     return id
   }
@@ -617,13 +636,18 @@ export default function App() {
     [activeId],
   )
 
-  /** Start a new (empty) chat; the session is created on the first message. */
+  /** Start a new chat: create the session now so it shows in the sidebar and can be configured. */
   async function addChat() {
-    if (running) {
-      return
-    }
-    setActiveId(null)
+    // allowed while another chat runs: runs are server-side and keep going in their own session
     setSidebar(false)
+    try {
+      const id = await api.createSession('New chat')
+      created.current.add(id)
+      setActiveId(id)
+      await refreshSessions()
+    } catch (e) {
+      setNotice(e.message)
+    }
   }
 
   /** Delete a session (not while it is running). */
@@ -636,10 +660,10 @@ export default function App() {
     } catch (e) {
       return setNotice(e.message)
     }
+    await refreshSessions()
     if (id === activeId) {
-      setActiveId(null)
+      setActiveId(sessions.find((s) => s.id !== id)?.id ?? null)
     }
-    refreshSessions()
   }
 
   /** Ask for a new title and rename the session. */

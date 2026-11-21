@@ -1,8 +1,7 @@
-*~
-__pycache__
 node_modules
 dist
 harness-data
 sandbox-data
 .scratch
 .test-workspaces
+__pycache__/

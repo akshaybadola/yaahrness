@@ -18,20 +18,27 @@ import { createKernel } from './kernel/index.js'
  */
 const kernelApi = () => {
   let kernel
-  const ready = createKernel({ root: process.cwd() }).then((k) => (kernel = k))
+  let ready = null
+  /** Start the kernel on first use (dev or preview server only: `vite build` must not boot it). */
+  const start = () => {
+    ready ||= createKernel({ root: process.cwd() }).then((k) => (kernel = k))
+    return ready
+  }
   /** Wait for the kernel to be ready, then let it handle the request. */
   const mw = async (req, res, next) => {
-    await ready
+    await start()
     return kernel.handler(req, res, next)
   }
   return {
     name: 'harness-kernel',
     /** Dev server: mount the API. */
     configureServer(s) {
+      start()
       s.middlewares.use('/api', mw)
     },
     /** Preview server: mount the API. */
     configurePreviewServer(s) {
+      start()
       s.middlewares.use('/api', mw)
     },
   }

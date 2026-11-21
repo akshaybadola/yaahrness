@@ -8,7 +8,7 @@ Example:
     bash tests/e2e/run-ui.sh        # prints PASS/FAIL lines, exit code 1 on any failure
 
 Environment: UI_PORT (preview server port), HARNESS_HOME (kernel data dir), SHOTS (screenshot dir),
-CHROME (optional path to a Chromium/Chrome binary).
+CHROME (optional path to a Chromium/Chrome binary), E2E_ONLY (comma-separated scenario names).
 """
 
 import os
@@ -225,11 +225,54 @@ def regenerate(chat):
     check("Regenerate created a fork (new session in sidebar)", forks >= 1)
 
 
+def stale_session(browser):
+    """A remembered session id the kernel does not have (harness-data cleared) shows no error."""
+    page = browser.new_page()
+    bad = []
+    page.on("response", lambda r: bad.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.add_init_script("localStorage.setItem('chatui.active.v1', JSON.stringify('gone123'))")
+    page.goto(f"http://localhost:{PORT}/")
+    page.wait_for_selector("select.pick option", state="attached")
+    page.wait_for_timeout(800)
+    check(
+        "stale remembered session: no 'No such session'",
+        "No such session" not in page.inner_text("body"),
+    )
+    check("stale remembered session: no failed requests", not bad, str(bad[:3]))
+    page.close()
+
+
+def new_chat(chat):
+    """New chat creates a session right away, selects it, and it stays selected."""
+    page = chat.page
+    before = page.locator("aside .item").count()
+    page.click('button:has-text("New chat")')
+    page.wait_for_function(
+        f"document.querySelectorAll('aside .item').length>{before}", timeout=5000
+    )
+    page.wait_for_timeout(500)
+    active = page.locator("aside .item.active")
+    check(
+        "New chat adds a session to the sidebar",
+        page.locator("aside .item").count() == before + 1,
+    )
+    check("New chat selects it (and it stays selected)", "New chat" in active.inner_text())
+    check("New chat starts empty", page.locator(".msg").count() == 0)
+    chat.send("hello there")
+    chat.reply_has("No tool needed")
+    check(
+        "a message in the new chat stays in it",
+        "hello there" in page.locator("aside .item.active").inner_text()
+        and page.locator(".msg.user").count() == 1,
+    )
+
+
 def main():
     """Run all scenarios in one browser session and exit non-zero when anything failed."""
     with sync_playwright() as playwright:
         options = {"executable_path": os.environ["CHROME"]} if os.environ.get("CHROME") else {}
         browser = playwright.chromium.launch(**options, headless=True, args=["--no-sandbox"])
+        stale_session(browser)
         page = browser.new_page(viewport={"width": 1100, "height": 900})
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -255,7 +298,11 @@ def main():
             stop_long_run,
             reload_page,
             regenerate,
+            new_chat,
         ):
+            only = os.environ.get("E2E_ONLY")
+            if only and scenario.__name__ not in only.split(","):
+                continue
             scenario(chat)
         real_errors = [e for e in errors if "favicon" not in e]
         check("no page errors / failed requests", not real_errors, str(errors[:3]))
