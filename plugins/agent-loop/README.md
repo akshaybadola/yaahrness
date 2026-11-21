@@ -28,3 +28,11 @@ POST /api/agent-loop/sessions/<id>/stop      {}                                 
 const { done } = k.services.get("agent").wake(sessionId, { provider: "azure", tools: "ask" })
 await done
 ```
+
+## Settings
+| key | default | |
+|---|---|---|
+| `maxSteps` | 12 | tool steps per run |
+| `defaultProvider` / `defaultModel` | azure / provider default | when a client sends none (the web UI always sends them) |
+| `defaultTools` | `off` | tools mode when a client sends none (headless clients) |
+| `systemPrompt` | – | default system prompt when a client sends none |

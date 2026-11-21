@@ -165,10 +165,28 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
 
     r = await h.api('PUT', '/config/enabled', { id: 'settings-demo', enabled: true })
     assert.deepEqual(r.json.enabled.sort(), ['settings-demo', 'user-kinds'])
-    assert.equal(
-      (await h.api('PUT', '/config/enabled', { id: 'ui-web', enabled: false })).status,
-      409,
-    )
+    // ui-web asks for confirmation (its manifest's settings.confirmDisable), then may be disabled
+    r = await h.api('PUT', '/config/enabled', { id: 'ui-web', enabled: false })
+    assert.equal(r.status, 409)
+    assert.match(r.json.confirm, /only the HTTP API remains/)
+    r = await h.api('GET', '/config/plan?id=ui-web&enabled=false')
+    assert.match(r.json.confirm, /only the HTTP API/)
+
+    // dependencies: enabling agent-loop pulls in llm; disabling llm with cascade drops agent-loop
+    r = await h.api('GET', '/config/plan?id=agent-loop&enabled=true')
+    assert.deepEqual(r.json.enable, ['llm'])
+    r = await h.api('PUT', '/config/enabled', { id: 'agent-loop', enabled: true, cascade: true })
+    assert.deepEqual(r.json.changed.enable, ['llm'])
+    assert.ok(h.file().plugins.enabled.includes('llm'))
+    r = await h.api('GET', '/config/plan?id=llm&enabled=false')
+    assert.deepEqual(r.json.disable, ['agent-loop'])
+    r = await h.api('PUT', '/config/enabled', { id: 'llm', enabled: false, cascade: true })
+    assert.deepEqual(r.json.changed.disable, ['agent-loop'])
+    assert.ok(!h.file().plugins.enabled.includes('agent-loop'))
+    const view = (await h.api('GET', '/config')).json
+    assert.deepEqual(view.plugins.find((p) => p.id === 'agent-loop').requires, [
+      { name: 'llm', range: '^1.0.0' },
+    ])
 
     r = await h.api('PUT', '/config/env', {
       set: { DEMO_MODEL: 'gpt-x', DEMO_API_KEY: 'sk-1234567890abcd' },

@@ -4,5 +4,21 @@
   "description": "The web chat UI (React). A plain plugin: it only uses the kernel's HTTP/SSE API, the agent-loop/llm/code-exec routes, and the 'ui.renderer' extension point. Serves itself at / in standalone mode and converts old localStorage chats on import.",
   "runtime": "node",
   "entry": "index.js",
-  "permissions": ["http:root"]
+  "permissions": [
+    "http:root"
+  ],
+  "settings": {
+    "confirmDisable": "After a restart this web UI is gone: only the HTTP API remains (/api). To get it back, add \"ui-web\" to plugins.enabled in harness.config.json. Without a UI, ACT tools need another way to be approved (POST /api/approvals/:id, or approvals config alwaysAllow / a headless tools mode).",
+    "fields": [
+      {
+        "key": "dist",
+        "type": "string",
+        "label": "UI build folder",
+        "help": "Serve another build of the web app (relative to the project root)"
+      }
+    ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
+  }
 }

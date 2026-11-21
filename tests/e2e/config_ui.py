@@ -8,6 +8,7 @@ Example:
 """
 
 import json
+import re
 import os
 import sys
 import urllib.request
@@ -105,16 +106,43 @@ def main():
             },
             json.dumps(cfg),
         )
-        card.locator(".switch input").check()
+        card.locator(".switch input").click()
         page.wait_for_function(
             "[...document.querySelectorAll('.pcard')].some(c => c.innerText.includes('settings-demo')"
             " && c.innerText.includes('restart to enable'))"
         )
         check("enabled list written", "settings-demo" in config_file()["plugins"]["enabled"])
+        ui = page.locator(".pcard", has_text="ui-web")
+        ui.locator(".switch input").click()
+        ui.locator(".confirm").wait_for()
         check(
-            "ui-web cannot be switched off here",
-            page.locator(".pcard", has_text="ui-web").locator(".switch input").is_disabled(),
+            "disabling ui-web asks for confirmation",
+            "only the HTTP API" in ui.locator(".confirm").inner_text(),
         )
+        ui.locator('.confirm button:has-text("Cancel")').click()
+        check("cancel leaves ui-web enabled", "ui-web" in config_file()["plugins"]["enabled"])
+        plain = page.locator(".pcard", has_text="user-kinds")
+        check(
+            "a plugin without settings has no editor",
+            plain.locator(".pname").is_disabled() and "no settings" in plain.inner_text(),
+        )
+        al = page.locator(".pcard").filter(
+            has=page.locator(".pname b", has_text=re.compile("^agent-loop$"))
+        )
+        check("dependencies shown", "needs llm ^1.0.0" in al.inner_text(), al.inner_text()[:200])
+        al.locator(".switch input").click()
+        al.locator(".confirm").wait_for()
+        check(
+            "enabling agent-loop offers llm",
+            "also needs: llm" in al.locator(".confirm").inner_text(),
+        )
+        al.locator('.confirm button:has-text("Enable all")').click()
+        page.wait_for_function(
+            "[...document.querySelectorAll('.pcard')].some(c => c.innerText.includes('agent-loop')"
+            " && c.innerText.includes('restart to enable'))"
+        )
+        en = config_file()["plugins"]["enabled"]
+        check("Enable all wrote both", "agent-loop" in en and "llm" in en, str(en))
 
         page.click('.tabs button:has-text("Environment")')
         g = page.locator("fieldset", has_text="settings-demo · Demo")

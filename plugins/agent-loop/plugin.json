@@ -4,6 +4,54 @@
   "description": "Server-side tool-calling agent loop. Turns the session log into LLM context (render), streams the reply, dispatches tool calls through the kernel.",
   "runtime": "node",
   "entry": "index.js",
-  "requires": ["llm"],
-  "provides": ["agent"]
+  "requires": {
+    "llm": "^1.0.0"
+  },
+  "provides": {
+    "agent": "1.0.0"
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "maxSteps",
+        "type": "integer",
+        "min": 1,
+        "max": 200,
+        "label": "Max tool steps per run"
+      },
+      {
+        "key": "defaultProvider",
+        "type": "enum",
+        "values": [
+          "azure",
+          "openai"
+        ],
+        "help": "Used when a client sends no provider (the web UI always sends one)"
+      },
+      {
+        "key": "defaultModel",
+        "type": "string",
+        "help": "Used when a client sends no model"
+      },
+      {
+        "key": "defaultTools",
+        "type": "enum",
+        "values": [
+          "off",
+          "ask",
+          "auto"
+        ],
+        "help": "Tools mode when a client sends none (headless clients)"
+      },
+      {
+        "key": "systemPrompt",
+        "type": "text",
+        "label": "Default system prompt",
+        "help": "Used when a client sends none"
+      }
+    ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
+  }
 }

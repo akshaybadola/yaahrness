@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { sendJson } from '../../kernel/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const DIST = path.resolve(HERE, '../../dist')
+const DEFAULT_DIST = path.resolve(HERE, '../../dist')
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript',
@@ -112,6 +112,9 @@ export default {
    * @param {object} k  kernel API object
    */
   setup(k) {
+    // config `dist`: serve another build of the UI (relative to the project root)
+    const DIST = k.config?.dist ? path.resolve(k.root, k.config.dist) : DEFAULT_DIST
+    k.settings.effective(() => ({ dist: DIST }))
     // Standalone mode (node kernel/serve.js): serve the built app. Under `vite`/`vite preview` Vite serves it instead.
     k.http.mountRoot((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {

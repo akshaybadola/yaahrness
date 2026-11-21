@@ -177,3 +177,7 @@ button.small { font-size: 12px; padding: 2px 8px; }
 .envgroup { border: 1px solid var(--border); border-radius: 10px; margin: 10px 0; padding: 4px 12px 8px; }
 .envgroup legend { font-size: 12px; color: var(--muted); padding: 0 6px; }
 .switch input { width: auto; }
+.pdeps { color: var(--muted); font-size: 11px; margin: 2px 0 0 28px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pname:disabled { cursor: default; color: inherit; opacity: 1; }
+.confirm { margin: 8px 0 4px 28px; padding: 8px 10px; border: 1px solid #d99a2b66; background: #d99a2b14; border-radius: 8px; font-size: 13px; }
+.confirm .row { margin-top: 8px; }

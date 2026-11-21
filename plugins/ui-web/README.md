@@ -19,3 +19,10 @@ Regenerate = fork at the user message + wake. Stop = `POST …/stop`. Approve/de
 npm run build && node kernel/serve.js        # standalone: the app is served at http://127.0.0.1:8787/
 POST /api/ui-web/import {"conversations":[{"title":"Old","messages":[{"role":"user","content":"hi"}]}]}   -> {"ids":["..."]}
 ```
+
+## Settings
+| key | default | |
+|---|---|---|
+| `dist` | `dist/` | another build of the web app (relative to the project root) |
+
+Disabling ui-web is allowed (after a confirmation): the kernel keeps serving the HTTP API, so any other client works.

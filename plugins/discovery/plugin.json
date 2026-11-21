@@ -7,9 +7,9 @@
     "python3",
     "plugin.py"
   ],
-  "optional": [
-    "llm"
-  ],
+  "optional": {
+    "llm": "^1.0.0"
+  },
   "permissions": [
     "llm"
   ],
@@ -93,5 +93,8 @@
         "label": "Emacs export file"
       }
     ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
   }
 }

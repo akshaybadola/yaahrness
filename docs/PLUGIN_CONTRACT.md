@@ -18,7 +18,7 @@ and every plugin's README must list it (a test enforces that).
 | `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
 | `permissions` | `["http:root"]` allows `k.http.mountRoot`; `["llm"]` allows a process plugin's `llm.complete` |
-| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page'}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins) |
+| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins) |
 | `default` | `false` = not enabled unless listed in config |
 
 Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
@@ -135,3 +135,26 @@ Example:
   "env": [ { "key": "MY_API_KEY", "type": "secret", "group": "My service" } ]
 }
 ```
+
+## Dependencies (`provides`, `requires`, `optional`, `engines`)
+
+Plugins depend on **services**, not on each other, and services are versioned like packages
+(semver, resolved by `kernel/deps.js` with the `semver` library):
+
+```json
+"provides": { "sandbox": "1.0.0" },
+"requires": { "llm": "^1.0.0" },
+"optional": { "egress": "^1.0.0" },
+"engines":  { "harness": ">=0.1.0" }
+```
+
+- **Shorthand:** the array form (`"requires": ["llm"]`) still works. It means any version, and a provided service declared that way is version `1.0.0`.
+- **Version numbers:** a service's version is its contract version (e.g. `SANDBOX_CONTRACT`), independent of the plugin's own version. Bump the major version when the contract breaks.
+- **What fails to load:** a plugin fails, with the reason, when:
+  - a required service is missing, or provided at a version outside the range;
+  - an optional service is present at a version outside the range;
+  - `engines.harness` does not match the kernel (package.json `version`);
+  - another enabled plugin provides the same service.
+- **Load order:** providers load before the plugins that use them. A failed provider fails its dependents.
+- **The configuration editor** asks before a change that affects other plugins. Enabling a plugin offers to enable a provider for each unmet requirement (preferring plugins that are on by default). Disabling one offers to disable everything that would break without it. The routes are `GET /config/plan` and `PUT /config/enabled {cascade: true}`.
+- **`settings.confirmDisable`** is a message shown before the plugin may be disabled. `ui-web` uses it, because the browser UI disappears; the API keeps working.

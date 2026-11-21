@@ -23,3 +23,9 @@ run_code {"language":"python","code":"import matplotlib.pyplot as plt\nplt.plot(
   -> "exit code: 0 ... --- files written/changed ---\np.png (12345 bytes)"
 bash     {"command":"pip install requests && python -c \"import requests\""}
 ```
+
+## Settings
+| key | default | |
+|---|---|---|
+| `tools` | `["run_code", "bash"]` | tools offered; drop `bash` to keep sandbox-files rules hard |
+| `modelCap` | 8000 | characters of stdout/stderr shown to the model |

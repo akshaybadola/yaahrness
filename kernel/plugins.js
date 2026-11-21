@@ -3,7 +3,8 @@
  *
  * A plugin is a folder with plugin.json:
  *   { "id", "version", "description", "runtime": "node"|"process", "entry": "index.js" | "command": [...],
- *     "requires": [service], "optional": [service], "provides": [service], "permissions": [...], "default": true }
+ *     "requires": [service] | {service: range}, "optional": (same), "provides": [service] | {service: version},
+ *     "engines": {"harness": range}, "permissions": [...], "default": true }   (see kernel/deps.js)
  * Node plugins export default { setup(k), teardown?() } (or just a setup function).
  * Process plugins speak JSON-lines over stdio (docs/PLUGIN_PROTOCOL.md).
  *
@@ -18,6 +19,12 @@ import { pathToFileURL } from 'node:url'
 import { newRecord } from './router.js'
 import { startProcessPlugin } from './procplugin.js'
 import { env } from './util.js'
+import { depGraph, serviceNames } from './deps.js'
+
+/** The kernel's own version (package.json), matched against manifests' `engines.harness`. */
+export const KERNEL_VERSION = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version
 
 const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
 
@@ -104,10 +111,27 @@ export async function loadPlugins(kernel) {
     todo.set(m.id, m)
   }
 
+  // versions, ranges, engines and duplicate providers are checked before anything loads
+  const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m)
+  const graph = depGraph(manifests, KERNEL_VERSION)
+  const enabledSet = new Set(todo.keys())
+  for (const m of [...todo.values()]) {
+    const problems = graph.check(m.id, enabledSet)
+    if (problems.length) {
+      todo.delete(m.id)
+      kernel.plugins.set(m.id, {
+        manifest: m,
+        status: 'failed',
+        error: problems.join('; '),
+        rec: newRecord(),
+      })
+    }
+  }
+
   const provided = new Set()
   const providers = new Map() // service -> plugin id (declared)
   for (const m of todo.values()) {
-    for (const s of m.provides || []) {
+    for (const s of serviceNames(m).provides) {
       providers.set(s, m.id)
     }
   }
@@ -116,8 +140,9 @@ export async function loadPlugins(kernel) {
   while (todo.size && progress) {
     progress = false
     for (const m of [...todo.values()]) {
-      const needs = m.requires || []
-      const waitingOn = [...needs, ...(m.optional || []).filter((s) => providers.has(s))].filter(
+      const names = serviceNames(m)
+      const needs = names.requires
+      const waitingOn = [...needs, ...names.optional.filter((s) => providers.has(s))].filter(
         (s) => !provided.has(s),
       )
       const missing = needs.filter((s) => !providers.has(s))
@@ -139,7 +164,7 @@ export async function loadPlugins(kernel) {
       progress = true
       await loadOne(kernel, m, cfg.config?.[m.id] || {})
       const loaded = kernel.plugins.get(m.id).status === 'loaded'
-      for (const service of m.provides || []) {
+      for (const service of names.provides) {
         if (loaded) {
           provided.add(service)
         } else {
@@ -152,7 +177,7 @@ export async function loadPlugins(kernel) {
     kernel.plugins.set(m.id, {
       manifest: m,
       status: 'failed',
-      error: `dependency cycle or failed dependency (${(m.requires || []).join(', ')})`,
+      error: `dependency cycle or failed dependency (${serviceNames(m).requires.join(', ')})`,
       rec: newRecord(),
     })
   }
@@ -187,7 +212,7 @@ async function loadOne(kernel, m, config) {
         kernel.stoppers.push(() => def.teardown())
       }
     }
-    for (const s of m.provides || []) {
+    for (const s of serviceNames(m).provides) {
       if (!kernel.services.has(s)) {
         throw new Error(
           `manifest says it provides "${s}" but it never called services.provide("${s}")`,

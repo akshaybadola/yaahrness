@@ -10,6 +10,8 @@ import fs from 'node:fs'
 import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
 import { env, fail, readJsonFile, sendJson } from './util.js'
+import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
+import { KERNEL_VERSION } from './plugins.js'
 import {
   applyValues,
   checkSchema,
@@ -79,8 +81,8 @@ export function coreRoutes(k) {
           description: p.manifest.description,
           status: p.status,
           error: p.error || null,
-          requires: p.manifest.requires || [],
-          provides: p.manifest.provides || [],
+          requires: serviceNames(p.manifest).requires,
+          provides: serviceNames(p.manifest).provides,
           runtime: p.manifest.runtime || 'node',
           contributions: p.rec,
         })),
@@ -328,6 +330,25 @@ export function coreRoutes(k) {
       },
       'token',
     ),
+    // what else changes when a plugin is switched (dependencies pulled in, dependents switched off)
+    R(
+      'GET',
+      '/config/plan',
+      (req, res, { query }) => {
+        const p = k.plugins.get(query.get('id'))
+        if (!p) {
+          return fail(res, 404, `No plugin "${query.get('id')}"`)
+        }
+        const on = query.get('enabled') === 'true'
+        const enabled = new Set(readConfigFile(k).plugins?.enabled || enabledIds(k))
+        const plan = graphOf(k).plan(p.manifest.id, on, enabled)
+        sendJson(res, 200, {
+          ...plan,
+          confirm: on ? null : p.manifest.settings?.confirmDisable || null,
+        })
+      },
+      'token',
+    ),
     R(
       'PUT',
       '/config/enabled',
@@ -337,50 +358,41 @@ export function coreRoutes(k) {
         if (!p) {
           return fail(res, 404, `No plugin "${b.id}"`)
         }
-        if (b.id === 'ui-web' && !b.enabled) {
-          return fail(
-            res,
-            409,
-            'Disabling ui-web would remove this UI; edit harness.config.json instead.',
-          )
+        const confirm = p.manifest.settings?.confirmDisable
+        if (!b.enabled && confirm && !b.confirmed) {
+          return sendJson(res, 409, { error: { message: confirm }, confirm })
         }
         const file = readConfigFile(k)
         const list = new Set(file.plugins?.enabled || enabledIds(k))
+        const plan = graphOf(k).plan(b.id, !!b.enabled, list)
         if (b.enabled) {
           list.add(b.id)
         } else {
           list.delete(b.id)
         }
+        if (b.cascade) {
+          plan.enable.forEach((id) => list.add(id))
+          plan.disable.forEach((id) => list.delete(id))
+        }
         file.plugins ||= {}
         file.plugins.enabled = [...list]
         writeConfigFile(k, file)
-        const warnings = []
-        for (const s of p.manifest.requires || []) {
-          const provider = [...k.plugins.values()].find((x) =>
-            (x.manifest.provides || []).includes(s),
-          )
-          if (b.enabled && (!provider || !list.has(provider.manifest.id))) {
-            warnings.push(
-              `needs service "${s}"${provider ? ` from "${provider.manifest.id}" (disabled)` : ', which no plugin provides'}`,
-            )
-          }
+        const warnings = graphOf(k)
+          .check(b.id, list)
+          .filter(() => b.enabled)
+        if (!b.cascade) {
+          warnings.push(...plan.disable.map((id) => `"${id}" depends on it and will fail to load`))
         }
-        if (!b.enabled) {
-          for (const x of k.plugins.values()) {
-            const needs = (x.manifest.requires || []).filter((s) =>
-              (p.manifest.provides || []).includes(s),
-            )
-            if (needs.length && list.has(x.manifest.id)) {
-              warnings.push(`"${x.manifest.id}" needs "${needs[0]}" from this plugin and will fail`)
-            }
-          }
-        }
+        warnings.push(...plan.problems)
         if (env('HARNESS_PLUGINS')) {
           warnings.push('HARNESS_PLUGINS is set in the environment and overrides this list')
         }
         sendJson(res, 200, {
           ok: true,
           enabled: file.plugins.enabled,
+          changed: b.cascade
+            ? { enable: plan.enable, disable: plan.disable }
+            : { enable: [], disable: [] },
           warnings,
           restartNeeded: true,
         })
@@ -515,6 +527,8 @@ function configView(k) {
   const file = k.configPath ? readJsonFile(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
   const envFields = []
+  const graph = graphOf(k)
+  const enabledNow = new Set(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {
     const m = p.manifest
     const s = m.settings || {}
@@ -530,8 +544,12 @@ function configView(k) {
       error: p.error || null,
       default: m.default !== false,
       enabled: listed ? listed.includes(m.id) : m.default !== false,
-      requires: m.requires || [],
-      provides: m.provides || [],
+      requires: needsOf(m.requires),
+      optional: needsOf(m.optional),
+      provides: providesOf(m.provides),
+      engines: m.engines || null,
+      problems: enabledNow.has(m.id) ? graph.check(m.id, enabledNow) : [],
+      confirmDisable: s.confirmDisable || null,
       reload: s.reload || 'kernel',
       fields: s.fields || [],
       schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
@@ -548,6 +566,7 @@ function configView(k) {
     envPath: envFilePath(k.home),
     pluginsFromEnv: env('HARNESS_PLUGINS') || null,
     enabledListed: !!listed,
+    kernelVersion: KERNEL_VERSION,
     plugins,
     envFields,
     env: envState(
@@ -576,4 +595,15 @@ function effectiveOf(k, id) {
   } catch {
     return null
   }
+}
+
+/**
+ * The dependency graph of every discovered plugin.
+ *
+ * @param {object} k
+ * @returns {object}  see kernel/deps.js
+ */
+function graphOf(k) {
+  const manifests = [...k.plugins.values()].map((p) => p.manifest).filter((m) => m.version)
+  return depGraph(manifests, KERNEL_VERSION)
 }

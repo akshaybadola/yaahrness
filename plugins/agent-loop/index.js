@@ -16,6 +16,7 @@ import crypto from 'node:crypto'
 import { fail, sendJson } from '../../kernel/util.js'
 
 /** Maximum model/tool round trips per run (a safety net against endless loops). */
+/** Default limit of tool steps per run (config `maxSteps`). */
 const MAX_STEPS = 12
 
 /**
@@ -55,6 +56,12 @@ export default {
    * @param {object} k  kernel API object
    */
   setup(k) {
+    k.settings.effective(() => ({
+      maxSteps: MAX_STEPS,
+      defaultProvider: 'azure',
+      defaultTools: 'off',
+      ...k.config,
+    }))
     const llm = k.services.get('llm')
     const runs = new Map() // session -> AbortController
 
@@ -245,7 +252,8 @@ export default {
       try {
         const toolsOn = ensureSystem(session, settings)
         const tools = toolsOn ? ensureTools(session) : undefined
-        for (let step = 0; step < MAX_STEPS; step += 1) {
+        const maxSteps = Number(k.config?.maxSteps) || MAX_STEPS
+        for (let step = 0; step < maxSteps; step += 1) {
           const reply = await streamReply(session, settings, tools, signal)
           const parsed = parseCalls(reply.calls)
           if (reply.text || reply.reasoning || parsed.length || reply.failure) {
@@ -263,8 +271,8 @@ export default {
           if (signal.aborted) {
             break
           }
-          if (step === MAX_STEPS - 1) {
-            const message = `Stopped after ${MAX_STEPS} tool steps.`
+          if (step === maxSteps - 1) {
+            const message = `Stopped after ${maxSteps} tool steps.`
             k.log.append(session, 'error', { message, where: 'agent' }, { actor: 'system' })
           }
         }
@@ -392,14 +400,18 @@ export default {
      */
     function settingsOf(body, session) {
       const last = k.log.latest(session, 'user')?.payload.settings || {}
+      // server defaults (plugin config) apply when neither the request nor the session sets a value
+      const d = k.config || {}
       const s = { ...last, ...(body.settings || {}) }
+      const provider = s.provider || d.defaultProvider
+      const tools = s.tools ?? d.defaultTools
       return {
-        provider: s.provider === 'openai' ? 'openai' : 'azure',
-        model: s.model || '',
+        provider: provider === 'openai' ? 'openai' : 'azure',
+        model: s.model || d.defaultModel || '',
         effort: s.effort || '',
         temperature: s.temperature ?? '',
-        tools: ['ask', 'auto'].includes(s.tools) ? s.tools : 'off',
-        systemPrompt: s.systemPrompt || '',
+        tools: ['ask', 'auto'].includes(tools) ? tools : 'off',
+        systemPrompt: s.systemPrompt || d.systemPrompt || '',
       }
     }
 

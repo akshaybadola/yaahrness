@@ -17,6 +17,7 @@ export default {
    * @param {object} k  kernel API object
    */
   setup(k) {
+    k.settings.effective(() => ({ alwaysAllow: [], ...k.config }))
     const always = new Map() // session -> Set(tool names), rebuilt lazily from the log
 
     /**
@@ -58,6 +59,9 @@ export default {
         const mode = k.log.latest(session, 'user')?.payload.settings?.tools || 'off'
         if (mode === 'auto') {
           return { allow: 'tools mode is auto' }
+        }
+        if ((k.config?.alwaysAllow || []).includes(spec.name)) {
+          return { allow: `"${spec.name}" is always allowed (approvals config)` }
         }
         if (allowed(session).has(spec.name)) {
           return { allow: `"${spec.name}" is always allowed in this session` }

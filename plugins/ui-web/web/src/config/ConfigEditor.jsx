@@ -113,6 +113,21 @@ const badge = (p) =>
         ? ['off', 'off']
         : [p.status, 'off']
 
+/** One line with what a plugin provides and needs (service@version / service range). */
+function Deps({ p }) {
+  const parts = []
+  if (p.provides?.length) {
+    parts.push('provides ' + p.provides.map((s) => `${s.name} ${s.version}`).join(', '))
+  }
+  if (p.requires?.length) {
+    parts.push('needs ' + p.requires.map((s) => `${s.name} ${s.range}`).join(', '))
+  }
+  if (p.optional?.length) {
+    parts.push('uses if present ' + p.optional.map((s) => `${s.name} ${s.range}`).join(', '))
+  }
+  return parts.length ? <div className="pdeps">{parts.join(' · ')}</div> : null
+}
+
 /**
  * One plugin: enable toggle, status, and its settings form.
  *
@@ -126,18 +141,39 @@ function PluginCard({ p, writable, onSaved }) {
   const [msg, setMsg] = useState('')
   const [warn, setWarn] = useState([])
   const [enabled, setEnabled] = useState(p.enabled) // optimistic while saving
+  const [ask, setAsk] = useState(null) // pending enable/disable plan to confirm
+  const hasSettings = p.fields.length > 0
   useEffect(() => setEnabled(p.enabled), [p.enabled])
   useEffect(() => setDraft(p.config), [JSON.stringify(p.config)])
   const dirty = JSON.stringify(draft) !== JSON.stringify(p.config)
   const [text, cls] = badge(p)
 
-  /** Toggle enabled. */
+  /**
+   * Toggle enabled: first ask the server what else changes (dependencies, dependents, a
+   * confirmation the plugin asks for); if anything does, show it and let the user choose.
+   */
   async function toggle(e) {
     setMsg('')
+    setWarn([])
     const on = e.target.checked
+    try {
+      const plan = await api.planPluginEnabled(p.id, on)
+      if (plan.enable.length || plan.disable.length || plan.confirm || plan.problems.length) {
+        setAsk({ on, ...plan })
+        return
+      }
+      await apply(on, {})
+    } catch (err) {
+      setMsg(err.message)
+    }
+  }
+
+  /** Write the change (with `cascade` the dependencies/dependents change too). */
+  async function apply(on, opts) {
+    setAsk(null)
     setEnabled(on)
     try {
-      const r = await api.setPluginEnabled(p.id, on)
+      const r = await api.setPluginEnabled(p.id, on, opts)
       setWarn(r.warnings || [])
       onSaved()
     } catch (err) {
@@ -180,30 +216,84 @@ function PluginCard({ p, writable, onSaved }) {
   return (
     <div className={`pcard ${p.enabled ? '' : 'dim'}`}>
       <div className="pcard-head">
-        <label
-          className="switch"
-          title={
-            p.id === 'ui-web'
-              ? 'This UI; edit harness.config.json to disable it'
-              : 'Enable (after restart)'
-          }
-        >
+        <label className="switch" title="Enable or disable (applies after a restart)">
           <input
             type="checkbox"
             checked={enabled}
-            disabled={!writable || p.id === 'ui-web'}
+            disabled={!writable || !!ask}
             onChange={toggle}
           />
         </label>
-        <button type="button" className="pname" onClick={() => setOpen(!open)}>
-          {open ? '▾' : '▸'} <b>{p.id}</b> <span className="ver">{p.version}</span>
+        <button
+          type="button"
+          className="pname"
+          disabled={!hasSettings}
+          title={hasSettings ? 'Settings' : 'This plugin has no settings'}
+          onClick={() => setOpen(!open)}
+        >
+          {hasSettings ? (open ? '▾ ' : '▸ ') : ''}
+          <b>{p.id}</b> <span className="ver">{p.version}</span>
         </button>
+        {!hasSettings && <span className="pbadge off">no settings</span>}
         <span className={`pbadge ${cls}`}>{text}</span>
         {p.enabled !== (p.status !== 'disabled') && (
           <span className="pbadge warn">restart to {p.enabled ? 'enable' : 'disable'}</span>
         )}
       </div>
       <div className="pdesc">{p.description}</div>
+      <Deps p={p} />
+      {(p.problems || []).map((x) => (
+        <div key={x} className="field-err">
+          {x}
+        </div>
+      ))}
+      {ask && (
+        <div className="confirm">
+          {ask.confirm && <div>{ask.confirm}</div>}
+          {ask.enable.length > 0 && (
+            <div>
+              Enabling <b>{p.id}</b> also needs: <b>{ask.enable.join(', ')}</b>.
+            </div>
+          )}
+          {ask.disable.length > 0 && (
+            <div>
+              These depend on <b>{p.id}</b> and would fail to load: <b>{ask.disable.join(', ')}</b>.
+            </div>
+          )}
+          {ask.problems.map((x) => (
+            <div key={x} className="field-warn">
+              ⚠ {x}
+            </div>
+          ))}
+          <div className="row end gap">
+            <button type="button" className="ghost" onClick={() => setAsk(null)}>
+              Cancel
+            </button>
+            {(ask.enable.length > 0 || ask.disable.length > 0) && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => apply(ask.on, { confirmed: true })}
+              >
+                Only {p.id}
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary"
+              onClick={() => apply(ask.on, { cascade: true, confirmed: true })}
+            >
+              {ask.on
+                ? ask.enable.length
+                  ? `Enable all (${ask.enable.length + 1})`
+                  : 'Enable'
+                : ask.disable.length
+                  ? `Disable all (${ask.disable.length + 1})`
+                  : 'Disable'}
+            </button>
+          </div>
+        </div>
+      )}
       {p.error && <div className="field-err">{p.error}</div>}
       {warn.map((w) => (
         <div key={w} className="field-warn">
@@ -211,15 +301,10 @@ function PluginCard({ p, writable, onSaved }) {
         </div>
       ))}
       {msg && <div className="hint">{msg}</div>}
-      {open && (
+      {open && hasSettings && (
         <div className="pbody">
           {p.schemaErrors.length > 0 && (
             <div className="field-err">Manifest settings problems: {p.schemaErrors.join('; ')}</div>
-          )}
-          {!p.fields.length && raw === null && (
-            <div className="hint">
-              This plugin declares no settings; you can still edit its config as JSON.
-            </div>
           )}
           {raw === null ? (
             p.fields.map((f) => (

@@ -14,6 +14,7 @@ import { fail } from '../../kernel/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const RUNTIMES = JSON.parse(fs.readFileSync(path.join(HERE, 'runtimes.json'), 'utf8'))
+/** Default characters of program output shown to the model (config `modelCap`). */
 const MODEL_CAP = 8000
 
 const SERVABLE = new Set([
@@ -37,27 +38,29 @@ const FILE_CSP =
  * Shorten long output for the model.
  *
  * @param {string} s
+ * @param {number} [cap]  characters kept
  * @returns {string}
  */
-const cut = (s) =>
-  s.length > MODEL_CAP ? s.slice(0, MODEL_CAP) + `\n…[truncated ${s.length - MODEL_CAP} chars]` : s
+const cut = (s, cap = MODEL_CAP) =>
+  s.length > cap ? s.slice(0, cap) + `\n…[truncated ${s.length - cap} chars]` : s
 
 /**
  * Build the text the model sees for a finished execution (exit code, stdout, stderr, files).
  *
  * @param {object} r  result of sandbox.exec
  * @param {string} [extra]  text appended to the first line, e.g. " [python]"
+ * @param {number} [cap]  characters of stdout/stderr kept
  * @returns {string}
  */
-function format(r, extra = '') {
+function format(r, extra = '', cap = MODEL_CAP) {
   const parts = [
     `exit code: ${r.exitCode}${r.timedOut ? ' (TIMED OUT; the sandbox was restarted, files are kept)' : r.aborted ? ' (cancelled)' : ''} (${((r.durationMs || 0) / 1000).toFixed(1)}s)${extra}`,
   ]
   if (r.stdout) {
-    parts.push('--- stdout ---\n' + cut(r.stdout))
+    parts.push('--- stdout ---\n' + cut(r.stdout, cap))
   }
   if (r.stderr) {
-    parts.push('--- stderr ---\n' + cut(r.stderr))
+    parts.push('--- stderr ---\n' + cut(r.stderr, cap))
   }
   if (r.truncated) {
     parts.push('(output was truncated)')
@@ -80,6 +83,15 @@ export default {
   setup(k) {
     const sandbox = k.services.get('sandbox')
     const egress = k.services.optional('egress')
+    // config `tools`: which tools to offer (dropping bash keeps the model to run_code)
+    const offered = new Set(k.config?.tools || ['run_code', 'bash'])
+    k.settings.effective(() => ({ modelCap: MODEL_CAP, tools: [...offered], ...k.config }))
+    /** Register a tool if config `tools` offers it. */
+    const offer = (spec) => {
+      if (offered.has(spec.name)) {
+        k.tools.register(spec)
+      }
+    }
 
     /**
      * Convert a sandbox result into a tool result (text for the model, data for the UI).
@@ -89,7 +101,7 @@ export default {
      * @returns {{content: string, isError: boolean, aborted: boolean, data: object}}
      */
     const result = (r, extra) => ({
-      content: format(r, extra),
+      content: format(r, extra, Number(k.config?.modelCap) || MODEL_CAP),
       isError: r.exitCode !== 0 || r.timedOut,
       aborted: r.aborted,
       data: {
@@ -105,7 +117,7 @@ export default {
     /** Seconds (from the model) -> milliseconds, or undefined for the default. */
     const secs = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v * 1000) : undefined)
 
-    k.tools.register({
+    offer({
       name: 'run_code',
       tier: 'ACT',
       description:
@@ -134,7 +146,7 @@ export default {
       },
     })
 
-    k.tools.register({
+    offer({
       name: 'bash',
       tier: 'ACT',
       description:

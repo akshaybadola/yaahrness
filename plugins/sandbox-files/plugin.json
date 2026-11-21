@@ -4,9 +4,9 @@
   "description": "File tools in the sandbox workspace: read line ranges, list, search, write, edit by search/replace, apply unified diffs or SEARCH/REPLACE blocks, delete, move, undo. User-defined access rules (none / read-only / read-write / approve) are enforced in code.",
   "runtime": "node",
   "entry": "index.js",
-  "requires": [
-    "sandbox"
-  ],
+  "requires": {
+    "sandbox": "^1.0.0"
+  },
   "settings": {
     "fields": [
       {
@@ -74,5 +74,8 @@
         }
       }
     ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
   }
 }

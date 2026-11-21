@@ -1,0 +1,7 @@
+{
+  "id": "needs-llm-v9",
+  "version": "1.0.0",
+  "description": "Test fixture: requires a version of the llm service nobody provides.",
+  "requires": { "llm": ">=9" },
+  "default": false
+}

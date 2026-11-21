@@ -4,9 +4,9 @@
   "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, and Claude on Azure Foundry. Credentials come from env vars.",
   "runtime": "node",
   "entry": "index.js",
-  "provides": [
-    "llm"
-  ],
+  "provides": {
+    "llm": "1.0.0"
+  },
   "settings": {
     "env": [
       {
@@ -96,5 +96,8 @@
         "group": "Claude on Azure"
       }
     ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
   }
 }

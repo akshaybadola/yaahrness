@@ -144,7 +144,14 @@ export const getConfig = () =>
 export const savePluginConfig = (id, body) => post(`/api/config/plugins/${id}`, body, 'PUT')
 
 /** Enable or disable a plugin (applies after a restart). */
-export const setPluginEnabled = (id, enabled) => post('/api/config/enabled', { id, enabled }, 'PUT')
+export const setPluginEnabled = (id, enabled, opts = {}) =>
+  post('/api/config/enabled', { id, enabled, ...opts }, 'PUT')
+
+/** What else changes when a plugin is switched: {enable, disable, problems, confirm}. */
+export const planPluginEnabled = (id, enabled) =>
+  fetch(`/api/config/plan?id=${encodeURIComponent(id)}&enabled=${enabled}`, {
+    headers: { 'x-harness-token': token },
+  }).then(json)
 
 /** Edit the harness env file: `{set: {KEY: value}, unset: [KEY]}`. */
 export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
