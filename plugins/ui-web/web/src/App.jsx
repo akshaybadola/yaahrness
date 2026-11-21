@@ -9,6 +9,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from './Markdown.jsx'
 import * as api from './api.js'
+import ConfigEditor from './config/ConfigEditor.jsx'
 import { fold } from './events.js'
 import { useSession } from './session.js'
 import ToolCard from './tools/ToolCard.jsx'
@@ -368,8 +369,8 @@ function Settings({ settings, onChange, config, configError, onClose }) {
           {ENV_HINT[p]}). Optional: {p === 'azure' ? 'AZURE_API_MODELS' : 'OPENAI_API_MODELS'}{' '}
           (comma-separated) adds more choices to the model picker below the chat box. Azure
           deployments named claude* automatically use Anthropic's Messages API
-          (services.ai.azure.com/anthropic). Restart the server after changing them. Chats are
-          stored on the server as append-only event logs (harness-data/sessions).
+          (services.ai.azure.com/anthropic). Edit them under 🔧 Configuration → Environment, then
+          restart. Chats are stored on the server as append-only event logs (harness-data/sessions).
         </p>
         <div className="row end">
           <button className="primary" onClick={onClose}>
@@ -426,6 +427,7 @@ export default function App() {
   const [settings, setSettings] = useState(() => mergeSettings(load(KEYS.settings, {})))
   const fileRef = useRef(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [showConfig, setShowConfig] = useState(false)
   const [sidebar, setSidebar] = useState(false)
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState('')
@@ -780,6 +782,13 @@ export default function App() {
           </button>
           <button
             className="ghost"
+            onClick={() => setShowConfig(true)}
+            title="Plugins and environment"
+          >
+            🔧 Configuration
+          </button>
+          <button
+            className="ghost"
             onClick={() => fileRef.current?.click()}
             title="Import chats from a JSON export"
           >
@@ -921,6 +930,7 @@ export default function App() {
           onClose={() => setShowSettings(false)}
         />
       )}
+      {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
     </div>
   )
 }

@@ -135,3 +135,19 @@ export const streamUrl = (id, since) => `/api/sessions/${id}/stream?since=${sinc
 
 /** URL of the global "something changed" stream used to refresh the session list. */
 export const globalStreamUrl = '/api/stream'
+
+/** Configuration editor data (GET /config, needs the token). */
+export const getConfig = () =>
+  fetch('/api/config', { headers: { 'x-harness-token': token } }).then(json)
+
+/** Save a plugin's settings: `{values: {key: value|null}}` or `{config: {...}}`. */
+export const savePluginConfig = (id, body) => post(`/api/config/plugins/${id}`, body, 'PUT')
+
+/** Enable or disable a plugin (applies after a restart). */
+export const setPluginEnabled = (id, enabled) => post('/api/config/enabled', { id, enabled }, 'PUT')
+
+/** Edit the harness env file: `{set: {KEY: value}, unset: [KEY]}`. */
+export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
+
+/** Restart the kernel in-process (the token changes: reload the page afterwards). */
+export const restartKernel = () => post('/api/config/restart', {})

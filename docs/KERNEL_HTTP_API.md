@@ -46,3 +46,17 @@ curl -s -X POST localhost:8787/api/agent-loop/sessions/$ID/message -H "x-harness
      -H 'content-type: application/json' -d '{"text":"hello"}'      # 202 {"seq":2}
 curl -N localhost:8787/api/sessions/$ID/stream                      # server-sent events
 ```
+
+## Configuration
+
+All need the token. They edit `harness.config.json` (atomically; keys outside the schemas are kept) and `<home>/harness.env` (mode 0600; file values win over the shell environment). Changes apply after a restart.
+
+| route | does |
+|---|---|
+| `GET /config` | `{writable, restartable, restartNeeded, configPath, envPath, pluginsFromEnv, enabledListed, plugins: [{id, description, status, error, enabled, default, requires, provides, reload, fields, schemaErrors, config}], envFields: [{plugin, key, type, …}], env: {KEY: {source: file\|shell\|unset, set, shell, value}}}`. Secret values are masked |
+| `PUT /config/plugins/:id` | `{values: {key: value \| null}}` (null unsets) or `{config: {...}}` (whole object) → validated against the plugin's `settings.fields`; 400 `{errors}` |
+| `PUT /config/enabled` | `{id, enabled}` → writes `plugins.enabled` (materialized from the defaults on first use) → `{warnings}` (missing services, dependents, `HARNESS_PLUGINS` override). Disabling `ui-web` is refused (409) |
+| `PUT /config/env` | `{set: {KEY: "value"}, unset: ["KEY"]}` → writes the env file |
+| `POST /config/restart` | stops every plugin and starts a fresh kernel in the same process (kernel/host.js), re-reading both files. The API token changes, so clients reload. 501 when the kernel was not started by the host |
+
+Without a config file (a kernel created with an explicit `config`, as in tests) the write routes answer 409.

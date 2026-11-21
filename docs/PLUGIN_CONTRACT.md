@@ -18,6 +18,7 @@ and every plugin's README must list it (a test enforces that).
 | `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
 | `permissions` | `["http:root"]` allows `k.http.mountRoot`; `["llm"]` allows a process plugin's `llm.complete` |
+| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page'}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins) |
 | `default` | `false` = not enabled unless listed in config |
 
 Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
@@ -98,3 +99,38 @@ Hooks: `session.deleted(sessionId)` (awaited before the log is removed), `sessio
 - Node plugins run **in the kernel process with full privileges**: only install plugins you trust. Process plugins get a minimal environment (no API keys) and a JSON-lines pipe.
 - Plugins can never lower a tool's tier, skip the dispatcher, or edit past log lines (append-only API).
 - A crash in a subscriber, policy or tool is contained and logged; the dispatcher turns it into an error `tool_result`.
+
+## Settings schema (`settings` in plugin.json)
+
+The Configuration editor (web UI → ⚙ Configuration) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest.
+`GET /api/config` returns them; `PUT /api/config/plugins/:id` validates against them before writing `harness.config.json`.
+
+A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?}`:
+
+| type | value | editor |
+|---|---|---|
+| `string`, `text`, `secret` | string (`secret` is masked on read and never sent back) | input / textarea / password |
+| `integer`, `number` | number (`min`, `max`) | number input |
+| `boolean` | true / false | checkbox |
+| `enum` | one of `values` | select |
+| `csv` | comma-separated string | tag list |
+| `list` | array of `item` (a field without `key`) | repeatable rows |
+| `object` | object with sub-`fields` | nested form |
+| `json` | anything | JSON textarea |
+
+`key` may be a dot path (`limits.judge`). An unset value means "use the plugin's default"; keys not in the schema are kept as they are.
+Env fields hold strings whatever their `type`; the type only picks the editor. Every change needs a kernel restart (`POST /api/config/restart`, a button in the editor).
+
+Example:
+```json
+"settings": {
+  "fields": [
+    { "key": "memory", "type": "string", "placeholder": "2g" },
+    { "key": "network", "type": "enum", "values": ["auto", "none", "egress"] },
+    { "key": "rules", "type": "list", "item": { "type": "object", "fields": [
+        { "key": "path", "type": "string", "required": true },
+        { "key": "access", "type": "enum", "values": ["none", "r", "rw"] } ] } }
+  ],
+  "env": [ { "key": "MY_API_KEY", "type": "secret", "group": "My service" } ]
+}
+```

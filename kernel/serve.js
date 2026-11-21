@@ -6,10 +6,11 @@
  *   curl http://127.0.0.1:8787/api/hello
  */
 import http from 'node:http'
-import { createKernel } from './index.js'
+import { createHost } from './host.js'
 
-const kernel = await createKernel({ root: process.cwd() })
-const api = kernel.handler
+// the host can restart the kernel in-process after configuration changes (/api/config/restart)
+const host = await createHost({ root: process.cwd() })
+const api = host.handler
 
 /**
  * Answer 404 (used when neither the API nor a root handler took the request).
@@ -31,7 +32,7 @@ const server = http.createServer((req, res) => {
    * Call the next root handler (the web UI), or 404 when there are no more.
    */
   function next() {
-    const handler = kernel.rootHandlers[index]
+    const handler = host.rootHandlers[index]
     index += 1
     return handler ? handler(req, res, next) : notFound(res)
   }
@@ -39,12 +40,12 @@ const server = http.createServer((req, res) => {
 })
 
 const port = Number(process.env.PORT) || 8787
-const host = process.env.HOST || '127.0.0.1'
-server.listen(port, host, () => console.log(`harness listening on http://${host}:${port}`))
+const bind = process.env.HOST || '127.0.0.1'
+server.listen(port, bind, () => console.log(`harness listening on http://${bind}:${port}`))
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {
-    await kernel.stop()
+    await host.stop()
     process.exit(0)
   })
 }

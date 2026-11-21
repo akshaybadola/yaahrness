@@ -3,8 +3,95 @@
   "version": "0.1.0",
   "description": "Research-paper triage: feeds from your local s2cache service (citations, references, recommendations of tagged or accepted papers), heuristic ranking, model judgment and structured summaries, and an inbox you decide on. State is the session log.",
   "runtime": "process",
-  "command": ["python3", "plugin.py"],
-  "optional": ["llm"],
-  "permissions": ["llm"],
-  "default": false
+  "command": [
+    "python3",
+    "plugin.py"
+  ],
+  "optional": [
+    "llm"
+  ],
+  "permissions": [
+    "llm"
+  ],
+  "default": false,
+  "settings": {
+    "fields": [
+      {
+        "key": "s2.url",
+        "type": "string",
+        "label": "s2cache URL",
+        "placeholder": "http://127.0.0.1:9999"
+      },
+      {
+        "key": "s2.paper",
+        "type": "string",
+        "label": "Paper route",
+        "placeholder": "/s2_paper_local"
+      },
+      {
+        "key": "s2.recommend",
+        "type": "string",
+        "label": "Recommendations route",
+        "help": "Empty: default route; set the JSON value null to disable"
+      },
+      {
+        "key": "arxiv.srcUrl",
+        "type": "string",
+        "placeholder": "https://arxiv.org/src/{id}"
+      },
+      {
+        "key": "llm.provider",
+        "type": "enum",
+        "values": [
+          "azure",
+          "openai"
+        ]
+      },
+      {
+        "key": "llm.model",
+        "type": "string"
+      },
+      {
+        "key": "limits.maxSeeds",
+        "type": "integer",
+        "min": 1
+      },
+      {
+        "key": "limits.maxCandidates",
+        "type": "integer",
+        "min": 1
+      },
+      {
+        "key": "limits.recommend",
+        "type": "integer",
+        "min": 0
+      },
+      {
+        "key": "limits.judge",
+        "type": "integer",
+        "min": 0
+      },
+      {
+        "key": "limits.summarize",
+        "type": "integer",
+        "min": 0
+      },
+      {
+        "key": "limits.llmCalls",
+        "type": "integer",
+        "min": 0,
+        "label": "Max model calls per run"
+      },
+      {
+        "key": "weights",
+        "type": "json",
+        "help": "citation, influential, venue, year, keyword, sources"
+      },
+      {
+        "key": "emacsExport",
+        "type": "string",
+        "label": "Emacs export file"
+      }
+    ]
+  }
 }

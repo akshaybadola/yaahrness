@@ -47,3 +47,12 @@ The stub runs commands on the host without isolation: it tests the plumbing, not
 
 ## Code style
 One statement per line, braces on every `if`/`for`/`while`, a doc comment on every named function and a header comment with an `Example:` in every module. `npm run format` applies prettier (JS) and black (Python); `npm run lint:style` checks all of it (formatting, comments, one statement per line).
+
+## Configuration from the browser
+
+🔧 **Configuration** (sidebar) edits everything without touching files by hand:
+- **Plugins:** enable or disable them, and edit each plugin's settings with typed forms built from the `settings` schema in its `plugin.json` (docs/PLUGIN_CONTRACT.md). Raw JSON is always available.
+- **Environment:** endpoints, keys, model names and custom variables, saved to `harness-data/harness.env` (mode 0600). Values there win over the shell.
+- **Restart now** restarts the kernel in the same process (`kernel/host.js`) and reloads the page.
+
+A new plugin needs nothing but a `settings` block in its manifest to be configurable here.

@@ -1,0 +1,147 @@
+"""Browser check of the Configuration editor (run by tests/e2e/config-ui.sh).
+
+Typed settings from a manifest, validation errors, enable/disable, the env tab, and the restart
+button applying everything.
+
+Example:
+    bash tests/e2e/config-ui.sh
+"""
+
+import json
+import os
+import sys
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+PORT = os.environ.get("UI_PORT", "4183")
+ROOT = os.environ["CONFIG_ROOT"]
+SHOTS = os.environ.get("SHOTS", "/tmp")
+BASE = f"http://127.0.0.1:{PORT}"
+failed = []
+
+
+def check(name, ok, detail=""):
+    """Print PASS/FAIL and remember failures.
+
+    Example: check("saved", True)
+    """
+    print(("PASS " if ok else "FAIL ") + name, detail if not ok else "")
+    if not ok:
+        failed.append(name)
+
+
+def get(path):
+    """GET a JSON API route (no token needed for these).
+
+    Example: get("/api/hello")
+    """
+    with urllib.request.urlopen(BASE + path) as r:
+        return json.loads(r.read())
+
+
+def config_file():
+    """The harness.config.json the editor writes.
+
+    Example: config_file()["plugins"]["enabled"]
+    """
+    with open(os.path.join(ROOT, "harness.config.json")) as f:
+        return json.load(f)
+
+
+def main():
+    """Drive the editor."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1200, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(BASE + "/")
+        page.click('button:has-text("Configuration")')
+        page.wait_for_selector(".pcard")
+        check("plugins listed", page.locator(".pcard").count() >= 5)
+
+        card = page.locator(".pcard", has_text="settings-demo")
+        card.locator(".pname").click()
+        card.locator(".field", has_text="count").locator("input").fill("99")
+        card.locator('button:has-text("Save")').click()
+        card.locator(".field-err").first.wait_for()
+        check(
+            "server validation shown on the field",
+            "≤ 10" in card.locator(".field", has_text="count").inner_text(),
+        )
+        card.locator(".field", has_text="count").locator("input").fill("4")
+        card.locator(".field", has_text="mode").locator("select").select_option("b")
+        tags = card.locator(".field", has_text="tags").locator("input")
+        tags.fill("x, y")
+        tags.press("Enter")
+        rules = card.locator(".field", has_text="rules")
+        rules.locator('button:has-text("+ Add")').click()
+        rules.locator(".field.inline", has_text="path").locator("input").fill("src/**")
+        rules.locator(".field.inline", has_text="access").locator("select").select_option("r")
+        card.locator(".field", has_text="limits.max").locator("input").fill("7")
+        card.locator('button:has-text("Save")').click()
+        page.wait_for_selector(".status.warnbox")
+        cfg = config_file()["plugins"]["config"]["settings-demo"]
+        check(
+            "typed values written, other keys kept",
+            cfg
+            == {
+                "keep": "me",
+                "count": 4,
+                "mode": "b",
+                "tags": "x,y",
+                "rules": [{"path": "src/**", "access": "r"}],
+                "limits": {"max": 7},
+            },
+            json.dumps(cfg),
+        )
+        card.locator(".switch input").check()
+        page.wait_for_function(
+            "[...document.querySelectorAll('.pcard')].some(c => c.innerText.includes('settings-demo')"
+            " && c.innerText.includes('restart to enable'))"
+        )
+        check("enabled list written", "settings-demo" in config_file()["plugins"]["enabled"])
+        check(
+            "ui-web cannot be switched off here",
+            page.locator(".pcard", has_text="ui-web").locator(".switch input").is_disabled(),
+        )
+
+        page.click('.tabs button:has-text("Environment")')
+        g = page.locator("fieldset", has_text="settings-demo · Demo")
+        g.locator(".field", has_text="DEMO_MODEL").locator("input").fill("model-from-ui")
+        g.locator(".field", has_text="DEMO_API_KEY").locator("input").fill("sk-secret-123456")
+        page.locator('.config button:has-text("Save")').last.click()
+        page.wait_for_selector("text=Saved to the env file")
+        page.wait_for_selector(".pbadge.ok:has-text('file')")
+        key_ph = (
+            g.locator(".field", has_text="DEMO_API_KEY")
+            .locator("input")
+            .get_attribute("placeholder")
+        )
+        check("secret masked after save", "••••3456" in (key_ph or ""), str(key_ph))
+        page.screenshot(path=f"{SHOTS}/config_env.png")
+
+        page.click('button:has-text("Restart now")')
+        page.wait_for_load_state("load")
+        page.wait_for_timeout(1500)
+        state = get("/api/settings-demo/state")
+        check("restart applied config", state["config"].get("count") == 4, json.dumps(state))
+        check("restart applied env", state["model"] == "model-from-ui", json.dumps(state))
+        plugins = {p["id"]: p["status"] for p in get("/api/hello")["plugins"]}
+        check(
+            "settings-demo loaded after restart",
+            plugins.get("settings-demo") == "loaded",
+            str(plugins),
+        )
+        page.click('button:has-text("Configuration")')
+        page.wait_for_selector(".pcard")
+        check("no restart pending after restart", page.locator(".status.warnbox").count() == 0)
+        check("no page errors", not errors, str(errors[:3]))
+        page.screenshot(path=f"{SHOTS}/config_after.png")
+        browser.close()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

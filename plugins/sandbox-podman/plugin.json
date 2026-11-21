@@ -4,6 +4,117 @@
   "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
   "runtime": "node",
   "entry": "index.js",
-  "provides": ["sandbox"],
-  "optional": ["egress"]
+  "provides": [
+    "sandbox"
+  ],
+  "optional": [
+    "egress"
+  ],
+  "settings": {
+    "fields": [
+      {
+        "key": "image",
+        "type": "string",
+        "placeholder": "localhost/chat-sandbox:latest",
+        "help": "Overrides SANDBOX_IMAGE"
+      },
+      {
+        "key": "workdir",
+        "type": "string",
+        "placeholder": "/work"
+      },
+      {
+        "key": "workspace",
+        "type": "enum",
+        "values": [
+          "volume",
+          "bind",
+          "image"
+        ],
+        "help": "Where /work lives: a named volume, a host folder, or only the container"
+      },
+      {
+        "key": "memory",
+        "type": "string",
+        "placeholder": "2g"
+      },
+      {
+        "key": "cpus",
+        "type": "string",
+        "placeholder": "2"
+      },
+      {
+        "key": "pids",
+        "type": "integer",
+        "min": 16,
+        "placeholder": "512"
+      },
+      {
+        "key": "network",
+        "type": "enum",
+        "values": [
+          "auto",
+          "none",
+          "egress"
+        ],
+        "help": "egress needs the sandbox-egress plugin"
+      },
+      {
+        "key": "readOnly",
+        "type": "boolean",
+        "label": "Read-only root filesystem"
+      },
+      {
+        "key": "tmpfs",
+        "type": "string",
+        "placeholder": "/tmp:rw,size=256m"
+      },
+      {
+        "key": "user",
+        "type": "string",
+        "help": "Empty: the image's USER"
+      },
+      {
+        "key": "init",
+        "type": "enum",
+        "values": [
+          "tini",
+          "podman",
+          "none"
+        ]
+      },
+      {
+        "key": "timeoutMs",
+        "type": "integer",
+        "min": 1000,
+        "label": "Default timeout (ms)"
+      },
+      {
+        "key": "maxTimeoutMs",
+        "type": "integer",
+        "min": 1000,
+        "label": "Max timeout (ms)"
+      },
+      {
+        "key": "idleMs",
+        "type": "integer",
+        "min": 60000,
+        "label": "Stop idle containers after (ms)"
+      },
+      {
+        "key": "runArgs",
+        "type": "list",
+        "item": {
+          "type": "string"
+        },
+        "label": "Extra podman run args"
+      },
+      {
+        "key": "env",
+        "type": "json",
+        "label": "Container environment",
+        "help": "{\"KEY\": \"value\"}"
+      }
+    ]
+  }
 }

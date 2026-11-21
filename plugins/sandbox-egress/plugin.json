@@ -4,5 +4,42 @@
   "description": "Outbound network for the sandbox through one allowlist proxy on the host (egress_proxy.py). Sandbox containers get nftables rules in their network namespace that allow only the proxy's port; if the rules cannot be applied the container is killed.",
   "runtime": "node",
   "entry": "index.js",
-  "provides": ["egress"]
+  "provides": [
+    "egress"
+  ],
+  "settings": {
+    "fields": [
+      {
+        "key": "allow",
+        "type": "list",
+        "item": {
+          "type": "string"
+        },
+        "label": "Initial allowlist",
+        "help": "Host names, e.g. pypi.org, files.pythonhosted.org"
+      },
+      {
+        "key": "allowPrivate",
+        "type": "boolean",
+        "label": "Allow private addresses"
+      },
+      {
+        "key": "port",
+        "type": "integer",
+        "min": 1,
+        "max": 65535,
+        "placeholder": "3128"
+      },
+      {
+        "key": "listen",
+        "type": "string",
+        "placeholder": "127.0.0.1"
+      },
+      {
+        "key": "python",
+        "type": "string",
+        "placeholder": "python3"
+      }
+    ]
+  }
 }

@@ -4,5 +4,97 @@
   "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, and Claude on Azure Foundry. Credentials come from env vars.",
   "runtime": "node",
   "entry": "index.js",
-  "provides": ["llm"]
+  "provides": [
+    "llm"
+  ],
+  "settings": {
+    "env": [
+      {
+        "key": "AZURE_API_ENDPOINT",
+        "type": "string",
+        "group": "Azure OpenAI",
+        "placeholder": "https://<resource>.openai.azure.com"
+      },
+      {
+        "key": "AZURE_API_KEY",
+        "type": "secret",
+        "group": "Azure OpenAI"
+      },
+      {
+        "key": "AZURE_API_VERSION",
+        "type": "string",
+        "group": "Azure OpenAI",
+        "placeholder": "2024-10-21"
+      },
+      {
+        "key": "AZURE_API_MODEL",
+        "type": "string",
+        "group": "Azure OpenAI",
+        "label": "Default deployment"
+      },
+      {
+        "key": "AZURE_API_MODELS",
+        "type": "csv",
+        "group": "Azure OpenAI",
+        "label": "More deployments",
+        "help": "Extra choices for the model picker"
+      },
+      {
+        "key": "OPENAI_API_ENDPOINT",
+        "type": "string",
+        "group": "OpenAI-compatible",
+        "placeholder": "http://127.0.0.1:8000/v1"
+      },
+      {
+        "key": "OPENAI_API_KEY",
+        "type": "secret",
+        "group": "OpenAI-compatible"
+      },
+      {
+        "key": "OPENAI_API_MODEL",
+        "type": "string",
+        "group": "OpenAI-compatible",
+        "label": "Default model"
+      },
+      {
+        "key": "OPENAI_API_MODELS",
+        "type": "csv",
+        "group": "OpenAI-compatible",
+        "label": "More models"
+      },
+      {
+        "key": "AZURE_ANTHROPIC_ENDPOINT",
+        "type": "string",
+        "group": "Claude on Azure",
+        "help": "Default: derived from AZURE_API_ENDPOINT (services.ai.azure.com/anthropic)"
+      },
+      {
+        "key": "AZURE_ANTHROPIC_MODELS",
+        "type": "csv",
+        "group": "Claude on Azure",
+        "help": "Deployments named claude* use the Messages API"
+      },
+      {
+        "key": "AZURE_ANTHROPIC_MAX_TOKENS",
+        "type": "integer",
+        "group": "Claude on Azure",
+        "placeholder": "16000"
+      },
+      {
+        "key": "AZURE_ANTHROPIC_VERSION",
+        "type": "string",
+        "group": "Claude on Azure",
+        "placeholder": "2023-06-01"
+      },
+      {
+        "key": "AZURE_ANTHROPIC_THINKING_DISPLAY",
+        "type": "enum",
+        "values": [
+          "summarized",
+          "omitted"
+        ],
+        "group": "Claude on Azure"
+      }
+    ]
+  }
 }

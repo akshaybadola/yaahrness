@@ -1,0 +1,36 @@
+{
+  "id": "settings-demo",
+  "version": "1.0.0",
+  "description": "Test fixture: one settings field of every type, an env field, and a route that reports what it got.",
+  "default": false,
+  "settings": {
+    "fields": [
+      { "key": "name", "type": "string" },
+      { "key": "notes", "type": "text" },
+      { "key": "token", "type": "secret" },
+      { "key": "count", "type": "integer", "min": 1, "max": 10 },
+      { "key": "ratio", "type": "number" },
+      { "key": "on", "type": "boolean" },
+      { "key": "mode", "type": "enum", "values": ["a", "b"] },
+      { "key": "tags", "type": "csv" },
+      { "key": "hosts", "type": "list", "item": { "type": "string" } },
+      {
+        "key": "rules",
+        "type": "list",
+        "item": {
+          "type": "object",
+          "fields": [
+            { "key": "path", "type": "string", "required": true },
+            { "key": "access", "type": "enum", "values": ["r", "rw"] }
+          ]
+        }
+      },
+      { "key": "limits.max", "type": "integer" },
+      { "key": "extra", "type": "json" }
+    ],
+    "env": [
+      { "key": "DEMO_API_KEY", "type": "secret", "group": "Demo" },
+      { "key": "DEMO_MODEL", "type": "string", "group": "Demo" }
+    ]
+  }
+}

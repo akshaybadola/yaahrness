@@ -1,0 +1,354 @@
+/**
+ * Settings: typed field schemas (from plugin manifests), validation, the harness env file and
+ * atomic writes of harness.config.json. Used by the /config routes and the kernel host.
+ *
+ * A field: `{key, type, label?, help?, default?, values?, min?, max?, item?, fields?, placeholder?,
+ * required?}`. `key` may be a dot path ("limits.judge"). Types: string, text, secret, integer,
+ * number, boolean, enum (`values`), csv (comma-separated string), list (`item`: a field without
+ * key), object (`fields`), json (anything). Unknown types validate as json.
+ *
+ * Example:
+ *   validateField({ key: 'cpus', type: 'number', min: 0.5 }, 0)  // ['cpus: must be ≥ 0.5']
+ *   const st = readEnvFile('/home/me/harness-data/harness.env')  // { AZURE_API_KEY: '…' }
+ *   applyEnvFile('/home/me/harness-data')                        // file values into process.env
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+
+/** The kernel process environment as started (before any env file was applied). */
+const SHELL_ENV = { ...process.env }
+/** Keys the env file set in process.env (so removed keys can be restored). */
+const applied = new Set()
+/** Variable names treated as secrets even without a schema. */
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD)/
+const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+export const TYPES = [
+  'string',
+  'text',
+  'secret',
+  'integer',
+  'number',
+  'boolean',
+  'enum',
+  'csv',
+  'list',
+  'object',
+  'json',
+]
+
+/**
+ * Read a dot-path value.
+ *
+ * @param {object} obj
+ * @param {string} key  e.g. "limits.judge"
+ * @returns {any}
+ */
+export function getPath(obj, key) {
+  return key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj)
+}
+
+/**
+ * Set (or with `undefined`, delete) a dot-path value, creating objects on the way. Empty parent
+ * objects left by a delete are removed.
+ *
+ * @param {object} obj
+ * @param {string} key
+ * @param {any} value
+ */
+export function setPath(obj, key, value) {
+  const parts = key.split('.')
+  const stack = [obj]
+  let o = obj
+  for (const p of parts.slice(0, -1)) {
+    if (!o[p] || typeof o[p] !== 'object' || Array.isArray(o[p])) {
+      if (value === undefined) {
+        return
+      }
+      o[p] = {}
+    }
+    o = o[p]
+    stack.push(o)
+  }
+  const last = parts.at(-1)
+  if (value === undefined) {
+    delete o[last]
+    for (let i = parts.length - 2; i >= 0; i--) {
+      if (Object.keys(stack[i + 1]).length) {
+        break
+      }
+      delete stack[i][parts[i]]
+    }
+  } else {
+    o[last] = value
+  }
+}
+
+/**
+ * Errors for one value against one field (empty when valid). `undefined`/`null` mean "unset".
+ *
+ * @param {object} f  field
+ * @param {any} v
+ * @param {string} [where]  path for messages
+ * @returns {string[]}
+ */
+export function validateField(f, v, where = f.key) {
+  if (v === undefined || v === null) {
+    return f.required ? [`${where}: required`] : []
+  }
+  const bad = (m) => [`${where}: ${m}`]
+  switch (f.type) {
+    case 'string':
+    case 'text':
+    case 'secret':
+    case 'csv':
+      return typeof v === 'string' ? [] : bad('must be a string')
+    case 'integer':
+    case 'number': {
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        return bad('must be a number')
+      }
+      if (f.type === 'integer' && !Number.isInteger(v)) {
+        return bad('must be a whole number')
+      }
+      if (f.min != null && v < f.min) {
+        return bad(`must be ≥ ${f.min}`)
+      }
+      if (f.max != null && v > f.max) {
+        return bad(`must be ≤ ${f.max}`)
+      }
+      return []
+    }
+    case 'boolean':
+      return typeof v === 'boolean' ? [] : bad('must be true or false')
+    case 'enum':
+      return (f.values || []).includes(v)
+        ? []
+        : bad(`must be one of ${(f.values || []).join(', ')}`)
+    case 'list':
+      if (!Array.isArray(v)) {
+        return bad('must be a list')
+      }
+      return v.flatMap((x, i) =>
+        validateField({ ...(f.item || { type: 'json' }), key: '' }, x, `${where}[${i}]`),
+      )
+    case 'object':
+      if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        return bad('must be an object')
+      }
+      return (f.fields || []).flatMap((sub) =>
+        validateField(sub, getPath(v, sub.key), `${where}.${sub.key}`),
+      )
+    default:
+      return []
+  }
+}
+
+/**
+ * Check a schema itself (from a manifest): unique keys, known types, enum values present.
+ *
+ * @param {object[]} fields
+ * @param {string} [where]
+ * @returns {string[]}  problems
+ */
+export function checkSchema(fields, where = 'settings') {
+  if (!Array.isArray(fields)) {
+    return [`${where}: must be a list of fields`]
+  }
+  const seen = new Set()
+  const out = []
+  for (const f of fields) {
+    if (!f || typeof f.key !== 'string' || !f.key) {
+      out.push(`${where}: a field has no key`)
+      continue
+    }
+    if (seen.has(f.key)) {
+      out.push(`${where}.${f.key}: duplicate key`)
+    }
+    seen.add(f.key)
+    if (!TYPES.includes(f.type)) {
+      out.push(`${where}.${f.key}: unknown type "${f.type}"`)
+    }
+    if (f.type === 'enum' && !Array.isArray(f.values)) {
+      out.push(`${where}.${f.key}: enum needs values`)
+    }
+    if (f.type === 'object') {
+      out.push(...checkSchema(f.fields || [], `${where}.${f.key}`))
+    }
+  }
+  return out
+}
+
+/**
+ * Apply edited values to a plugin's config. Keys outside the schema are kept as they are.
+ *
+ * @param {object} current  current plugin config
+ * @param {object[]} fields  schema
+ * @param {object} values  `{key: value}`; null or undefined unsets the key (back to the default)
+ * @returns {{config: object, errors: string[]}}
+ */
+export function applyValues(current, fields, values) {
+  const config = structuredClone(current || {})
+  const byKey = new Map(fields.map((f) => [f.key, f]))
+  const errors = []
+  for (const [key, v] of Object.entries(values || {})) {
+    const f = byKey.get(key)
+    if (!f) {
+      errors.push(`${key}: not a setting of this plugin`)
+      continue
+    }
+    const val = v === null || v === '' ? undefined : v
+    errors.push(...validateField(f, val))
+    setPath(config, key, val)
+  }
+  return { config, errors }
+}
+
+/**
+ * Write JSON atomically (temp file + rename), 2-space indented.
+ *
+ * @param {string} file
+ * @param {object} data
+ * @param {number} [mode]
+ */
+export function writeJsonAtomic(file, data, mode = 0o644) {
+  writeAtomic(file, JSON.stringify(data, null, 2) + '\n', mode)
+}
+
+/**
+ * Write a text file atomically.
+ *
+ * @param {string} file
+ * @param {string} text
+ * @param {number} mode
+ */
+function writeAtomic(file, text, mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, text, { mode })
+  fs.renameSync(tmp, file)
+}
+
+/** Path of the harness env file inside the data folder. */
+export const envFilePath = (home) => path.join(home, 'harness.env')
+
+/**
+ * Parse a dotenv-style file: `KEY=value`, `KEY="json-escaped"`, `# comments`.
+ *
+ * @param {string} file
+ * @returns {Record<string, string>}
+ */
+export function readEnvFile(file) {
+  let text = ''
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return {}
+  }
+  const out = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) {
+      continue
+    }
+    const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
+    if (!m) {
+      continue
+    }
+    let v = m[2]
+    if (v.startsWith('"') && v.endsWith('"') && v.length >= 2) {
+      try {
+        v = JSON.parse(v)
+      } catch {
+        v = v.slice(1, -1)
+      }
+    } else if (v.startsWith("'") && v.endsWith("'") && v.length >= 2) {
+      v = v.slice(1, -1)
+    }
+    out[m[1]] = v
+  }
+  return out
+}
+
+/**
+ * Write the env file (mode 0600: it holds API keys).
+ *
+ * @param {string} file
+ * @param {Record<string, string>} values
+ */
+export function writeEnvFile(file, values) {
+  const lines = [
+    '# harness environment; edited from the web UI (Configuration). File values win over the shell.',
+  ]
+  for (const k of Object.keys(values).sort()) {
+    const v = String(values[k])
+    lines.push(`${k}=${/^[\w@%+=:,./-]*$/.test(v) ? v : JSON.stringify(v)}`)
+  }
+  writeAtomic(file, lines.join('\n') + '\n', 0o600)
+}
+
+/**
+ * Validate an env key.
+ *
+ * @param {string} key
+ * @returns {boolean}
+ */
+export const validEnvKey = (key) => KEY_RE.test(key) && !key.startsWith('HARNESS_HOME')
+
+/**
+ * Put the env file's values into process.env (file wins over the shell); keys removed from the
+ * file since the last call go back to their shell value (or are deleted).
+ *
+ * @param {string} home
+ * @returns {Record<string, string>}  the file values
+ */
+export function applyEnvFile(home) {
+  const values = readEnvFile(envFilePath(home))
+  for (const k of applied) {
+    if (!(k in values)) {
+      if (k in SHELL_ENV) {
+        process.env[k] = SHELL_ENV[k]
+      } else {
+        delete process.env[k]
+      }
+      applied.delete(k)
+    }
+  }
+  for (const [k, v] of Object.entries(values)) {
+    process.env[k] = v
+    applied.add(k)
+  }
+  return values
+}
+
+/**
+ * Where an env value comes from and what it is (secrets masked).
+ *
+ * @param {string} home
+ * @param {string[]} keys  keys to report (plus every key in the file)
+ * @param {Set<string>} secretKeys
+ * @returns {Record<string, {source: 'file'|'shell'|'unset', value: string, set: boolean, shell: boolean}>}
+ */
+export function envState(home, keys, secretKeys) {
+  const file = readEnvFile(envFilePath(home))
+  const out = {}
+  for (const k of new Set([...keys, ...Object.keys(file)])) {
+    const inFile = k in file
+    const shell = k in SHELL_ENV && SHELL_ENV[k] !== ''
+    const v = inFile ? file[k] : shell ? SHELL_ENV[k] : ''
+    out[k] = {
+      source: inFile ? 'file' : shell ? 'shell' : 'unset',
+      set: inFile || shell,
+      shell,
+      value: (secretKeys.has(k) || SECRET_NAME.test(k)) && v ? mask(v) : v,
+    }
+  }
+  return out
+}
+
+/**
+ * Mask a secret for display.
+ *
+ * @param {string} v
+ * @returns {string}
+ */
+export const mask = (v) => (v.length > 8 ? `••••${v.slice(-4)}` : '••••')

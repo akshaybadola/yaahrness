@@ -9,25 +9,25 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
-import { createKernel } from './kernel/index.js'
+import { createHost } from './kernel/host.js'
 
 /**
- * Vite plugin that starts the kernel and mounts its API at /api.
+ * Vite plugin that starts the kernel (through the host, so it can restart) and mounts its API at /api.
  *
  * @returns {import('vite').Plugin}
  */
 const kernelApi = () => {
-  let kernel
+  let host
   let ready = null
   /** Start the kernel on first use (dev or preview server only: `vite build` must not boot it). */
   const start = () => {
-    ready ||= createKernel({ root: process.cwd() }).then((k) => (kernel = k))
+    ready ||= createHost({ root: process.cwd() }).then((h) => (host = h))
     return ready
   }
   /** Wait for the kernel to be ready, then let it handle the request. */
   const mw = async (req, res, next) => {
     await start()
-    return kernel.handler(req, res, next)
+    return host.handler(req, res, next)
   }
   return {
     name: 'harness-kernel',

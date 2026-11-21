@@ -32,23 +32,36 @@ const RESERVED = new Set([
   'stream',
   'hello',
   'contributions',
+  'config',
   'assets',
 ])
 
 /**
  * Create and start a kernel (recovers interrupted sessions and loads plugins).
  *
- * @param {{root?: string, home?: string, config?: object, pluginDirs?: string[]}} [options]
+ * @param {{root?: string, home?: string, config?: object, configPath?: string, host?: object,
+ *   pluginDirs?: string[]}} [options]
+ *   configPath = file the /config routes write (none: configuration is read-only)
+ *   host = the kernel host (kernel/host.js), which can restart the kernel
  *   root = project directory, home = data directory (default `<root>/harness-data` or $HARNESS_HOME),
  *   config = contents of harness.config.json (read from root when omitted)
  * @returns {Promise<Kernel>}
  */
-export async function createKernel({ root = process.cwd(), home, config, pluginDirs } = {}) {
+export async function createKernel({
+  root = process.cwd(),
+  home,
+  config,
+  configPath,
+  host,
+  pluginDirs,
+} = {}) {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   config ||= readJsonFile(path.join(root, 'harness.config.json'), {})
   const k = new Kernel({ root, home, config, pluginDirs })
+  k.configPath = configPath || null
+  k.host = host || null
   await k.start()
   return k
 }

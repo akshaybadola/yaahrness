@@ -9,7 +9,19 @@
 import fs from 'node:fs'
 import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
-import { fail, sendJson } from './util.js'
+import { env, fail, readJsonFile, sendJson } from './util.js'
+import {
+  applyValues,
+  checkSchema,
+  envFilePath,
+  envState,
+  getPath,
+  readEnvFile,
+  validateField,
+  validEnvKey,
+  writeEnvFile,
+  writeJsonAtomic,
+} from './settings.js'
 
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
 const MAX_USER_EVENT = 1_000_000
@@ -273,6 +285,151 @@ export function coreRoutes(k) {
     ),
 
     // Extension points other plugins declared with k.contribute(point, data) — e.g. 'ui.renderer'
+    // ---- configuration (docs/KERNEL_HTTP_API.md "Configuration"): typed plugin settings from
+    // manifests, enable/disable, the env file, and an in-process restart through the host.
+    R('GET', '/config', (req, res) => sendJson(res, 200, configView(k)), 'token'),
+    R(
+      'PUT',
+      '/config/plugins/:id',
+      async (req, res, { params, json }) => {
+        const p = k.plugins.get(params.id)
+        if (!p) {
+          return fail(res, 404, `No plugin "${params.id}"`)
+        }
+        const b = await json()
+        const fields = p.manifest.settings?.fields || []
+        const file = readConfigFile(k)
+        const current = file.plugins?.config?.[params.id] || {}
+        let next
+        let errors
+        if (b.config !== undefined) {
+          if (!b.config || typeof b.config !== 'object' || Array.isArray(b.config)) {
+            return fail(res, 400, 'config must be an object')
+          }
+          next = b.config
+          errors = fields.flatMap((f) => validateField(f, getPath(next, f.key)))
+        } else {
+          const r = applyValues(current, fields, b.values)
+          next = r.config
+          errors = r.errors
+        }
+        if (errors.length) {
+          return sendJson(res, 400, { error: { message: errors.join('; ') }, errors })
+        }
+        file.plugins ||= {}
+        file.plugins.config ||= {}
+        if (Object.keys(next).length) {
+          file.plugins.config[params.id] = next
+        } else {
+          delete file.plugins.config[params.id]
+        }
+        writeConfigFile(k, file)
+        sendJson(res, 200, { ok: true, config: next, restartNeeded: true })
+      },
+      'token',
+    ),
+    R(
+      'PUT',
+      '/config/enabled',
+      async (req, res, { json }) => {
+        const b = await json()
+        const p = k.plugins.get(b.id)
+        if (!p) {
+          return fail(res, 404, `No plugin "${b.id}"`)
+        }
+        if (b.id === 'ui-web' && !b.enabled) {
+          return fail(
+            res,
+            409,
+            'Disabling ui-web would remove this UI; edit harness.config.json instead.',
+          )
+        }
+        const file = readConfigFile(k)
+        const list = new Set(file.plugins?.enabled || enabledIds(k))
+        if (b.enabled) {
+          list.add(b.id)
+        } else {
+          list.delete(b.id)
+        }
+        file.plugins ||= {}
+        file.plugins.enabled = [...list]
+        writeConfigFile(k, file)
+        const warnings = []
+        for (const s of p.manifest.requires || []) {
+          const provider = [...k.plugins.values()].find((x) =>
+            (x.manifest.provides || []).includes(s),
+          )
+          if (b.enabled && (!provider || !list.has(provider.manifest.id))) {
+            warnings.push(
+              `needs service "${s}"${provider ? ` from "${provider.manifest.id}" (disabled)` : ', which no plugin provides'}`,
+            )
+          }
+        }
+        if (!b.enabled) {
+          for (const x of k.plugins.values()) {
+            const needs = (x.manifest.requires || []).filter((s) =>
+              (p.manifest.provides || []).includes(s),
+            )
+            if (needs.length && list.has(x.manifest.id)) {
+              warnings.push(`"${x.manifest.id}" needs "${needs[0]}" from this plugin and will fail`)
+            }
+          }
+        }
+        if (env('HARNESS_PLUGINS')) {
+          warnings.push('HARNESS_PLUGINS is set in the environment and overrides this list')
+        }
+        sendJson(res, 200, {
+          ok: true,
+          enabled: file.plugins.enabled,
+          warnings,
+          restartNeeded: true,
+        })
+      },
+      'token',
+    ),
+    R(
+      'PUT',
+      '/config/env',
+      async (req, res, { json }) => {
+        const b = await json()
+        const file = envFilePath(k.home)
+        const values = readEnvFile(file)
+        for (const [key, v] of Object.entries(b.set || {})) {
+          if (!validEnvKey(key)) {
+            return fail(res, 400, `bad variable name "${key}"`)
+          }
+          if (typeof v !== 'string' || v.includes('\n')) {
+            return fail(res, 400, `${key}: value must be a single-line string`)
+          }
+          values[key] = v
+        }
+        for (const key of b.unset || []) {
+          delete values[key]
+        }
+        writeEnvFile(file, values)
+        if (k.host) {
+          k.host.restartNeeded = true
+        }
+        sendJson(res, 200, { ok: true, restartNeeded: true })
+      },
+      'token',
+    ),
+    R(
+      'POST',
+      '/config/restart',
+      async (req, res) => {
+        if (!k.host) {
+          return fail(
+            res,
+            501,
+            'This kernel was not started by the host (kernel/host.js); restart the process instead.',
+          )
+        }
+        await k.host.restart()
+        sendJson(res, 200, { ok: true })
+      },
+      'token',
+    ),
     R('GET', '/contributions', (req, res, { query }) => {
       const point = query.get('point')
       sendJson(res, 200, {
@@ -305,4 +462,97 @@ export function coreRoutes(k) {
       fs.createReadStream(p).pipe(res)
     }),
   ]
+}
+
+/**
+ * Is a plugin enabled by the config (not its current status)?
+ *
+ * @param {object} k
+ * @returns {string[]}  ids
+ */
+function enabledIds(k) {
+  const list = k.config.plugins?.enabled
+  return [...k.plugins.values()]
+    .filter((p) => (list ? list.includes(p.manifest.id) : p.manifest.default !== false))
+    .map((p) => p.manifest.id)
+}
+
+/**
+ * The config file as on disk now (the kernel's copy may be older), or 409 when not writable.
+ *
+ * @param {object} k
+ * @returns {object}
+ */
+function readConfigFile(k) {
+  if (!k.configPath) {
+    throw Object.assign(new Error('Configuration is read-only here (no config file).'), {
+      status: 409,
+    })
+  }
+  return readJsonFile(k.configPath, {})
+}
+
+/**
+ * Write the config file and flag that a restart is needed.
+ *
+ * @param {object} k
+ * @param {object} data
+ */
+function writeConfigFile(k, data) {
+  writeJsonAtomic(k.configPath, data)
+  if (k.host) {
+    k.host.restartNeeded = true
+  }
+}
+
+/**
+ * Everything the configuration editor shows.
+ *
+ * @param {object} k
+ * @returns {object}
+ */
+function configView(k) {
+  const file = k.configPath ? readJsonFile(k.configPath, {}) : k.config
+  const listed = file.plugins?.enabled
+  const envFields = []
+  const plugins = [...k.plugins.values()].map((p) => {
+    const m = p.manifest
+    const s = m.settings || {}
+    for (const f of s.env || []) {
+      envFields.push({ ...f, plugin: m.id })
+    }
+    return {
+      id: m.id,
+      version: m.version,
+      description: m.description,
+      runtime: m.runtime || 'node',
+      status: p.status,
+      error: p.error || null,
+      default: m.default !== false,
+      enabled: listed ? listed.includes(m.id) : m.default !== false,
+      requires: m.requires || [],
+      provides: m.provides || [],
+      reload: s.reload || 'kernel',
+      fields: s.fields || [],
+      schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
+      config: file.plugins?.config?.[m.id] || {},
+    }
+  })
+  const secrets = new Set(envFields.filter((f) => f.type === 'secret').map((f) => f.key))
+  return {
+    writable: !!k.configPath,
+    restartable: !!k.host,
+    restartNeeded: !!k.host?.restartNeeded,
+    configPath: k.configPath,
+    envPath: envFilePath(k.home),
+    pluginsFromEnv: env('HARNESS_PLUGINS') || null,
+    enabledListed: !!listed,
+    plugins,
+    envFields,
+    env: envState(
+      k.home,
+      envFields.map((f) => f.key),
+      secrets,
+    ),
+  }
 }

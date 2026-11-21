@@ -1,0 +1,525 @@
+/**
+ * The configuration editor: plugins (enable/disable, typed settings from their manifests, or the
+ * raw JSON) and the harness environment (typed variables plugins declare, plus custom ones).
+ * Everything is saved to harness.config.json / harness.env through /api/config and applies after
+ * a kernel restart (a button here), followed by a page reload.
+ *
+ * Example:
+ *   {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
+ */
+import { useEffect, useMemo, useState } from 'react'
+import * as api from '../api.js'
+import { FieldEditor } from './fields.jsx'
+
+/** Read a dot path. */
+const getPath = (o, key) =>
+  key.split('.').reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o)
+
+/** Set (or with undefined, delete) a dot path in a copy. */
+function setPath(o, key, v) {
+  const out = structuredClone(o || {})
+  const parts = key.split('.')
+  let cur = out
+  for (const p of parts.slice(0, -1)) {
+    if (!cur[p] || typeof cur[p] !== 'object') {
+      if (v === undefined) {
+        return out
+      }
+      cur[p] = {}
+    }
+    cur = cur[p]
+  }
+  if (v === undefined) {
+    delete cur[parts.at(-1)]
+  } else {
+    cur[parts.at(-1)] = v
+  }
+  return out
+}
+
+/** Split a server validation message ("a: x; b: y") into per-field errors. */
+function fieldErrors(message, fields) {
+  const out = {}
+  for (const part of String(message).split('; ')) {
+    const f = fields.find(
+      (x) =>
+        part.startsWith(x.key + ':') ||
+        part.startsWith(x.key + '[') ||
+        part.startsWith(x.key + '.'),
+    )
+    if (f) {
+      out[f.key] =
+        (out[f.key] ? out[f.key] + '; ' : '') + part.slice(f.key.length).replace(/^:\s*/, '')
+    } else {
+      out._ = (out._ ? out._ + '; ' : '') + part
+    }
+  }
+  return out
+}
+
+/** Status badge text and class. */
+const badge = (p) =>
+  p.status === 'loaded'
+    ? ['running', 'ok']
+    : p.status === 'failed'
+      ? ['failed', 'bad']
+      : p.status === 'disabled'
+        ? ['off', 'off']
+        : [p.status, 'off']
+
+/**
+ * One plugin: enable toggle, status, and its settings form.
+ *
+ * @param {{p: object, writable: boolean, onSaved: Function}} props
+ */
+function PluginCard({ p, writable, onSaved }) {
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState(p.config)
+  const [raw, setRaw] = useState(null) // JSON mode text, or null
+  const [errors, setErrors] = useState({})
+  const [msg, setMsg] = useState('')
+  const [warn, setWarn] = useState([])
+  const [enabled, setEnabled] = useState(p.enabled) // optimistic while saving
+  useEffect(() => setEnabled(p.enabled), [p.enabled])
+  useEffect(() => setDraft(p.config), [JSON.stringify(p.config)])
+  const dirty = JSON.stringify(draft) !== JSON.stringify(p.config)
+  const [text, cls] = badge(p)
+
+  /** Toggle enabled. */
+  async function toggle(e) {
+    setMsg('')
+    const on = e.target.checked
+    setEnabled(on)
+    try {
+      const r = await api.setPluginEnabled(p.id, on)
+      setWarn(r.warnings || [])
+      onSaved()
+    } catch (err) {
+      setEnabled(!on)
+      setMsg(err.message)
+    }
+  }
+
+  /** Save changed fields (or the raw JSON). */
+  async function save() {
+    setErrors({})
+    setMsg('')
+    try {
+      if (raw !== null) {
+        let config
+        try {
+          config = JSON.parse(raw || '{}')
+        } catch (err) {
+          return setErrors({ _: `Invalid JSON: ${err.message}` })
+        }
+        await api.savePluginConfig(p.id, { config })
+        setRaw(null)
+      } else {
+        const values = {}
+        for (const f of p.fields) {
+          const a = getPath(draft, f.key)
+          if (JSON.stringify(a) !== JSON.stringify(getPath(p.config, f.key))) {
+            values[f.key] = a === undefined ? null : a
+          }
+        }
+        await api.savePluginConfig(p.id, { values })
+      }
+      setMsg('Saved. Restart to apply.')
+      onSaved()
+    } catch (err) {
+      setErrors(fieldErrors(err.message, p.fields))
+    }
+  }
+
+  return (
+    <div className={`pcard ${p.enabled ? '' : 'dim'}`}>
+      <div className="pcard-head">
+        <label
+          className="switch"
+          title={
+            p.id === 'ui-web'
+              ? 'This UI; edit harness.config.json to disable it'
+              : 'Enable (after restart)'
+          }
+        >
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={!writable || p.id === 'ui-web'}
+            onChange={toggle}
+          />
+        </label>
+        <button type="button" className="pname" onClick={() => setOpen(!open)}>
+          {open ? '▾' : '▸'} <b>{p.id}</b> <span className="ver">{p.version}</span>
+        </button>
+        <span className={`pbadge ${cls}`}>{text}</span>
+        {p.enabled !== (p.status !== 'disabled') && (
+          <span className="pbadge warn">restart to {p.enabled ? 'enable' : 'disable'}</span>
+        )}
+      </div>
+      <div className="pdesc">{p.description}</div>
+      {p.error && <div className="field-err">{p.error}</div>}
+      {warn.map((w) => (
+        <div key={w} className="field-warn">
+          ⚠ {w}
+        </div>
+      ))}
+      {msg && <div className="hint">{msg}</div>}
+      {open && (
+        <div className="pbody">
+          {p.schemaErrors.length > 0 && (
+            <div className="field-err">Manifest settings problems: {p.schemaErrors.join('; ')}</div>
+          )}
+          {!p.fields.length && raw === null && (
+            <div className="hint">
+              This plugin declares no settings; you can still edit its config as JSON.
+            </div>
+          )}
+          {raw === null ? (
+            p.fields.map((f) => (
+              <FieldEditor
+                key={f.key}
+                field={f}
+                value={getPath(draft, f.key)}
+                error={errors[f.key]}
+                onChange={(v) => setDraft(setPath(draft, f.key, v))}
+              />
+            ))
+          ) : (
+            <textarea
+              className="mono"
+              rows={12}
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+            />
+          )}
+          {errors._ && <div className="field-err">{errors._}</div>}
+          <div className="row end gap">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setRaw(raw === null ? JSON.stringify(draft, null, 2) : null)}
+            >
+              {raw === null ? 'Edit as JSON' : 'Back to form'}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={!dirty && raw === null}
+              onClick={() => (setDraft(p.config), setRaw(null), setErrors({}))}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!writable || (!dirty && raw === null)}
+              onClick={save}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The environment tab: declared variables grouped by plugin, then custom ones.
+ *
+ * @param {{data: object, onSaved: Function}} props
+ */
+function EnvTab({ data, onSaved }) {
+  const [draft, setDraft] = useState({}) // key -> string (set) | null (remove from file)
+  const [newKey, setNewKey] = useState('')
+  const [newVal, setNewVal] = useState('')
+  const [msg, setMsg] = useState('')
+  const declared = new Set(data.envFields.map((f) => f.key))
+  const groups = useMemo(() => {
+    const m = new Map()
+    for (const f of data.envFields) {
+      const g = `${f.plugin}${f.group ? ' · ' + f.group : ''}`
+      m.set(g, [...(m.get(g) || []), f])
+    }
+    return [...m]
+  }, [data])
+  const custom = Object.keys(data.env).filter(
+    (k) => !declared.has(k) && data.env[k].source === 'file',
+  )
+
+  /** Current editor value of a variable (env values are strings; numbers for integer fields). */
+  const valueOf = (f) => {
+    if (f.key in draft) {
+      return draft[f.key] === null ? undefined : draft[f.key]
+    }
+    const e = data.env[f.key]
+    if (!e || e.source !== 'file' || f.type === 'secret') {
+      return undefined
+    }
+    return f.type === 'integer' || f.type === 'number' ? Number(e.value) : e.value
+  }
+
+  /** Save the edits. */
+  async function save() {
+    const set = {}
+    const unset = []
+    for (const [k, v] of Object.entries(draft)) {
+      if (v === null) {
+        unset.push(k)
+      } else {
+        set[k] = String(v)
+      }
+    }
+    try {
+      await api.saveEnv({ set, unset })
+      setDraft({})
+      setMsg('Saved to the env file. Restart to apply.')
+      onSaved()
+    } catch (err) {
+      setMsg(err.message)
+    }
+  }
+
+  /** Where the current value comes from. */
+  const source = (k) => {
+    const e = data.env[k]
+    if (!e || e.source === 'unset') {
+      return <span className="pbadge off">unset</span>
+    }
+    return e.source === 'file' ? (
+      <span className="pbadge ok" title={e.shell ? 'Also set in the shell; the file wins' : ''}>
+        file{e.shell ? ' (overrides shell)' : ''}
+      </span>
+    ) : (
+      <span className="pbadge warn" title={`Shell value: ${e.value}`}>
+        shell
+      </span>
+    )
+  }
+
+  return (
+    <div>
+      <p className="hint">
+        Saved in <code>{data.envPath}</code> (mode 0600). File values win over the environment the
+        server was started in.
+      </p>
+      {groups.map(([g, fields]) => (
+        <fieldset key={g} className="envgroup">
+          <legend>{g}</legend>
+          {fields.map((f) => (
+            <FieldEditor
+              key={f.key}
+              field={{
+                ...f,
+                label: f.label ? `${f.label}` : f.key,
+                placeholder:
+                  data.env[f.key]?.source === 'shell' && f.type !== 'secret'
+                    ? `${data.env[f.key].value} (from shell)`
+                    : f.placeholder,
+              }}
+              value={valueOf(f)}
+              masked={
+                f.type === 'secret' && data.env[f.key]?.set && !(f.key in draft)
+                  ? data.env[f.key].value
+                  : ''
+              }
+              extra={source(f.key)}
+              onChange={(v) =>
+                setDraft({
+                  ...draft,
+                  [f.key]:
+                    v === undefined ? (data.env[f.key]?.source === 'file' ? null : undefined) : v,
+                })
+              }
+            />
+          ))}
+        </fieldset>
+      ))}
+      <fieldset className="envgroup">
+        <legend>Custom variables</legend>
+        {custom.map((k) => (
+          <div key={k} className="list-row">
+            <code className="grow">{k}</code>
+            <input
+              className="grow2"
+              placeholder={data.env[k].value}
+              value={draft[k] ?? ''}
+              onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
+            />
+            <button
+              type="button"
+              className="ghost"
+              title="Remove from the env file"
+              onClick={() => setDraft({ ...draft, [k]: null })}
+            >
+              {draft[k] === null ? 'removed' : '✕'}
+            </button>
+          </div>
+        ))}
+        <div className="list-row">
+          <input
+            className="grow"
+            placeholder="NAME"
+            value={newKey}
+            onChange={(e) => setNewKey(e.target.value.toUpperCase())}
+          />
+          <input
+            className="grow2"
+            placeholder="value"
+            value={newVal}
+            onChange={(e) => setNewVal(e.target.value)}
+          />
+          <button
+            type="button"
+            className="ghost"
+            disabled={!/^[A-Z_][A-Z0-9_]*$/.test(newKey)}
+            onClick={() => {
+              setDraft({ ...draft, [newKey]: newVal })
+              setNewKey('')
+              setNewVal('')
+            }}
+          >
+            + Add
+          </button>
+        </div>
+        {Object.entries(draft)
+          .filter(([k, v]) => v !== null && !declared.has(k) && !custom.includes(k))
+          .map(([k, v]) => (
+            <div key={k} className="hint">
+              new: <code>{k}</code> = {v}
+            </div>
+          ))}
+      </fieldset>
+      {msg && <div className="hint">{msg}</div>}
+      <div className="row end gap">
+        <button
+          type="button"
+          className="ghost"
+          disabled={!Object.keys(draft).length}
+          onClick={() => setDraft({})}
+        >
+          Discard
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={!data.writable || !Object.keys(draft).length}
+          onClick={save}
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The configuration dialog.
+ *
+ * @param {{onClose: Function}} props
+ */
+export default function ConfigEditor({ onClose }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState('plugins')
+  const [restarting, setRestarting] = useState(false)
+  const [filter, setFilter] = useState('')
+
+  /** (Re)load the configuration. */
+  const load = () =>
+    api
+      .getConfig()
+      .then((d) => {
+        setData(d)
+        setError('')
+      })
+      .catch((e) => setError(e.message))
+  useEffect(() => {
+    load()
+  }, [])
+
+  /** Restart the kernel, then reload the page (new token, new plugin set). */
+  async function restart() {
+    setRestarting(true)
+    try {
+      await api.restartKernel()
+      window.location.reload()
+    } catch (e) {
+      setError(`Restart failed: ${e.message}`)
+      setRestarting(false)
+    }
+  }
+
+  const plugins = (data?.plugins || []).filter(
+    (p) =>
+      !filter || (p.id + ' ' + (p.description || '')).toLowerCase().includes(filter.toLowerCase()),
+  )
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal wide config" onClick={(e) => e.stopPropagation()}>
+        <div className="row">
+          <h2>Configuration</h2>
+          <span className="spacer" />
+          <button type="button" className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {error && <div className="status bad">{error}</div>}
+        {data && !data.writable && (
+          <div className="status bad">Read-only: this server has no config file to write.</div>
+        )}
+        {data?.pluginsFromEnv && (
+          <div className="status bad">
+            HARNESS_PLUGINS=<code>{data.pluginsFromEnv}</code> is set in the server's environment
+            and overrides the enabled list.
+          </div>
+        )}
+        {data?.restartNeeded && (
+          <div className="status warnbox">
+            Saved changes take effect after a restart.{' '}
+            {data.restartable ? (
+              <button type="button" className="primary" disabled={restarting} onClick={restart}>
+                {restarting ? 'Restarting…' : 'Restart now'}
+              </button>
+            ) : (
+              'Restart the server process.'
+            )}
+          </div>
+        )}
+        <div className="tabs">
+          <button
+            type="button"
+            className={tab === 'plugins' ? 'on' : ''}
+            onClick={() => setTab('plugins')}
+          >
+            Plugins
+          </button>
+          <button type="button" className={tab === 'env' ? 'on' : ''} onClick={() => setTab('env')}>
+            Environment
+          </button>
+          {tab === 'plugins' && (
+            <input
+              className="filter"
+              placeholder="Filter…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
+        </div>
+        {!data && !error && <div className="hint">Loading…</div>}
+        {data && tab === 'plugins' && (
+          <>
+            <p className="hint">
+              Saved in <code>{data.configPath}</code>. Click a plugin to edit its settings.
+            </p>
+            {plugins.map((p) => (
+              <PluginCard key={p.id} p={p} writable={data.writable} onSaved={load} />
+            ))}
+          </>
+        )}
+        {data && tab === 'env' && <EnvTab data={data} onSaved={load} />}
+      </div>
+    </div>
+  )
+}

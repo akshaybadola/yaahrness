@@ -1,0 +1,207 @@
+/**
+ * Configuration editing: typed settings from manifests, validation, plugins.enabled, the env file,
+ * and an in-process restart through the kernel host (kernel/host.js).
+ *
+ * Example:
+ *   REPO=$PWD node --test tests/config.test.mjs
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHost } from '../kernel/host.js'
+import {
+  applyValues,
+  checkSchema,
+  readEnvFile,
+  setPath,
+  validateField,
+  writeEnvFile,
+} from '../kernel/settings.js'
+import { tmp, REPO } from './helpers.mjs'
+
+const FIXTURES = path.join(REPO, 'tests/fixtures/plugins')
+
+test('settings: validation by type, dot paths, unknown keys kept, schema check', () => {
+  const f = (type, extra = {}) => ({ key: 'x', type, ...extra })
+  assert.deepEqual(validateField(f('integer', { min: 1 }), 0), ['x: must be ≥ 1'])
+  assert.deepEqual(validateField(f('integer'), 1.5), ['x: must be a whole number'])
+  assert.deepEqual(validateField(f('enum', { values: ['a'] }), 'b'), ['x: must be one of a'])
+  assert.deepEqual(validateField(f('boolean'), 'yes'), ['x: must be true or false'])
+  assert.deepEqual(
+    validateField(
+      f('list', {
+        item: { type: 'object', fields: [{ key: 'path', type: 'string', required: true }] },
+      }),
+      [{}],
+    ),
+    ['x[0].path: required'],
+  )
+  assert.deepEqual(validateField(f('json'), { any: [1] }), [])
+  const fields = [
+    { key: 'limits.max', type: 'integer' },
+    { key: 'name', type: 'string' },
+  ]
+  const r = applyValues({ keep: 1, limits: { max: 3, other: 2 } }, fields, {
+    'limits.max': null,
+    name: 'n',
+  })
+  assert.deepEqual(r.config, { keep: 1, limits: { other: 2 }, name: 'n' })
+  assert.deepEqual(applyValues({}, fields, { nope: 1 }).errors, [
+    'nope: not a setting of this plugin',
+  ])
+  const o = { a: { b: 1 } }
+  setPath(o, 'a.b', undefined)
+  assert.deepEqual(o, {})
+  assert.deepEqual(
+    checkSchema([
+      { key: 'a', type: 'weird' },
+      { key: 'a', type: 'enum' },
+    ]),
+    [
+      'settings.a: unknown type "weird"',
+      'settings.a: duplicate key',
+      'settings.a: enum needs values',
+    ],
+  )
+})
+
+test('env file: round trip with quoting, mode 0600', () => {
+  const file = path.join(tmp(), 'harness.env')
+  writeEnvFile(file, { A: 'plain-1.2', B: 'has space "q"', C: '' })
+  assert.deepEqual(readEnvFile(file), { A: 'plain-1.2', B: 'has space "q"', C: '' })
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+})
+
+/** Start a host in a temp root with the fixture plugins and serve it over HTTP. */
+async function start(config) {
+  const root = tmp('root-')
+  const home = path.join(root, 'harness-data')
+  fs.writeFileSync(
+    path.join(root, 'harness.config.json'),
+    JSON.stringify({ pluginDirs: [FIXTURES, path.join(REPO, 'plugins')], ...config }),
+  )
+  const saved = process.env.HARNESS_PLUGINS
+  delete process.env.HARNESS_PLUGINS
+  const host = await createHost({ root, home })
+  const server = http.createServer((req, res) => {
+    req.url = req.url.replace(/^\/api/, '') || '/'
+    host.handler(req, res, () => {
+      res.statusCode = 404
+      res.end()
+    })
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}/api`
+  /** Call the API with the current token. */
+  const api = async (method, p, body) => {
+    const token = (await (await fetch(base + '/hello')).json()).token
+    const r = await fetch(base + p, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Harness-Token': token },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const text = await r.text()
+    return { status: r.status, json: text ? JSON.parse(text) : null }
+  }
+  return {
+    root,
+    home,
+    host,
+    api,
+    file: () => JSON.parse(fs.readFileSync(path.join(root, 'harness.config.json'), 'utf8')),
+    close: async () => {
+      await host.stop()
+      await new Promise((r) => server.close(r))
+      if (saved !== undefined) {
+        process.env.HARNESS_PLUGINS = saved
+      }
+      delete process.env.DEMO_MODEL
+      delete process.env.DEMO_API_KEY
+    },
+  }
+}
+
+test('config routes: view, validate, write, enable, env, restart applies everything', async () => {
+  const h = await start({ plugins: { enabled: ['user-kinds'] } })
+  try {
+    let v = (await h.api('GET', '/config')).json
+    assert.equal(v.writable, true)
+    assert.equal(v.restartable, true)
+    assert.equal(v.restartNeeded, false)
+    const demo = v.plugins.find((p) => p.id === 'settings-demo')
+    assert.equal(demo.enabled, false)
+    assert.equal(demo.fields.length, 12)
+    assert.deepEqual(demo.schemaErrors, [])
+    assert.deepEqual(
+      v.envFields.filter((f) => f.plugin === 'settings-demo').map((f) => f.key),
+      ['DEMO_API_KEY', 'DEMO_MODEL'],
+    )
+
+    let r = await h.api('PUT', '/config/plugins/settings-demo', {
+      values: { count: 99, mode: 'z' },
+    })
+    assert.equal(r.status, 400)
+    assert.deepEqual(r.json.errors, ['count: must be ≤ 10', 'mode: must be one of a, b'])
+    r = await h.api('PUT', '/config/plugins/settings-demo', {
+      values: {
+        count: 3,
+        mode: 'b',
+        'limits.max': 7,
+        rules: [{ path: 'src/**', access: 'r' }],
+        tags: 'x,y',
+      },
+    })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    assert.deepEqual(h.file().plugins.config['settings-demo'], {
+      count: 3,
+      mode: 'b',
+      limits: { max: 7 },
+      rules: [{ path: 'src/**', access: 'r' }],
+      tags: 'x,y',
+    })
+    assert.equal(h.file().pluginDirs[0], FIXTURES, 'other config keys are kept')
+
+    r = await h.api('PUT', '/config/enabled', { id: 'settings-demo', enabled: true })
+    assert.deepEqual(r.json.enabled.sort(), ['settings-demo', 'user-kinds'])
+    assert.equal(
+      (await h.api('PUT', '/config/enabled', { id: 'ui-web', enabled: false })).status,
+      409,
+    )
+
+    r = await h.api('PUT', '/config/env', {
+      set: { DEMO_MODEL: 'gpt-x', DEMO_API_KEY: 'sk-1234567890abcd' },
+    })
+    assert.equal(r.status, 200)
+    assert.equal((await h.api('PUT', '/config/env', { set: { 'BAD-NAME': 'x' } })).status, 400)
+    v = (await h.api('GET', '/config')).json
+    assert.equal(v.restartNeeded, true)
+    assert.equal(v.env.DEMO_API_KEY.value, '••••abcd', 'secrets are masked')
+    assert.equal(v.env.DEMO_MODEL.source, 'file')
+    assert.equal(fs.statSync(path.join(h.home, 'harness.env')).mode & 0o777, 0o600)
+
+    assert.equal(
+      (await h.api('GET', '/settings-demo/state')).status,
+      404,
+      'not loaded before restart',
+    )
+    const oldToken = h.host.kernel.token
+    r = await h.api('POST', '/config/restart')
+    assert.equal(r.status, 200)
+    assert.notEqual(h.host.kernel.token, oldToken)
+    const st = (await h.api('GET', '/settings-demo/state')).json
+    assert.equal(st.config.count, 3)
+    assert.equal(st.model, 'gpt-x', 'env file applied on restart')
+    v = (await h.api('GET', '/config')).json
+    assert.equal(v.restartNeeded, false)
+    assert.equal(v.plugins.find((p) => p.id === 'settings-demo').status, 'loaded')
+
+    // removing a variable from the file takes it out of the environment on the next restart
+    await h.api('PUT', '/config/env', { unset: ['DEMO_MODEL'] })
+    await h.api('POST', '/config/restart')
+    assert.equal((await h.api('GET', '/settings-demo/state')).json.model, null)
+  } finally {
+    await h.close()
+  }
+})
