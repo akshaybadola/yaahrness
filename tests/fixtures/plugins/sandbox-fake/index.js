@@ -2,7 +2,7 @@
  * TEST-ONLY sandbox backend that keeps files in memory and "runs" a tiny command language.
  * If code-exec works on top of it, nothing above the sandbox contract depends on Podman.
  *
- * Commands: ['python3', '-u', <file>] prints "ran <file>: <first line>"; ['bash', '-c', 'cat <f>']
+ * Commands: ['rm', '-f', '--', <file>] deletes it; ['python3', '-u', <file>] prints "ran <file>: <first line>"; ['bash', '-c', 'cat <f>']
  * prints the file; ['bash', '-c', 'echo <text> > <f>'] writes it. Anything else exits 127.
  *
  * Example:
@@ -70,7 +70,9 @@ export default {
         const f = files(session)
         const out = { stdout: '', stderr: '', exitCode: 0, timedOut: false, aborted: false }
         const cmd = argv[2] || ''
-        if (argv[0] === 'python3') {
+        if (argv[0] === 'rm') {
+          f.delete(argv[argv.length - 1])
+        } else if (argv[0] === 'python3') {
           out.stdout = `ran ${argv[2]}: ${String(f.get(argv[2]) || '').split('\n')[0]}\n`
         } else if (argv[0] === 'bash' && cmd.startsWith('cat ')) {
           out.stdout = String(f.get(cmd.slice(4).trim()) ?? '')

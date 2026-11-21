@@ -18,6 +18,7 @@ const ALL = [
   'sandbox-egress',
   'sandbox-podman',
   'code-exec',
+  'sandbox-files',
   'ui-web',
   'echo-py',
   'discovery',

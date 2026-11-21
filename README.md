@@ -2,7 +2,7 @@
 
 Everything is a plugin. The **kernel** (`kernel/`, ~800 lines of Node) is only: the append-only session log, the event bus,
 the tool dispatcher (tiers + policy + approval), the plugin loader and the HTTP/SSE API. The LLM provider, the agent loop,
-approvals, the Podman sandbox, the egress allowlist, code execution, the web UI and paper discovery (`plugins/discovery`, off by default) are plugins in `plugins/`.
+approvals, the Podman sandbox, the egress allowlist, code execution, file tools with access rules (`plugins/sandbox-files`), the web UI and paper discovery (`plugins/discovery`, off by default) are plugins in `plugins/`.
 UIs (web, Emacs) can post plugin-declared events with `POST /api/sessions/:id/events`. Process plugins with permission `llm` call models through the kernel (`llm.complete`, logged as `llm_call`).
 Each plugin has a README with an "Interfaces" table of everything it uses or registers (a test keeps them honest).
 

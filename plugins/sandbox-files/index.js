@@ -1,0 +1,791 @@
+/**
+ * sandbox-files: file tools for the agent inside the sandbox workspace, with user-defined access
+ * rules enforced in code (a policy that denies or asks before the tool runs, and a re-check inside
+ * the tool). Edits are token-cheap: exact search/replace, SEARCH/REPLACE blocks or unified diffs,
+ * validated and applied all-or-nothing. Every change is logged with before/after blobs, so
+ * fs_undo can restore it.
+ *
+ * Example (config `plugins.config['sandbox-files']`):
+ *   { "default": "rw", "rules": [{ "path": ".git/**", "access": "r" }, { "path": "*.pem", "access": "none" },
+ *                                { "path": "configs/**", "access": "rw", "approve": true }] }
+ * Per session, a UI can append rules: POST /api/sessions/:id/events
+ *   {"kind": "sandbox-files.rules", "payload": {"rules": [{"path": "data/**", "access": "r"}]}}
+ */
+import { Access, globToRegExp, normalizePath } from './access.js'
+import {
+  PatchError,
+  applyEdits,
+  applyHunks,
+  createdContent,
+  parsePatch,
+  renderChanges,
+} from './patch.js'
+
+const READ_TOOLS = ['fs_read', 'fs_list', 'fs_search', 'fs_rules']
+const WRITE_TOOLS = ['fs_write', 'fs_edit', 'fs_patch', 'fs_delete', 'fs_move', 'fs_undo']
+const DEFAULTS = {
+  maxReadLines: 2000,
+  maxLineChars: 2000,
+  maxFileBytes: 4 * 1024 * 1024,
+  maxListEntries: 1000,
+  maxSearchResults: 200,
+  searchExclude: ['.git', 'node_modules', '__pycache__', '.venv'],
+}
+
+/** A tool error result. */
+const fail = (content) => ({ isError: true, content })
+
+export default {
+  /**
+   * Register the tools, the access policy, the per-session rules event and the context block.
+   *
+   * @param {object} k  kernel API object
+   */
+  setup(k) {
+    const sandbox = k.services.get('sandbox')
+    const cfg = { ...DEFAULTS, ...(k.config || {}) }
+    const base = new Access({ default: cfg.default || 'rw', rules: cfg.rules || [] })
+    const blobs = k.log.blobs
+
+    /** The sandbox workdir (absolute paths under it are accepted). */
+    const workdir = () => sandbox.capabilities?.().workdir || '/work'
+    /** Normalize a model-given path (throws outside the workspace). */
+    const rel = (p) => normalizePath(p, workdir())
+
+    /**
+     * Effective rules of a session: config rules, then the latest UI-posted `sandbox-files.rules`.
+     *
+     * @param {string} session
+     * @returns {Access}
+     */
+    const acl = (session) => {
+      const ev = k.log.latest(session, 'sandbox-files.rules')
+      return ev ? base.extend(ev.payload.rules, ev.payload.default) : base
+    }
+
+    k.events.acceptUser('sandbox-files.rules', {
+      /** Reject rule sets that would not compile. */
+      validate(p) {
+        if (!Array.isArray(p.rules)) {
+          throw new Error('payload needs rules: [{path, access: none|r|rw, approve?}]')
+        }
+        base.extend(p.rules, p.default)
+      },
+    })
+
+    // ---- sandbox I/O
+    /**
+     * Read a file as text. Missing files return {exists: false}.
+     *
+     * @param {string} session
+     * @param {string} r  normalized path
+     * @returns {Promise<{exists: boolean, raw?: Buffer, text?: string, crlf?: boolean}>}
+     * @throws {Error} for binary or oversized files and access errors from the sandbox
+     */
+    async function readText(session, r) {
+      let f
+      try {
+        f = await sandbox.readFile(session, r)
+      } catch (e) {
+        if (e.status === 404) {
+          return { exists: false }
+        }
+        throw new Error(
+          e.status === 413 ? `${r} is too large to read` : `cannot read ${r}: ${e.message}`,
+        )
+      }
+      if (f.size > cfg.maxFileBytes) {
+        throw new Error(`${r} is ${f.size} bytes, over the ${cfg.maxFileBytes}-byte limit`)
+      }
+      if (f.data.subarray(0, 8192).includes(0)) {
+        throw new Error(`${r} is a binary file (${f.mime}, ${f.size} bytes)`)
+      }
+      const raw = f.data.toString('utf8')
+      return {
+        exists: true,
+        raw: f.data,
+        text: raw.replace(/\r\n/g, '\n'),
+        crlf: raw.includes('\r\n'),
+      }
+    }
+
+    /** Write text back, restoring CRLF line endings if the file had them. */
+    const writeText = (session, r, text, crlf) =>
+      sandbox.writeFile(session, r, crlf ? text.replace(/\n/g, '\r\n') : text)
+
+    /** Delete a file in the sandbox (no shell: argv only). */
+    async function remove(session, r) {
+      const out = await sandbox.exec({ session, argv: ['rm', '-f', '--', r], timeoutMs: 30_000 })
+      if (out.exitCode !== 0) {
+        throw new Error(`could not delete ${r}: ${out.stderr || out.stdout}`.trim())
+      }
+    }
+
+    /**
+     * Log one change with before/after content blobs (null = file absent), for audit and undo.
+     *
+     * @param {object} ctx  tool context
+     * @param {string} r
+     * @param {Buffer|string|null} before
+     * @param {Buffer|string|null} after
+     */
+    function record(ctx, r, before, after) {
+      k.log.append(ctx.session, 'sandbox-files.change', {
+        path: r,
+        before: before == null ? null : blobs.put(before),
+        after: after == null ? null : blobs.put(after),
+        call_id: ctx.callId,
+      })
+    }
+
+    /**
+     * Throw unless the session's rules allow `mode` on every path.
+     *
+     * @param {string} session
+     * @param {string[]} paths  normalized
+     * @param {'r'|'w'} mode
+     */
+    function guard(session, paths, mode) {
+      const a = acl(session)
+      for (const p of paths) {
+        const c = a.check(p, mode)
+        if (!c.ok) {
+          throw new Error(`access denied: ${c.reason}`)
+        }
+      }
+    }
+
+    /**
+     * Normalized paths a call touches (for the policy), or throws on a bad path.
+     *
+     * @param {string} session
+     * @param {{name: string, args: object}} call
+     * @returns {{paths: string[], mode: 'r'|'w'}}
+     */
+    function touched(session, call) {
+      const a = call.args || {}
+      switch (call.name) {
+        case 'fs_read':
+        case 'fs_write':
+        case 'fs_edit':
+        case 'fs_delete':
+          return { paths: [rel(a.path)], mode: call.name === 'fs_read' ? 'r' : 'w' }
+        case 'fs_list':
+        case 'fs_search':
+          return { paths: a.dir ? [rel(a.dir)] : [], mode: 'r' }
+        case 'fs_move':
+          return { paths: [rel(a.from), rel(a.to)], mode: 'w' }
+        case 'fs_patch':
+          try {
+            return { paths: parsePatch(a.patch).map((f) => rel(f.path)), mode: 'w' }
+          } catch (e) {
+            if (e instanceof PatchError) {
+              return { paths: [], mode: 'w' } // the tool reports the parse error itself
+            }
+            throw e
+          }
+        case 'fs_undo': {
+          const c = lastChange(session, a.path ? rel(a.path) : null)
+          return { paths: c ? [c.payload.path] : [], mode: 'w' }
+        }
+        default:
+          return { paths: [], mode: 'r' }
+      }
+    }
+
+    k.policy.add({
+      id: 'sandbox-files',
+      /** Deny calls the rules forbid; ask before writes to paths marked `approve`. */
+      check({ session, call }) {
+        if (!READ_TOOLS.includes(call.name) && !WRITE_TOOLS.includes(call.name)) {
+          return null
+        }
+        let t
+        try {
+          t = touched(session, call)
+        } catch (e) {
+          return { deny: e.message }
+        }
+        const a = acl(session)
+        const ask = []
+        for (const p of t.paths) {
+          const c = a.check(p, t.mode)
+          if (!c.ok) {
+            return { deny: c.reason }
+          }
+          if (c.approve) {
+            ask.push(p)
+          }
+        }
+        return ask.length ? { approve: `write to protected path: ${ask.join(', ')}` } : null
+      },
+    })
+
+    // ---- undo bookkeeping (from the log)
+    /**
+     * The newest change event not yet undone (optionally for one path).
+     *
+     * @param {string} session
+     * @param {string|null} path
+     * @returns {object|null}  the event
+     */
+    function lastChange(session, path) {
+      const evs = k.log.readAll(session)
+      const undone = new Set(
+        evs.filter((e) => e.kind === 'sandbox-files.undo').map((e) => e.payload.change_seq),
+      )
+      for (let i = evs.length - 1; i >= 0; i--) {
+        const e = evs[i]
+        if (
+          e.kind === 'sandbox-files.change' &&
+          !undone.has(e.seq) &&
+          (!path || e.payload.path === path)
+        ) {
+          return e
+        }
+      }
+      return null
+    }
+
+    // ---- tools
+    const str = { type: 'string' }
+    const pathArg = {
+      type: 'string',
+      description: 'Path relative to the workspace (or absolute under it)',
+    }
+
+    k.tools.register({
+      name: 'fs_read',
+      tier: 'READ',
+      description:
+        'Read lines [start, end] (1-based, inclusive) of a text file in the workspace, with line numbers. Omit start/end to read from the top (up to ' +
+        cfg.maxReadLines +
+        ' lines); negative start reads the last N lines; end -1 means end of file. Read only the range you need.',
+      parameters: {
+        type: 'object',
+        required: ['path'],
+        properties: { path: pathArg, start: { type: 'integer' }, end: { type: 'integer' } },
+      },
+      /** Numbered lines of a range. */
+      async run({ path: p, start, end }, ctx) {
+        const r = rel(p)
+        guard(ctx.session, [r], 'r')
+        const f = await readText(ctx.session, r)
+        if (!f.exists) {
+          return fail(`${r} does not exist`)
+        }
+        const lines = f.text.endsWith('\n') ? f.text.slice(0, -1).split('\n') : f.text.split('\n')
+        const total = f.text ? lines.length : 0
+        let a = Number.isInteger(start) ? start : 1
+        if (a < 0) {
+          a = Math.max(1, total + a + 1)
+        }
+        a = Math.max(1, a)
+        let b = Number.isInteger(end) && end !== -1 ? end : total
+        b = Math.min(total, b, a + cfg.maxReadLines - 1)
+        if (total === 0) {
+          return { content: `${r}: empty file`, data: { path: r, start: 0, end: 0, total: 0 } }
+        }
+        if (a > total) {
+          return fail(`${r} has ${total} lines; start ${a} is past the end`)
+        }
+        const w = String(b).length
+        const body = lines
+          .slice(a - 1, b)
+          .map((l, i) => {
+            const s =
+              l.length > cfg.maxLineChars
+                ? l.slice(0, cfg.maxLineChars) + ` …[${l.length - cfg.maxLineChars} more chars]`
+                : l
+            return `${String(a + i).padStart(w)}│${s}`
+          })
+          .join('\n')
+        const more = b < total ? ` (more: lines ${b + 1}-${total})` : ''
+        return {
+          content: `${r} lines ${a}-${b} of ${total}${more}\n${body}`,
+          data: { path: r, start: a, end: b, total },
+        }
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_list',
+      tier: 'READ',
+      description:
+        'List files in the workspace (recursively), optionally under dir and filtered by a glob such as "**/*.py".',
+      parameters: { type: 'object', properties: { dir: pathArg, glob: str } },
+      /** File list filtered by access and glob. */
+      async run({ dir, glob }, ctx) {
+        const d = dir ? rel(dir) : ''
+        guard(ctx.session, d ? [d] : [], 'r')
+        const a = acl(ctx.session)
+        const re = glob ? globToRegExp(glob) : null
+        const all = await sandbox.listFiles(ctx.session, d || '.')
+        const files = all
+          .map((f) => ({ ...f, path: String(f.path).replace(/^\.\//, '') }))
+          .filter((f) => !d || f.path === d || f.path.startsWith(d + '/'))
+          .filter((f) => a.of(f.path).access !== 'none' && (!re || re.test(f.path)))
+          .sort((x, y) => x.path.localeCompare(y.path))
+        const shown = files.slice(0, cfg.maxListEntries)
+        const lines = shown.map(
+          (f) => `${f.path}  ${f.size}${a.of(f.path).access === 'r' ? '  (read-only)' : ''}`,
+        )
+        if (files.length > shown.length) {
+          lines.push(`… ${files.length - shown.length} more; narrow with dir or glob`)
+        }
+        return { content: lines.join('\n') || '(no files)', data: { files: shown } }
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_search',
+      tier: 'READ',
+      description:
+        'Search file contents in the workspace. Returns path:line: text. pattern is literal unless regex is true (extended regex).',
+      parameters: {
+        type: 'object',
+        required: ['pattern'],
+        properties: {
+          pattern: str,
+          regex: { type: 'boolean' },
+          ignore_case: { type: 'boolean' },
+          dir: pathArg,
+          glob: { type: 'string', description: 'Only paths matching this glob, e.g. "**/*.py"' },
+          max_results: { type: 'integer' },
+        },
+      },
+      /** grep inside the sandbox (fallback: read files through the sandbox), filtered by access. */
+      async run({ pattern, regex, ignore_case, dir, glob, max_results }, ctx) {
+        const d = dir ? rel(dir) : ''
+        guard(ctx.session, d ? [d] : [], 'r')
+        const a = acl(ctx.session)
+        const re = glob ? globToRegExp(glob) : null
+        const max = Math.min(Number(max_results) || cfg.maxSearchResults, 1000)
+        const ok = (p) => a.of(p).access !== 'none' && (!re || re.test(p))
+        let hits = []
+        const argv = ['grep', '-rnI', regex ? '-E' : '-F']
+        if (ignore_case) {
+          argv.push('-i')
+        }
+        for (const x of cfg.searchExclude) {
+          argv.push(`--exclude-dir=${x}`)
+        }
+        argv.push('-e', String(pattern), '--', d || '.')
+        const out = await sandbox.exec({
+          session: ctx.session,
+          argv,
+          timeoutMs: 60_000,
+          signal: ctx.signal,
+        })
+        if (out.exitCode === 0 || out.exitCode === 1) {
+          for (const line of out.stdout.split('\n')) {
+            const m = line.match(/^(?:\.\/)?(.+?):(\d+):(.*)$/)
+            if (m && ok(m[1])) {
+              hits.push({ path: m[1], line: Number(m[2]), text: m[3] })
+            }
+          }
+        } else {
+          // no grep in the sandbox: read text files through the sandbox instead
+          let test
+          try {
+            const src = regex
+              ? String(pattern)
+              : String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            test = new RegExp(src, ignore_case ? 'i' : '')
+          } catch (e) {
+            return fail(`bad regex: ${e.message}`)
+          }
+          for (const f of await sandbox.listFiles(ctx.session, d || '.')) {
+            const p = String(f.path).replace(/^\.\//, '')
+            if (
+              !ok(p) ||
+              f.size > cfg.maxFileBytes ||
+              cfg.searchExclude.some((x) => p.split('/').includes(x))
+            ) {
+              continue
+            }
+            try {
+              const t = await readText(ctx.session, p)
+              t.text
+                ?.split('\n')
+                .forEach((l, i) => test.test(l) && hits.push({ path: p, line: i + 1, text: l }))
+            } catch {
+              // binary or unreadable: skip
+            }
+            if (hits.length > max) {
+              break
+            }
+          }
+        }
+        const total = hits.length
+        hits = hits
+          .slice(0, max)
+          .map((h) => ({ ...h, text: h.text.length > 300 ? h.text.slice(0, 300) + '…' : h.text }))
+        const lines = hits.map((h) => `${h.path}:${h.line}: ${h.text}`)
+        if (total > hits.length) {
+          lines.push(`… ${total - hits.length} more matches; narrow the search`)
+        }
+        return { content: lines.join('\n') || 'no matches', data: { matches: hits, total } }
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_rules',
+      tier: 'READ',
+      description:
+        'Show the access rules for this session (which paths are read-only, hidden or need approval to change).',
+      parameters: { type: 'object', properties: {} },
+      /** The effective rules. */
+      async run(args, ctx) {
+        const j = acl(ctx.session).toJSON()
+        return { content: JSON.stringify(j, null, 1), data: j }
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_write',
+      tier: 'ACT',
+      description:
+        'Create a file or replace its whole content. For changes to an existing file prefer fs_edit or fs_patch (cheaper, safer).',
+      parameters: {
+        type: 'object',
+        required: ['path', 'content'],
+        properties: { path: pathArg, content: str },
+      },
+      /** Write a whole file. */
+      async run({ path: p, content }, ctx) {
+        const r = rel(p)
+        if (!r) {
+          return fail('path is the workspace itself')
+        }
+        guard(ctx.session, [r], 'w')
+        const text = String(content ?? '')
+        if (Buffer.byteLength(text) > cfg.maxFileBytes) {
+          return fail(`content is over the ${cfg.maxFileBytes}-byte limit`)
+        }
+        let old = null
+        try {
+          old = (await sandbox.readFile(ctx.session, r)).data
+        } catch (e) {
+          if (e.status !== 404) {
+            return fail(`cannot check ${r}: ${e.message}`)
+          }
+        }
+        await sandbox.writeFile(ctx.session, r, text)
+        record(ctx, r, old, text)
+        const n = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0
+        return {
+          content: `${old ? 'replaced' : 'created'} ${r} (${n} lines, ${Buffer.byteLength(text)} bytes)`,
+          data: { path: r, created: !old },
+        }
+      },
+    })
+
+    /**
+     * Apply a computed change set (all files validated before any is written) and log it.
+     *
+     * @param {object} ctx
+     * @param {{path: string, op: string, before: object, after: string|null, changes: object[], notes: string[]}[]} plan
+     * @returns {{content: string, data: object}}
+     */
+    async function commit(ctx, plan) {
+      for (const f of plan) {
+        if (f.op === 'delete') {
+          await remove(ctx.session, f.path)
+        } else {
+          await writeText(ctx.session, f.path, f.after, f.before.crlf)
+        }
+        record(
+          ctx,
+          f.path,
+          f.before.exists ? f.before.raw : null,
+          f.op === 'delete' ? null : f.after,
+        )
+      }
+      const parts = plan.map((f) => {
+        const head =
+          f.op === 'delete'
+            ? `deleted ${f.path}`
+            : f.op === 'create'
+              ? `created ${f.path} (${f.after.split('\n').length - (f.after.endsWith('\n') ? 1 : 0)} lines)`
+              : `edited ${f.path}: ${f.changes.length} change(s), +${f.changes.reduce((s, c) => s + c.added.length, 0)} -${f.changes.reduce((s, c) => s + c.removed.length, 0)} lines`
+        const notes = f.notes?.length ? `\nnote: ${f.notes.join('; ')}` : ''
+        const diff =
+          f.op === 'modify' ? '\n' + renderChanges(f.path, f.changes, cfg.maxDiffLines || 60) : ''
+        return head + notes + diff
+      })
+      return {
+        content: parts.join('\n\n'),
+        data: {
+          files: plan.map((f) => ({ path: f.path, op: f.op, changes: f.changes?.length || 0 })),
+        },
+      }
+    }
+
+    k.tools.register({
+      name: 'fs_edit',
+      tier: 'ACT',
+      description:
+        'Edit a file by exact string replacement. Each edit: old_string (copied exactly from fs_read, without line numbers, unique in the file unless replace_all) and new_string. Several edits apply in order, all or nothing.',
+      parameters: {
+        type: 'object',
+        required: ['path'],
+        properties: {
+          path: pathArg,
+          edits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['old_string', 'new_string'],
+              properties: { old_string: str, new_string: str, replace_all: { type: 'boolean' } },
+            },
+          },
+          old_string: { type: 'string', description: 'Shorthand for a single edit' },
+          new_string: str,
+          replace_all: { type: 'boolean' },
+        },
+      },
+      /** Apply exact replacements. */
+      async run(args, ctx) {
+        const r = rel(args.path)
+        guard(ctx.session, [r], 'w')
+        const edits =
+          Array.isArray(args.edits) && args.edits.length
+            ? args.edits
+            : args.old_string != null
+              ? [args]
+              : []
+        if (!edits.length) {
+          return fail('give edits: [{old_string, new_string}] (or old_string/new_string)')
+        }
+        const before = await readText(ctx.session, r)
+        if (!before.exists) {
+          return fail(`${r} does not exist; create it with fs_write`)
+        }
+        try {
+          const res = applyEdits(before.text, edits)
+          return await commit(ctx, [
+            {
+              path: r,
+              op: 'modify',
+              before,
+              after: res.text,
+              changes: res.changes,
+              notes: res.notes,
+            },
+          ])
+        } catch (e) {
+          if (e instanceof PatchError) {
+            return fail(`${r}: ${e.message} Nothing was changed.`)
+          }
+          throw e
+        }
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_patch',
+      tier: 'ACT',
+      description:
+        'Apply a patch to one or more files, all or nothing. Formats: (1) unified diff ("--- a/path", "+++ b/path", "@@ -12,3 +12,4 @@" hunks with 2-3 context lines; line numbers are hints; /dev/null creates or deletes); (2) SEARCH/REPLACE blocks: the path on its own line, then "<<<<<<< SEARCH", the exact old lines, "=======", the new lines, ">>>>>>> REPLACE" (empty SEARCH creates the file).',
+      parameters: { type: 'object', required: ['patch'], properties: { patch: str } },
+      /** Validate every file's change in memory, then write them all. */
+      async run({ patch }, ctx) {
+        let files
+        try {
+          files = parsePatch(patch)
+        } catch (e) {
+          if (e instanceof PatchError) {
+            return fail(`patch not understood: ${e.message}`)
+          }
+          throw e
+        }
+        const plan = []
+        const seen = new Set()
+        try {
+          for (const f of files) {
+            const r = rel(f.path)
+            if (seen.has(r)) {
+              throw new PatchError(`${r} appears twice; put all its hunks under one header`)
+            }
+            seen.add(r)
+            guard(ctx.session, [r], 'w')
+            const before = await readText(ctx.session, r)
+            if (f.op === 'create') {
+              if (before.exists && before.text.trim()) {
+                throw new PatchError(`${r} already exists; patch it instead of creating it`)
+              }
+              plan.push({ path: r, op: 'create', before, after: createdContent(f), changes: [] })
+              continue
+            }
+            if (!before.exists) {
+              throw new PatchError(
+                `${r} does not exist${f.op === 'modify' ? ' (use /dev/null as the old side to create it)' : ''}`,
+              )
+            }
+            if (f.op === 'delete') {
+              plan.push({ path: r, op: 'delete', before, after: null, changes: [] })
+              continue
+            }
+            try {
+              const res = f.hunks
+                ? applyHunks(before.text, f.hunks)
+                : applyEdits(before.text, f.edits)
+              plan.push({
+                path: r,
+                op: 'modify',
+                before,
+                after: res.text,
+                changes: res.changes,
+                notes: res.notes,
+              })
+            } catch (e) {
+              if (e instanceof PatchError) {
+                e.message = `${r}: ${e.message}`
+              }
+              throw e
+            }
+          }
+        } catch (e) {
+          if (e instanceof PatchError) {
+            return fail(`${e.message}\nNothing was changed.`)
+          }
+          throw e
+        }
+        return commit(ctx, plan)
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_delete',
+      tier: 'ACT',
+      description: 'Delete a file in the workspace (can be undone with fs_undo).',
+      parameters: { type: 'object', required: ['path'], properties: { path: pathArg } },
+      /** Delete one file. */
+      async run({ path: p }, ctx) {
+        const r = rel(p)
+        guard(ctx.session, [r], 'w')
+        let f
+        try {
+          f = await sandbox.readFile(ctx.session, r)
+        } catch (e) {
+          return fail(e.status === 404 ? `${r} does not exist` : `cannot delete ${r}: ${e.message}`)
+        }
+        await remove(ctx.session, r)
+        record(ctx, r, f.data, null)
+        return `deleted ${r}`
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_move',
+      tier: 'ACT',
+      description:
+        'Move or rename a file in the workspace. Fails if the target exists unless overwrite is true.',
+      parameters: {
+        type: 'object',
+        required: ['from', 'to'],
+        properties: { from: pathArg, to: pathArg, overwrite: { type: 'boolean' } },
+      },
+      /** Copy through the sandbox, then delete the source (binary-safe; both sides logged). */
+      async run({ from, to, overwrite }, ctx) {
+        const a = rel(from)
+        const b = rel(to)
+        if (!a || !b || a === b) {
+          return fail('from and to must be different files')
+        }
+        guard(ctx.session, [a, b], 'w')
+        let src
+        try {
+          src = await sandbox.readFile(ctx.session, a)
+        } catch (e) {
+          return fail(e.status === 404 ? `${a} does not exist` : `cannot read ${a}: ${e.message}`)
+        }
+        let dst = null
+        try {
+          dst = await sandbox.readFile(ctx.session, b)
+        } catch (e) {
+          if (e.status !== 404) {
+            return fail(`cannot check ${b}: ${e.message}`)
+          }
+        }
+        if (dst && !overwrite) {
+          return fail(`${b} exists; set overwrite to replace it`)
+        }
+        await sandbox.writeFile(ctx.session, b, src.data)
+        record(ctx, b, dst ? dst.data : null, src.data)
+        await remove(ctx.session, a)
+        record(ctx, a, src.data, null)
+        return `moved ${a} -> ${b}`
+      },
+    })
+
+    k.tools.register({
+      name: 'fs_undo',
+      tier: 'ACT',
+      description:
+        'Undo the most recent change made by the fs_ tools (optionally the most recent one to path). Repeat to go further back. Refuses if the file was changed since by other means (e.g. bash), unless force is true.',
+      parameters: { type: 'object', properties: { path: pathArg, force: { type: 'boolean' } } },
+      /** Restore the before-content of the newest change not yet undone. */
+      async run({ path: p, force }, ctx) {
+        const c = lastChange(ctx.session, p ? rel(p) : null)
+        if (!c) {
+          return fail(p ? `no change to ${rel(p)} to undo` : 'nothing to undo')
+        }
+        const { path: r, before, after } = c.payload
+        guard(ctx.session, [r], 'w')
+        let cur = null
+        try {
+          cur = (await sandbox.readFile(ctx.session, r)).data
+        } catch (e) {
+          if (e.status !== 404) {
+            throw e
+          }
+        }
+        const curSha = cur == null ? null : blobs.put(cur)
+        if (curSha !== after && !force) {
+          return fail(
+            `${r} changed after that edit (by something other than the fs_ tools); set force to restore anyway`,
+          )
+        }
+        if (before == null) {
+          if (cur != null) {
+            await remove(ctx.session, r)
+          }
+        } else {
+          await sandbox.writeFile(ctx.session, r, blobs.get(before))
+        }
+        k.log.append(ctx.session, 'sandbox-files.undo', {
+          change_seq: c.seq,
+          path: r,
+          call_id: ctx.callId,
+        })
+        return before == null
+          ? `undid creation of ${r} (deleted)`
+          : `restored ${r} to its content before change #${c.seq}`
+      },
+    })
+
+    k.context.add({
+      id: 'sandbox-files',
+      requiresTools: true,
+      /** How to use the file tools, and the session's access rules. */
+      system: (session) => {
+        const j = acl(session).toJSON()
+        const special = j.rules.filter((r) => r.access !== 'rw' || r.approve)
+        const rules = special.length
+          ? special
+              .map(
+                (r) =>
+                  `${r.path}: ${r.access === 'none' ? 'hidden' : r.access === 'r' ? 'read-only' : 'writes need user approval'}`,
+              )
+              .join('; ')
+          : 'no restrictions'
+        return `File tools for the workspace (${workdir()}): fs_read (line ranges), fs_list, fs_search, fs_write, fs_edit, fs_patch, fs_delete, fs_move, fs_undo, fs_rules.
+- Read only the lines you need (fs_search to locate, then fs_read with start/end).
+- Change existing files with fs_edit (exact old_string copied from fs_read, without the line-number prefix) or fs_patch (unified diff or SEARCH/REPLACE blocks); use fs_write only for new files or full rewrites. Edits are all-or-nothing; on an error re-read the lines and retry.
+- Prefer these tools over sed/heredocs in bash. Default access: ${j.default}; ${rules}.`
+      },
+    })
+  },
+}
