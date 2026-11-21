@@ -37,6 +37,52 @@ function setPath(o, key, v) {
   return out
 }
 
+/** Deep merge: values of `b` over `a` (plain objects only). */
+function merge(a, b) {
+  if (
+    !a ||
+    typeof a !== 'object' ||
+    Array.isArray(a) ||
+    !b ||
+    typeof b !== 'object' ||
+    Array.isArray(b)
+  ) {
+    return b === undefined ? a : b
+  }
+  const out = { ...a }
+  for (const [k, v] of Object.entries(b)) {
+    out[k] = merge(a[k], v)
+  }
+  return out
+}
+
+/**
+ * What to save from an edited "values in effect" JSON: top-level keys that were already saved, or
+ * whose value differs from the effective one (so defaults are not pinned into the config file).
+ */
+function toSave(parsed, effective, saved) {
+  const out = {}
+  for (const [k, v] of Object.entries(parsed)) {
+    if (k in (saved || {}) || JSON.stringify(v) !== JSON.stringify(effective?.[k])) {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+/** A field with the value in effect as its placeholder / default label. */
+function withEffective(f, effective) {
+  const eff = effective ? getPath(effective, f.key) : undefined
+  if (eff === undefined || eff === null) {
+    return f
+  }
+  return {
+    ...f,
+    default: typeof eff === 'object' ? f.default : eff,
+    placeholder: typeof eff === 'object' ? JSON.stringify(eff) : String(eff),
+  }
+}
+
 /** Split a server validation message ("a: x; b: y") into per-field errors. */
 function fieldErrors(message, fields) {
   const out = {}
@@ -112,7 +158,7 @@ function PluginCard({ p, writable, onSaved }) {
         } catch (err) {
           return setErrors({ _: `Invalid JSON: ${err.message}` })
         }
-        await api.savePluginConfig(p.id, { config })
+        await api.savePluginConfig(p.id, { config: toSave(config, p.effective, p.config) })
         setRaw(null)
       } else {
         const values = {}
@@ -179,26 +225,37 @@ function PluginCard({ p, writable, onSaved }) {
             p.fields.map((f) => (
               <FieldEditor
                 key={f.key}
-                field={f}
+                field={withEffective(f, p.effective)}
                 value={getPath(draft, f.key)}
                 error={errors[f.key]}
                 onChange={(v) => setDraft(setPath(draft, f.key, v))}
               />
             ))
           ) : (
-            <textarea
-              className="mono"
-              rows={12}
-              value={raw}
-              onChange={(e) => setRaw(e.target.value)}
-            />
+            <>
+              <div className="hint">
+                {p.effective
+                  ? 'The values in effect (defaults, environment and saved settings). Only values you change, or that were already saved, are written to the config file.'
+                  : 'The saved config (this plugin does not report its defaults).'}
+              </div>
+              <textarea
+                className="mono"
+                rows={16}
+                value={raw}
+                onChange={(e) => setRaw(e.target.value)}
+              />
+            </>
           )}
           {errors._ && <div className="field-err">{errors._}</div>}
           <div className="row end gap">
             <button
               type="button"
               className="ghost"
-              onClick={() => setRaw(raw === null ? JSON.stringify(draft, null, 2) : null)}
+              onClick={() =>
+                setRaw(
+                  raw === null ? JSON.stringify(merge(p.effective || {}, draft), null, 2) : null,
+                )
+              }
             >
               {raw === null ? 'Edit as JSON' : 'Back to form'}
             </button>
@@ -415,14 +472,15 @@ function EnvTab({ data, onSaved }) {
 }
 
 /**
- * The configuration dialog.
+ * The settings dialog: this browser's chat settings (`chat`, rendered by the app) plus the server
+ * configuration (plugins, environment).
  *
- * @param {{onClose: Function}} props
+ * @param {{onClose: Function, chat?: JSX.Element}} props
  */
-export default function ConfigEditor({ onClose }) {
+export default function ConfigEditor({ onClose, chat }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState('plugins')
+  const [tab, setTab] = useState(chat ? 'chat' : 'plugins')
   const [restarting, setRestarting] = useState(false)
   const [filter, setFilter] = useState('')
 
@@ -459,7 +517,7 @@ export default function ConfigEditor({ onClose }) {
     <div className="overlay" onClick={onClose}>
       <div className="modal wide config" onClick={(e) => e.stopPropagation()}>
         <div className="row">
-          <h2>Configuration</h2>
+          <h2>Settings</h2>
           <span className="spacer" />
           <button type="button" className="ghost" onClick={onClose}>
             Close
@@ -488,6 +546,15 @@ export default function ConfigEditor({ onClose }) {
           </div>
         )}
         <div className="tabs">
+          {chat && (
+            <button
+              type="button"
+              className={tab === 'chat' ? 'on' : ''}
+              onClick={() => setTab('chat')}
+            >
+              Chat
+            </button>
+          )}
           <button
             type="button"
             className={tab === 'plugins' ? 'on' : ''}
@@ -507,7 +574,8 @@ export default function ConfigEditor({ onClose }) {
             />
           )}
         </div>
-        {!data && !error && <div className="hint">Loading…</div>}
+        {tab === 'chat' && chat}
+        {!data && !error && tab !== 'chat' && <div className="hint">Loading…</div>}
         {data && tab === 'plugins' && (
           <>
             <p className="hint">

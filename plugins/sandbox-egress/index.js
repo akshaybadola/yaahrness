@@ -83,6 +83,7 @@ export default {
    */
   setup(k) {
     const cfg = configFrom(process.env, k.config)
+    k.settings.effective(() => ({ ...cfg }))
     const allowFile = path.join(k.dataDir, 'allow.txt')
     const allowlist = createAllowlist(allowFile, cfg.allow)
     let proxy = null // { child, ready: Promise }

@@ -536,6 +536,7 @@ function configView(k) {
       fields: s.fields || [],
       schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
       config: file.plugins?.config?.[m.id] || {},
+      effective: effectiveOf(k, m.id),
     }
   })
   const secrets = new Set(envFields.filter((f) => f.type === 'secret').map((f) => f.key))
@@ -554,5 +555,25 @@ function configView(k) {
       envFields.map((f) => f.key),
       secrets,
     ),
+  }
+}
+
+/**
+ * A plugin's reported effective config (k.settings.effective), or null.
+ *
+ * @param {object} k
+ * @param {string} id
+ * @returns {object|null}
+ */
+function effectiveOf(k, id) {
+  const fn = k.effective.get(id)
+  if (!fn) {
+    return null
+  }
+  try {
+    const v = typeof fn === 'function' ? fn() : fn
+    return v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : null
+  } catch {
+    return null
   }
 }

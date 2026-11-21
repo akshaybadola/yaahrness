@@ -316,18 +316,16 @@ const ENV_HINT = {
 }
 
 /**
- * The settings dialog: provider, system prompt, temperature and configuration status.
+ * Chat settings, kept in this browser: provider, system prompt, temperature, LLM status.
  *
  * @param {object} props
  */
-function Settings({ settings, onChange, config, configError, onClose }) {
+function ChatSettings({ settings, onChange, config, configError }) {
   const p = settings.provider
   const c = config?.[p]
   return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Settings</h2>
-
+    <div className="modal-body">
+      <div>
         <label>Provider</label>
         <select value={p} onChange={(e) => onChange({ ...settings, provider: e.target.value })}>
           <option value="azure">Azure OpenAI</option>
@@ -369,14 +367,10 @@ function Settings({ settings, onChange, config, configError, onClose }) {
           {ENV_HINT[p]}). Optional: {p === 'azure' ? 'AZURE_API_MODELS' : 'OPENAI_API_MODELS'}{' '}
           (comma-separated) adds more choices to the model picker below the chat box. Azure
           deployments named claude* automatically use Anthropic's Messages API
-          (services.ai.azure.com/anthropic). Edit them under 🔧 Configuration → Environment, then
-          restart. Chats are stored on the server as append-only event logs (harness-data/sessions).
+          (services.ai.azure.com/anthropic). Edit them in the Environment tab, then restart. Chats
+          are stored on the server as append-only event logs (harness-data/sessions).
         </p>
-        <div className="row end">
-          <button className="primary" onClick={onClose}>
-            Done
-          </button>
-        </div>
+        <p className="hint">These chat settings are kept in this browser.</p>
       </div>
     </div>
   )
@@ -427,7 +421,6 @@ export default function App() {
   const [settings, setSettings] = useState(() => mergeSettings(load(KEYS.settings, {})))
   const fileRef = useRef(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [showConfig, setShowConfig] = useState(false)
   const [sidebar, setSidebar] = useState(false)
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState('')
@@ -782,13 +775,6 @@ export default function App() {
           </button>
           <button
             className="ghost"
-            onClick={() => setShowConfig(true)}
-            title="Plugins and environment"
-          >
-            🔧 Configuration
-          </button>
-          <button
-            className="ghost"
             onClick={() => fileRef.current?.click()}
             title="Import chats from a JSON export"
           >
@@ -922,15 +908,18 @@ export default function App() {
       </main>
 
       {showSettings && (
-        <Settings
-          settings={settings}
-          onChange={setSettings}
-          config={config}
-          configError={configError}
+        <ConfigEditor
           onClose={() => setShowSettings(false)}
+          chat={
+            <ChatSettings
+              settings={settings}
+              onChange={setSettings}
+              config={config}
+              configError={configError}
+            />
+          }
         />
       )}
-      {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
     </div>
   )
 }

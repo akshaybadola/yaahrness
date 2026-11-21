@@ -53,7 +53,7 @@ All need the token. They edit `harness.config.json` (atomically; keys outside th
 
 | route | does |
 |---|---|
-| `GET /config` | `{writable, restartable, restartNeeded, configPath, envPath, pluginsFromEnv, enabledListed, plugins: [{id, description, status, error, enabled, default, requires, provides, reload, fields, schemaErrors, config}], envFields: [{plugin, key, type, …}], env: {KEY: {source: file\|shell\|unset, set, shell, value}}}`. Secret values are masked |
+| `GET /config` | `{writable, restartable, restartNeeded, configPath, envPath, pluginsFromEnv, enabledListed, plugins: [{id, description, status, error, enabled, default, requires, provides, reload, fields, schemaErrors, config, effective}], envFields: [{plugin, key, type, …}], env: {KEY: {source: file\|shell\|unset, set, shell, value}}}`. Secret values are masked |
 | `PUT /config/plugins/:id` | `{values: {key: value \| null}}` (null unsets) or `{config: {...}}` (whole object) → validated against the plugin's `settings.fields`; 400 `{errors}` |
 | `PUT /config/enabled` | `{id, enabled}` → writes `plugins.enabled` (materialized from the defaults on first use) → `{warnings}` (missing services, dependents, `HARNESS_PLUGINS` override). Disabling `ui-web` is refused (409) |
 | `PUT /config/env` | `{set: {KEY: "value"}, unset: ["KEY"]}` → writes the env file |

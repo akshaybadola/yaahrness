@@ -195,7 +195,10 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal(st.model, 'gpt-x', 'env file applied on restart')
     v = (await h.api('GET', '/config')).json
     assert.equal(v.restartNeeded, false)
-    assert.equal(v.plugins.find((p) => p.id === 'settings-demo').status, 'loaded')
+    const loaded = v.plugins.find((p) => p.id === 'settings-demo')
+    assert.equal(loaded.status, 'loaded')
+    assert.equal(loaded.effective.count, 3, 'effective config reported by the plugin')
+    assert.equal(loaded.effective.mode, 'b')
 
     // removing a variable from the file takes it out of the environment on the next restart
     await h.api('PUT', '/config/env', { unset: ['DEMO_MODEL'] })
@@ -203,5 +206,23 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal((await h.api('GET', '/settings-demo/state')).json.model, null)
   } finally {
     await h.close()
+  }
+})
+
+test('sandbox-podman reports the config it runs with (env and defaults applied)', async () => {
+  const { boot } = await import('./helpers.mjs')
+  const b = await boot({
+    plugins: ['sandbox-podman'],
+    stub: true,
+    config: { plugins: { config: { 'sandbox-podman': { memory: '3g' } } } },
+  })
+  try {
+    const eff = b.kernel.effective.get('sandbox-podman')()
+    assert.equal(eff.memory, '3g')
+    assert.equal(eff.image, 'localhost/chat-sandbox:latest')
+    assert.equal(eff.workdir, '/work')
+    assert.equal(eff.podman, undefined, 'host paths are not shown')
+  } finally {
+    await b.close()
   }
 })

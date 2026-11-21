@@ -57,7 +57,16 @@ def main():
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(BASE + "/")
-        page.click('button:has-text("Configuration")')
+        page.click('button:has-text("Settings")')
+        check(
+            "one Settings dialog with a Chat tab",
+            page.locator('.tabs button:has-text("Chat")').count() == 1,
+        )
+        check(
+            "no separate Configuration button",
+            page.locator('aside button:has-text("Configuration")').count() == 0,
+        )
+        page.click('.tabs button:has-text("Plugins")')
         page.wait_for_selector(".pcard")
         check("plugins listed", page.locator(".pcard").count() >= 5)
 
@@ -134,9 +143,32 @@ def main():
             plugins.get("settings-demo") == "loaded",
             str(plugins),
         )
-        page.click('button:has-text("Configuration")')
+        page.click('button:has-text("Settings")')
+        page.click('.tabs button:has-text("Plugins")')
         page.wait_for_selector(".pcard")
         check("no restart pending after restart", page.locator(".status.warnbox").count() == 0)
+        card = page.locator(".pcard", has_text="settings-demo")
+        card.locator(".pname").click()
+        check(
+            "form shows the saved value",
+            card.locator(".field", has_text="limits.max").locator("input").input_value() == "7",
+        )
+        card.locator('button:has-text("Edit as JSON")').click()
+        text = card.locator("textarea.mono").last.input_value()
+        shown = json.loads(text)
+        check(
+            "Edit as JSON starts from the config in effect",
+            shown.get("count") == 4 and shown.get("mode") == "b" and shown.get("keep") == "me",
+            text[:200],
+        )
+        before = config_file()["plugins"]["config"]["settings-demo"]
+        card.locator('button:has-text("Save")').click()
+        page.wait_for_selector("text=Saved. Restart to apply.")
+        check(
+            "saving the unchanged JSON pins no defaults",
+            config_file()["plugins"]["config"]["settings-demo"] == before,
+            json.dumps(config_file()["plugins"]["config"]["settings-demo"]),
+        )
         check("no page errors", not errors, str(errors[:3]))
         page.screenshot(path=f"{SHOTS}/config_after.png")
         browser.close()

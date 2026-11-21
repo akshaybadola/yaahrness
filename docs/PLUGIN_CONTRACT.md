@@ -52,6 +52,7 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 | `on(kind \| '*', fn)` → off | called **after** the event is persisted, asynchronously; exceptions are caught and logged |
 | `emit(session, type, data)` | **ephemeral** event: delivered to SSE clients, never persisted, never in model context (live deltas, tool progress, run state) |
 | `onEphemeral(fn)` → off | subscribe to ephemeral events |
+| `settings.effective(fn)` | report the config the plugin runs with (env and defaults applied); `fn()` returns a plain object. The configuration editor uses it for placeholders and as the starting point of "Edit as JSON" |
 | `acceptUser(kind, {validate?})` | let UIs append events of `kind` (must be `<plugin id>.<name>`, one owner per kind) through `POST /api/sessions/:id/events`; `validate(payload)` throws to reject with a 400. Listed in `/api/hello` under `contributions.userEvents` |
 
 ### Tools — `k.tools`

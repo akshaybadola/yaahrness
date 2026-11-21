@@ -18,7 +18,8 @@ from dataclasses import asdict
 
 from fold import fold
 from models import DiscoveryPreferences, wrap
-from pipeline import Run
+from models import RankerWeights
+from pipeline import DEFAULT_LIMITS, Run
 from proto import Plugin
 
 STATE = {"config": {}, "dataDir": "."}
@@ -108,7 +109,27 @@ def init(params):
     """
     STATE["config"] = params.get("config") or {}
     STATE["dataDir"] = params.get("dataDir") or "."
+    cfg = STATE["config"]
+    s2 = cfg.get("s2") or {}
+    effective = {
+        **cfg,
+        "s2": {
+            "url": "http://127.0.0.1:9999",
+            "paper": "/s2_paper_local",
+            "recommend": "/s2_recommendations",
+            "timeout": 120,
+            **s2,
+        },
+        "arxiv": {
+            "srcUrl": "https://arxiv.org/src/{id}",
+            "timeout": 60,
+            **(cfg.get("arxiv") or {}),
+        },
+        "limits": {**DEFAULT_LIMITS, **(cfg.get("limits") or {})},
+        "weights": asdict(RankerWeights.from_dict(cfg.get("weights"))),
+    }
     return {
+        "effectiveConfig": effective,
         "tools": TOOLS,
         "userEvents": ["discovery.decision", "discovery.import", "discovery.objective"],
         "context": [{"id": "discovery", "text": CONTEXT, "requiresTools": True}],

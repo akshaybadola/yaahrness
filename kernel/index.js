@@ -91,6 +91,7 @@ class Kernel {
     this.assetDirs = new Map() // plugin -> abs dir
     this.lifecycle = new Map() // name -> [{plugin, fn}]
     this.subs = [] // { kind, fn, plugin }
+    this.effective = new Map() // plugin id -> () => effective config
     this.userKinds = new Map() // kind -> { plugin, validate } (accepted by POST /sessions/:id/events)
     this.ephemeral = new EventEmitter().setMaxListeners(0)
     this.plugins = new Map() // id -> { manifest, status, error, contributions }
@@ -423,6 +424,14 @@ class Kernel {
       },
       /** Register a callback that runs when the kernel stops. */
       onStop: (fn) => kernel.stoppers.push(fn),
+      settings: {
+        /**
+         * Report the config the plugin actually runs with (defaults and env applied), shown by the
+         * configuration editor as placeholders and as the starting point of "Edit as JSON".
+         * `fn` returns a plain object (or pass the object itself).
+         */
+        effective: (fn) => kernel.effective.set(pluginId, fn),
+      },
       /** Log a line prefixed with the plugin id. */
       logger: (...a) => console.log(`[${pluginId}]`, ...a),
     })

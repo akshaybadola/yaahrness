@@ -50,7 +50,7 @@ One statement per line, braces on every `if`/`for`/`while`, a doc comment on eve
 
 ## Configuration from the browser
 
-🔧 **Configuration** (sidebar) edits everything without touching files by hand:
+⚙ **Settings** (sidebar) has a Chat tab (this browser) and edits the server configuration without touching files by hand:
 - **Plugins:** enable or disable them, and edit each plugin's settings with typed forms built from the `settings` schema in its `plugin.json` (docs/PLUGIN_CONTRACT.md). Raw JSON is always available.
 - **Environment:** endpoints, keys, model names and custom variables, saved to `harness-data/harness.env` (mode 0600). Values there win over the shell.
 - **Restart now** restarts the kernel in the same process (`kernel/host.js`) and reloads the page.

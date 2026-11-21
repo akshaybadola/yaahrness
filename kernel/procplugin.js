@@ -179,6 +179,9 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       },
     })
   }
+  if (init?.effectiveConfig && typeof init.effectiveConfig === 'object') {
+    k.settings.effective(() => init.effectiveConfig)
+  }
   for (const kind of init?.userEvents || []) {
     k.events.acceptUser(kind)
   }

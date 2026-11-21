@@ -46,6 +46,7 @@ export default {
     const cfg = { ...DEFAULTS, ...(k.config || {}) }
     const base = new Access({ default: cfg.default || 'rw', rules: cfg.rules || [] })
     const blobs = k.log.blobs
+    k.settings.effective(() => ({ ...cfg, ...base.toJSON() }))
 
     /** The sandbox workdir (absolute paths under it are accepted). */
     const workdir = () => sandbox.capabilities?.().workdir || '/work'

@@ -27,6 +27,11 @@ export default {
         process.env.SANDBOX_ENV_FILE || (fs.existsSync(defaultEnvFile) ? defaultEnvFile : ''),
       ...k.config,
     })
+    // what it runs with (env + defaults + config), for the configuration editor
+    k.settings.effective(() => {
+      const { baseDir, envFile, nft, nsenter, podman, ...shown } = cfg
+      return shown
+    })
     const engine = createEngine(cfg, { egress })
     k.services.provide('sandbox', engine)
     k.lifecycle.on('session.deleted', (id) => engine.destroy(id))

@@ -15,9 +15,10 @@ The plugin answers within 10 s with everything it contributes:
   "tools":[{"name":"py_echo","description":"…","parameters":{"type":"object","properties":{…}},"tier":"READ","timeoutMs":0}],
   "subscribe":["inject"],
   "context":[{"id":"my-plugin","text":"system-prompt fragment","requiresTools":true}],
-  "userEvents":["my-plugin.decision"] }}
+  "userEvents":["my-plugin.decision"],
+  "effectiveConfig":{"limit":10} }}
 ```
-`userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
+`effectiveConfig` (optional) is the config the plugin runs with after defaults; the configuration editor shows it. `userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
 Process plugins cannot provide services, policies, HTTP routes or UI contributions in v1 (use a Node plugin for those).
 
 ## 2. Kernel → plugin
