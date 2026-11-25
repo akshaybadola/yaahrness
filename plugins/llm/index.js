@@ -12,7 +12,8 @@
  */
 import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
+import { anthropicToOpenAI, responsesToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
+// import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
 import { env, sendJson } from '../../kernel/util.js'
 import { describeError, wrapError } from '../../kernel/errors.js'
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
@@ -170,7 +171,8 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
   if (temperature !== '' && temperature != null && !isNaN(Number(temperature))) {
     input.temperature = Number(temperature)
   }
-  const { url, headers, body, anthropic } = upstream(provider, input)
+  const { url, headers, body, anthropic, responses } = upstream(provider, input)
+  // const { url, headers, body, anthropic } = upstream(provider, input)
   const what = `${provider}${model ? ' ' + model : ''}, ${messages.length} messages${tools?.length ? `, ${tools.length} tools` : ''}`
   const res = await postWithRetry(url, { headers, body: JSON.stringify(body), signal, what })
   if (!res.ok) {
@@ -205,9 +207,15 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
     return
   }
   let readable = Readable.fromWeb(res.body)
-  if (anthropic) {
+  if (anthropic){
     readable = readable.pipe(anthropicToOpenAI())
   }
+  else if (responses){
+    readable = readable.pipe(responsesToOpenAI())
+  }
+  // if (anthropic) {
+  //   readable = readable.pipe(anthropicToOpenAI())
+  // }
   const calls = []
   const thinkingBlocks = []
   let usage

@@ -1,12 +1,22 @@
 /**
  * Provider details for the llm plugin: which environment variables each provider needs, the model
- * lists, and the translation of OpenAI-style requests into Claude's Messages API (and the stream
- * back).
+ * lists, and one adapter per upstream API. The rest of the plugin speaks OpenAI Chat Completions
+ * (requests and SSE chunks); each adapter translates the request out and the stream back.
+ *
+ * APIs:
+ *   openai-chat         POST .../chat/completions          (default; also llama.cpp & co.)
+ *   openai-responses    POST .../responses                 (<P>_API_STYLE=responses or <P>_RESPONSES_MODELS)
+ *   anthropic-messages  POST .../anthropic/v1/messages     (Claude on Azure / Foundry)
  *
  * Example:
  *   missing('azure')                     // ['AZURE_API_KEY', ...] when not configured
- *   const { url, headers, body } = upstream('openai', { model: 'gpt-x', messages, stream: true })
- *   readable.pipe(anthropicToOpenAI())   // Claude SSE -> OpenAI-style SSE chunks
+ *   const { url, headers, body, anthropic, responses } = upstream('openai', { model, messages, stream: true })
+ *   readable.pipe(anthropicToOpenAI())   // Claude SSE    -> OpenAI-style SSE chunks
+ *   readable.pipe(responsesToOpenAI())   // Responses SSE -> OpenAI-style SSE chunks
+ *
+ * Reasoning state round-trips through `thinking_blocks` on assistant messages: Claude blocks are
+ * {type:'thinking'|'redacted_thinking'}, Responses items are {type:'reasoning'} (encrypted). Each
+ * adapter replays only its own kind, so switching models mid-conversation is safe.
  */
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -21,6 +31,14 @@ export const REQUIRED = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],
 }
+
+/** Comma-separated environment variable as a trimmed, non-empty list. */
+const list = (name) =>
+  env(name)
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+
 /**
  * Names of required environment variables that are not set.
  *
@@ -32,17 +50,12 @@ export const missing = (p) => (REQUIRED[p] || []).filter((n) => !env(n))
 /**
  * Models the UI may pick: <P>_API_MODEL (default, first) plus optional comma-separated
  * <P>_API_MODELS. For Azure these are deployment names.
- *
- * @param {string} p  provider id
- * @returns {string[]}
  */
 const modelsFor = (p) => {
   const P = p.toUpperCase()
-  const extra = env(`${P}_API_MODELS`)
-    .split(',')
-    .map((x) => x.trim())
-  return [...new Set([env(`${P}_API_MODEL`), ...extra].filter(Boolean))]
+  return [...new Set([env(`${P}_API_MODEL`), ...list(`${P}_API_MODELS`)].filter(Boolean))]
 }
+
 /** Reasoning effort levels the UI offers. */
 // TODO: Should come from provider or should be provider specific
 export const EFFORTS = ['minimal', 'low', 'medium', 'high']
@@ -67,18 +80,101 @@ export function status() {
   return out
 }
 
-// ---- Claude on Azure (Microsoft Foundry) --------------------------------------------------
-// Claude deployments are NOT served on the OpenAI chat/completions route; they use Anthropic's
-// Messages API at {resource}.services.ai.azure.com/anthropic/v1/messages. The UI keeps speaking
-// OpenAI-style, so we translate the request here and translate the SSE stream back.
+// ---- API selection ------------------------------------------------------------------------
+
 /** Is this model a Claude deployment (served through the Messages API)? */
 const isAnthropicModel = (model) =>
-  /^claude/i.test(model) ||
-  env('AZURE_ANTHROPIC_MODELS')
-    .split(',')
-    .map((x) => x.trim())
-    .filter(Boolean)
-    .includes(model)
+  /^claude/i.test(model) || list('AZURE_ANTHROPIC_MODELS').includes(model)
+
+/**
+ * Which upstream API serves this provider/model.
+ *
+ * @param {string} provider
+ * @param {string} model
+ * @returns {'anthropic-messages'|'openai-responses'|'openai-chat'}
+ */
+export function apiFor(provider, model) {
+  const P = provider.toUpperCase()
+  if (provider === 'azure' && isAnthropicModel(model)) {
+    return 'anthropic-messages'
+  }
+  if (list(`${P}_RESPONSES_MODELS`).includes(model)) {
+    return 'openai-responses'
+  }
+  return env(`${P}_API_STYLE`).toLowerCase() === 'responses' ? 'openai-responses' : 'openai-chat'
+}
+
+// ---- shared helpers -----------------------------------------------------------------------
+
+/** JSON.parse that returns {} instead of throwing. */
+const safeJson = (x) => {
+  try {
+    return JSON.parse(x || '{}')
+  } catch {
+    return {}
+  }
+}
+
+/** Plain text of an OpenAI message content (string or parts). */
+const textOf = (content) =>
+  typeof content === 'string'
+    ? content
+    : (content || []).map((p) => (p?.type === 'text' ? p.text || '' : '')).join('')
+
+/** Tool result content as a string. */
+const toolOutput = (c) => (typeof c === 'string' ? c : JSON.stringify(c ?? ''))
+
+/** This adapter's own reasoning blocks from an assistant message (foreign ones are dropped). */
+const ownBlocks = (m, types) =>
+  (Array.isArray(m.thinking_blocks) ? m.thinking_blocks : []).filter((b) => types.includes(b?.type))
+
+/** Wrap a delta as one OpenAI-style SSE data frame. */
+const frame = (delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
+const usageFrame = (usage) => `data: ${JSON.stringify({ choices: [], usage })}\n\n`
+const errorFrame = (message) =>
+  `data: ${JSON.stringify({ error: { message: message || 'Upstream error' } })}\n\n`
+
+/**
+ * Line-splitting SSE transform: each complete `data:` JSON line goes to `handle`, whose string
+ * result is emitted. The tail is flushed at end of stream, so a final unterminated line is not lost.
+ *
+ * @param {(event: object) => string} handle
+ * @returns {Transform}
+ */
+function sseTransform(handle) {
+  const dec = new StringDecoder('utf8')
+  let buf = ''
+  const run = (raw) => {
+    const line = raw.trim()
+    if (!line.startsWith('data:')) {
+      return ''
+    }
+    let j
+    try {
+      j = JSON.parse(line.slice(5))
+    } catch {
+      return ''
+    }
+    return (j && handle(j)) || ''
+  }
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      buf += dec.write(chunk)
+      const lines = buf.split('\n')
+      buf = lines.pop()
+      cb(null, lines.map(run).join(''))
+    },
+    flush(cb) {
+      const rest = (buf + dec.end()).split('\n').map(run).join('')
+      buf = ''
+      cb(null, rest)
+    },
+  })
+}
+
+// ---- Claude on Azure (Microsoft Foundry): Messages API ------------------------------------
+// Claude deployments are NOT served on the OpenAI chat/completions route; they use Anthropic's
+// Messages API at {resource}.services.ai.azure.com/anthropic/v1/messages.
 
 /** Older models only support manual thinking budgets; newer ones (4.6+, 5.x) use adaptive + effort. */
 const isLegacyThinking = (model) =>
@@ -87,8 +183,6 @@ const isLegacyThinking = (model) =>
 /**
  * Base URL of the Anthropic-compatible endpoint (derived from AZURE_API_ENDPOINT unless
  * AZURE_ANTHROPIC_ENDPOINT overrides it).
- *
- * @returns {string}
  */
 function anthropicBase() {
   const override = env('AZURE_ANTHROPIC_ENDPOINT')
@@ -102,12 +196,7 @@ function anthropicBase() {
   return /\/anthropic$/.test(u) ? u : u + '/anthropic'
 }
 
-/**
- * Convert one OpenAI message part (text / image_url) to an Anthropic content block.
- *
- * @param {object} p
- * @returns {object | null} null for empty or unsupported parts
- */
+/** Convert one OpenAI message part (text / image_url) to an Anthropic content block. */
 function convertPart(p) {
   if (p?.type === 'text') {
     return p.text ? { type: 'text', text: p.text } : null
@@ -125,18 +214,8 @@ function convertPart(p) {
   return null
 }
 
-/** JSON.parse that returns {} instead of throwing. */
-const safeJson = (x) => {
-  try {
-    return JSON.parse(x || '{}')
-  } catch {
-    return {}
-  }
-}
-
 /**
- * Translate an OpenAI-style request into an Anthropic Messages API body (system prompt, role
- * alternation, tool_use/tool_result blocks, thinking settings).
+ * Translate an OpenAI-style request into an Anthropic Messages API body.
  *
  * @param {object} input  `{messages, tools, reasoning_effort, temperature}`
  * @param {string} model
@@ -145,18 +224,21 @@ const safeJson = (x) => {
 function toAnthropic(input, model) {
   const system = []
   const messages = []
-  /** Append content blocks as a message, merging into the previous one when the role repeats. */
+  /** Append content blocks, merging into the previous message when the role repeats. */
   const push = (role, parts) => {
     const last = messages.at(-1)
     if (last && last.role === role) {
-      last.content.push(...parts)
-    } // roles must alternate
-    else {
+      const all = [...last.content, ...parts]
+      // tool_result blocks must lead a user message (stable: order within each group is kept)
+      last.content = [
+        ...all.filter((p) => p.type === 'tool_result'),
+        ...all.filter((p) => p.type !== 'tool_result'),
+      ]
+    } else {
       messages.push({ role, content: parts })
     }
   }
 
-  // Decide thinking first: thinking blocks may only be replayed when thinking is on.
   let maxTokens = Number(env('AZURE_ANTHROPIC_MAX_TOKENS')) || 16000
   const body = { model, stream: true }
   let thinkingOn = false
@@ -169,10 +251,11 @@ function toAnthropic(input, model) {
       thinkingOn = true
     } else {
       if (effort !== 'minimal') {
-        body.thinking = { type: 'adaptive' }
-        // Newer models omit thinking text unless asked: AZURE_ANTHROPIC_THINKING_DISPLAY=summarized
-        if (env('AZURE_ANTHROPIC_THINKING_DISPLAY')) {
-          body.thinking.display = env('AZURE_ANTHROPIC_THINKING_DISPLAY')
+        // Newer models default to display "omitted" (empty thinking text). Ask for summaries
+        // unless overridden; AZURE_ANTHROPIC_THINKING_DISPLAY=omitted restores the old behaviour.
+        body.thinking = {
+          type: 'adaptive',
+          display: env('AZURE_ANTHROPIC_THINKING_DISPLAY') || 'summarized',
         }
         thinkingOn = true
       }
@@ -188,7 +271,7 @@ function toAnthropic(input, model) {
         {
           type: 'tool_result',
           tool_use_id: m.tool_call_id,
-          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          content: toolOutput(m.content),
           ...(m.is_error ? { is_error: true } : {}),
         },
       ])
@@ -200,7 +283,7 @@ function toAnthropic(input, model) {
           ? [{ type: 'text', text: m.content }]
           : []
         : (m.content || []).map(convertPart).filter(Boolean)
-    if (m.role === 'system') {
+    if (m.role === 'system' || m.role === 'developer') {
       system.push(parts.map((p) => p.text || '').join('\n'))
       continue
     }
@@ -216,14 +299,15 @@ function toAnthropic(input, model) {
         )
       }
       // thinking blocks (with signatures) must come first and be replayed unchanged
-      if (thinkingOn && m.thinking_blocks?.length) {
-        parts = [...m.thinking_blocks, ...parts]
+      const blocks = thinkingOn ? ownBlocks(m, ['thinking', 'redacted_thinking']) : []
+      if (blocks.length) {
+        parts = [...blocks, ...parts]
       }
     }
     if (!parts.length) {
       continue
     } // Anthropic rejects empty content (e.g. a previously failed reply)
-    push(m.role, parts)
+    push(m.role === 'assistant' ? 'assistant' : 'user', parts)
   }
   while (messages.length && messages[0].role !== 'user') {
     messages.shift()
@@ -245,31 +329,18 @@ function toAnthropic(input, model) {
 }
 
 /**
- * Create a stream transform: Anthropic SSE in, OpenAI-style chunks out
+ * Stream transform: Anthropic SSE in, OpenAI-style chunks out
  * (`{choices:[{delta:{content|reasoning_content|tool_calls|thinking_block}}]}`).
  *
  * @returns {Transform}
  */
 export function anthropicToOpenAI() {
-  const dec = new StringDecoder('utf8')
-  let buf = ''
   const blocks = {} // block index -> thinking block being accumulated
   const toolIdx = {} // block index -> OpenAI tool_calls index
+  const toolHasArgs = {} // block index -> saw any argument JSON
   let nTools = 0
   const usage = { prompt_tokens: 0, completion_tokens: 0 }
-  /** Wrap a delta as one OpenAI-style SSE data frame. */
-  const frame = (delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
-  /** Translate one SSE line from Anthropic into zero or one OpenAI-style frames. */
-  const handle = (line) => {
-    if (!line.startsWith('data:')) {
-      return ''
-    }
-    let j
-    try {
-      j = JSON.parse(line.slice(5))
-    } catch {
-      return ''
-    }
+  return sseTransform((j) => {
     switch (j.type) {
       case 'message_start': {
         // input is split into uncached + cache reads + cache writes; the window sees all three
@@ -287,20 +358,16 @@ export function anthropicToOpenAI() {
           usage.completion_tokens = j.usage.output_tokens
         }
         usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
-        return `data: ${JSON.stringify({ choices: [], usage })}\n\n`
+        return usageFrame(usage)
       case 'content_block_start': {
         const cb = j.content_block || {}
         if (cb.type === 'tool_use') {
           const ti = nTools++
           toolIdx[j.index] = ti
+          toolHasArgs[j.index] = false
           return frame({
             tool_calls: [
-              {
-                index: ti,
-                id: cb.id,
-                type: 'function',
-                function: { name: cb.name, arguments: '' },
-              },
+              { index: ti, id: cb.id, type: 'function', function: { name: cb.name, arguments: '' } },
             ],
           })
         }
@@ -325,12 +392,16 @@ export function anthropicToOpenAI() {
           if (blocks[j.index]) {
             blocks[j.index].thinking += d.thinking
           }
-          return frame({ reasoning_content: d.thinking })
+          return d.thinking ? frame({ reasoning_content: d.thinking }) : ''
         }
         if (d.type === 'signature_delta' && blocks[j.index]) {
           blocks[j.index].signature = d.signature
         }
         if (d.type === 'input_json_delta') {
+          if (!d.partial_json) {
+            return ''
+          }
+          toolHasArgs[j.index] = true
           return frame({
             tool_calls: [{ index: toolIdx[j.index] ?? 0, function: { arguments: d.partial_json } }],
           })
@@ -338,6 +409,14 @@ export function anthropicToOpenAI() {
         return ''
       }
       case 'content_block_stop': {
+        if (j.index in toolIdx) {
+          // a no-argument tool call streams no JSON at all; give the client valid "{}"
+          const out = toolHasArgs[j.index]
+            ? ''
+            : frame({ tool_calls: [{ index: toolIdx[j.index], function: { arguments: '{}' } }] })
+          delete toolIdx[j.index]
+          return out
+        }
         const b = blocks[j.index]
         if (!b) {
           return ''
@@ -346,30 +425,215 @@ export function anthropicToOpenAI() {
         return frame({ thinking_block: b }) // the client must replay these verbatim with tool results
       }
       case 'error':
-        return `data: ${JSON.stringify({ error: { message: j.error?.message || 'Upstream error' } })}\n\n`
+        return errorFrame(j.error?.message)
       case 'message_stop':
         return 'data: [DONE]\n\n'
       default:
         return ''
     }
-  }
-  return new Transform({
-    /** Split incoming bytes into lines and translate each complete line. */
-    transform(chunk, _enc, cb) {
-      buf += dec.write(chunk)
-      const lines = buf.split('\n')
-      buf = lines.pop()
-      cb(null, lines.map((l) => handle(l.trim())).join(''))
-    },
   })
 }
+
+// ---- OpenAI Responses API -----------------------------------------------------------------
+// Stateless use (store:false): reasoning is returned encrypted and replayed by the client as
+// thinking_blocks of type "reasoning", which keeps chain-of-thought across tool calls.
+
+/** OpenAI message content -> Responses input content (string, or input_text / input_image parts). */
+function toResponsesContent(content) {
+  if (typeof content === 'string') {
+    return content
+  }
+  return (content || [])
+    .map((p) => {
+      if (p?.type === 'text') {
+        return p.text ? { type: 'input_text', text: p.text } : null
+      }
+      if (p?.type === 'image_url' && p.image_url?.url) {
+        return {
+          type: 'input_image',
+          image_url: p.image_url.url,
+          ...(p.image_url.detail ? { detail: p.image_url.detail } : {}),
+        }
+      }
+      return null
+    })
+    .filter(Boolean)
+}
+
+/**
+ * Translate an OpenAI Chat-style request into a Responses API body.
+ *
+ * @param {object} input
+ * @param {string} model  model id (Azure: deployment name)
+ * @param {string} P  provider prefix for env lookups ("AZURE" / "OPENAI")
+ * @returns {object}
+ */
+function toResponses(input, model, P) {
+  const instructions = []
+  const items = []
+  const reasoning = EFFORTS.includes(input.reasoning_effort)
+  for (const m of input.messages || []) {
+    if (m.role === 'system' || m.role === 'developer') {
+      const t = textOf(m.content)
+      if (t) {
+        instructions.push(t)
+      }
+    } else if (m.role === 'tool') {
+      items.push({ type: 'function_call_output', call_id: m.tool_call_id, output: toolOutput(m.content) })
+    } else if (m.role === 'assistant') {
+      if (reasoning) {
+        items.push(...ownBlocks(m, ['reasoning'])) // must precede the calls they led to
+      }
+      const text = textOf(m.content)
+      if (text) {
+        items.push({ role: 'assistant', content: text })
+      }
+      for (const tc of m.tool_calls || []) {
+        items.push({
+          type: 'function_call',
+          call_id: tc.id,
+          name: tc.function.name,
+          arguments: tc.function.arguments || '{}',
+        })
+      }
+    } else {
+      const content = toResponsesContent(m.content)
+      if (content.length) {
+        items.push({ role: 'user', content })
+      }
+    }
+  }
+
+  const body = { model, input: items, stream: true, store: false }
+  if (instructions.length) {
+    body.instructions = instructions.join('\n\n')
+  }
+  if (reasoning) {
+    body.reasoning = {
+      effort: input.reasoning_effort,
+      summary: env(`${P}_REASONING_SUMMARY`) || 'auto', // "none" to switch summaries off
+    }
+    if (body.reasoning.summary === 'none') {
+      delete body.reasoning.summary
+    }
+    body.include = ['reasoning.encrypted_content']
+  } else if (typeof input.temperature === 'number') {
+    body.temperature = input.temperature
+  }
+  if (Array.isArray(input.tools) && input.tools.length) {
+    body.tools = input.tools.map((t) => ({
+      type: 'function',
+      name: t.function.name,
+      description: t.function.description || '',
+      parameters: t.function.parameters || { type: 'object', properties: {} },
+      strict: false, // Responses defaults to strict, which rejects most hand-written schemas
+    }))
+  }
+  const max = Number(env(`${P}_MAX_OUTPUT_TOKENS`))
+  if (max > 0) {
+    body.max_output_tokens = max
+  }
+  return body
+}
+
+/**
+ * Stream transform: Responses API SSE in, OpenAI Chat-style chunks out. Reasoning items arrive as
+ * `thinking_block` deltas, usage as a final usage frame.
+ *
+ * @returns {Transform}
+ */
+export function responsesToOpenAI() {
+  const toolIdx = {} // output_index -> OpenAI tool_calls index
+  const toolHasArgs = {}
+  let nTools = 0
+  return sseTransform((j) => {
+    switch (j.type) {
+      case 'response.output_text.delta':
+        return j.delta ? frame({ content: j.delta }) : ''
+      case 'response.reasoning_summary_text.delta':
+      case 'response.reasoning_text.delta':
+        return j.delta ? frame({ reasoning_content: j.delta }) : ''
+      case 'response.reasoning_summary_part.added':
+        return j.summary_index > 0 ? frame({ reasoning_content: '\n\n' }) : ''
+      case 'response.output_item.added': {
+        const it = j.item || {}
+        if (it.type !== 'function_call') {
+          return ''
+        }
+        const ti = nTools++
+        toolIdx[j.output_index] = ti
+        toolHasArgs[j.output_index] = Boolean(it.arguments)
+        return frame({
+          tool_calls: [
+            {
+              index: ti,
+              id: it.call_id,
+              type: 'function',
+              function: { name: it.name, arguments: it.arguments || '' },
+            },
+          ],
+        })
+      }
+      case 'response.function_call_arguments.delta':
+        if (!j.delta) {
+          return ''
+        }
+        toolHasArgs[j.output_index] = true
+        return frame({
+          tool_calls: [{ index: toolIdx[j.output_index] ?? 0, function: { arguments: j.delta } }],
+        })
+      case 'response.output_item.done': {
+        const it = j.item || {}
+        if (it.type === 'reasoning') {
+          const { status: _s, ...block } = it
+          return frame({ thinking_block: block })
+        }
+        if (it.type === 'function_call' && !toolHasArgs[j.output_index] && j.output_index in toolIdx) {
+          return frame({
+            tool_calls: [
+              { index: toolIdx[j.output_index], function: { arguments: it.arguments || '{}' } },
+            ],
+          })
+        }
+        return ''
+      }
+      case 'response.completed':
+      case 'response.incomplete': {
+        const u = j.response?.usage || {}
+        const usage = {
+          prompt_tokens: u.input_tokens || 0,
+          completion_tokens: u.output_tokens || 0,
+          total_tokens: u.total_tokens || (u.input_tokens || 0) + (u.output_tokens || 0),
+        }
+        if (u.input_tokens_details?.cached_tokens) {
+          usage.prompt_tokens_details = { cached_tokens: u.input_tokens_details.cached_tokens }
+        }
+        if (u.output_tokens_details?.reasoning_tokens) {
+          usage.completion_tokens_details = {
+            reasoning_tokens: u.output_tokens_details.reasoning_tokens,
+          }
+        }
+        return usageFrame(usage) + 'data: [DONE]\n\n'
+      }
+      case 'response.failed':
+        return errorFrame(j.response?.error?.message || 'Response failed')
+      case 'error':
+        return errorFrame(j.message || j.error?.message)
+      default:
+        return ''
+    }
+  })
+}
+
+// ---- request building ---------------------------------------------------------------------
 
 /**
  * Build the upstream HTTP request for a provider.
  *
  * @param {string} provider  "azure" or "openai"
  * @param {object} input  OpenAI-style request (`model`, `messages`, `tools`, ...)
- * @returns {{url: string, headers: object, body: object, anthropic?: boolean}}
+ * @returns {{url: string, headers: object, body: object, anthropic?: boolean, responses?: boolean}}
+ *   `anthropic` / `responses`: pipe the stream through anthropicToOpenAI() / responsesToOpenAI()
  * @throws {Error} (status 400) when the model is not in the allowed list
  */
 export function upstream(provider, input) {
@@ -384,7 +648,13 @@ export function upstream(provider, input) {
       { status: 400 },
     )
   }
-  if (provider === 'azure' && isAnthropicModel(model)) {
+  const api = apiFor(provider, model)
+  const authHeaders =
+    provider === 'azure'
+      ? { 'Content-Type': 'application/json', 'api-key': key }
+      : { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }
+
+  if (api === 'anthropic-messages') {
     return {
       anthropic: true,
       url: `${anthropicBase()}/v1/messages`,
@@ -397,6 +667,19 @@ export function upstream(provider, input) {
     }
   }
 
+  if (api === 'openai-responses') {
+    let url = `${base}/responses`
+    if (provider === 'azure') {
+      // v1 GA surface needs no api-version; dated versions use the legacy route
+      const ver = env('AZURE_API_VERSION')
+      url = /^(v1|latest|preview)$/i.test(ver)
+        ? `${base}/openai/v1/responses${/^preview$/i.test(ver) ? '?api-version=preview' : ''}`
+        : `${base}/openai/responses?api-version=${encodeURIComponent(ver)}`
+    }
+    return { responses: true, url, headers: authHeaders, body: toResponses(input, model, P) }
+  }
+
+  // openai-chat
   const body = { ...input }
   delete body.model
   if (body.stream) {
@@ -415,13 +698,9 @@ export function upstream(provider, input) {
     const ver = env('AZURE_API_VERSION')
     return {
       url: `${base}/openai/deployments/${encodeURIComponent(model)}/chat/completions?api-version=${encodeURIComponent(ver)}`,
-      headers: { 'Content-Type': 'application/json', 'api-key': key },
+      headers: authHeaders,
       body,
     }
   }
-  return {
-    url: `${base}/chat/completions`,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: { ...body, model },
-  }
+  return { url: `${base}/chat/completions`, headers: authHeaders, body: { ...body, model } }
 }
