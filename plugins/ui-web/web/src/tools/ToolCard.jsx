@@ -95,6 +95,48 @@ function Files({ files, chatId }) {
  *
  * @param {{m: object, chatId: string, onDecide: (callId: string, choice: string) => void}} props
  */
+/**
+ * Collapsible tool output: live stdout/stderr while running (open), then collapsed with a one-line
+ * preview; the result text of tools without stdout (most plugin tools) is shown the same way.
+ * Errors and denials stay open.
+ *
+ * @param {{m: object}} props
+ */
+function ToolOutput({ m }) {
+  const live = m.status === 'running'
+  const failed = m.status === 'error' || m.status === 'denied'
+  const text = m.stdout || m.stderr ? null : m.content
+  if (!m.stdout && !m.stderr && !text) {
+    return null
+  }
+  if (m.status === 'pending') {
+    return null
+  }
+  const first = String(m.stdout || m.stderr || text || '')
+    .trim()
+    .split('\n')[0]
+    .slice(0, 100)
+  const lines =
+    String(m.stdout || '').split('\n').length + String(m.stderr || '').split('\n').length
+  return (
+    <details className="tool-output" open={live || failed}>
+      <summary>
+        {live ? 'Output (live)' : failed ? 'Error' : 'Output'}
+        {!live && first ? <span className="tool-preview"> · {first}</span> : null}
+        {m.stdout || m.stderr ? <span className="tool-preview"> · {lines} lines</span> : null}
+      </summary>
+      {m.stdout || m.stderr ? (
+        <pre className="tool-out">
+          {m.stdout}
+          {m.stderr && <span className="stderr">{m.stderr}</span>}
+        </pre>
+      ) : (
+        <pre className="tool-out">{text}</pre>
+      )}
+    </details>
+  )
+}
+
 export default memo(function ToolCard({ m, chatId, onDecide }) {
   const code = typeof m.args?.code === 'string' ? m.args.code : null
   const lang = LANG[m.args?.language] || ''
@@ -146,18 +188,7 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
         </div>
       )}
 
-      {(m.stdout || m.stderr) && (
-        <pre className="tool-out">
-          {m.stdout}
-          {m.stderr && <span className="stderr">{m.stderr}</span>}
-        </pre>
-      )}
-      {!m.stdout &&
-        !m.stderr &&
-        m.status !== 'pending' &&
-        m.status !== 'running' &&
-        m.content &&
-        m.status !== 'done' && <div className="tool-note">{m.content}</div>}
+      <ToolOutput m={m} />
       {m.files?.length > 0 && <Files files={m.files} chatId={m.session || chatId} />}
     </div>
   )

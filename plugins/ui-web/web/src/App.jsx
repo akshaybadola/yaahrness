@@ -149,6 +149,44 @@ const flatten = (s) => ({
 })
 
 /**
+ * Collapsible reasoning of an assistant turn. Open while the model is still thinking (no answer
+ * text yet), collapsed afterwards. When the provider reports reasoning tokens but sends no text
+ * (OpenAI/Azure reasoning models over chat completions; Claude without
+ * AZURE_ANTHROPIC_THINKING_DISPLAY=summarized), says so instead of showing nothing.
+ *
+ * @param {{m: object, streaming: boolean}} props
+ */
+function Reasoning({ m, streaming }) {
+  const [open, setOpen] = useState(null) // null: follow streaming; then the user's choice
+  if (!m.reasoning) {
+    return m.reasoningTokens ? (
+      <div className="think think-hidden" title="The provider does not return reasoning text">
+        Reasoned · {m.reasoningTokens} tokens (text not returned by the provider)
+      </div>
+    ) : null
+  }
+  const thinking = streaming && !m.content
+  const words = m.reasoning.trim().split(/\s+/).length
+  return (
+    <details
+      className="think"
+      open={open ?? thinking}
+      onToggle={(e) => {
+        if (e.target.open !== (open ?? thinking)) {
+          setOpen(e.target.open)
+        }
+      }}
+    >
+      <summary>
+        {thinking ? 'Thinking…' : 'Reasoning'} · {words} words
+        {m.reasoningTokens ? ` · ${m.reasoningTokens} tokens` : ''}
+      </summary>
+      <div className="plain">{m.reasoning}</div>
+    </details>
+  )
+}
+
+/**
  * One message in the list: user bubble, assistant bubble (reasoning, Markdown, copy/regenerate),
  * tool card, banner or plugin-rendered event.
  *
@@ -180,7 +218,14 @@ const Message = memo(function Message({
       </div>
     )
   }
-  if (m.role === 'assistant' && !m.content && !m.reasoning && !m.error && m.toolCalls?.length) {
+  if (
+    m.role === 'assistant' &&
+    !m.content &&
+    !m.reasoning &&
+    !m.reasoningTokens &&
+    !m.error &&
+    m.toolCalls?.length
+  ) {
     return null // an assistant turn that only called tools; the tool cards say it all
   }
   const streaming = running && m.draft
@@ -189,12 +234,7 @@ const Message = memo(function Message({
       <div className="bubble">
         {m.role === 'assistant' ? (
           <>
-            {m.reasoning && (
-              <details className="think">
-                <summary>Thinking</summary>
-                <div className="plain">{m.reasoning}</div>
-              </details>
-            )}
+            <Reasoning m={m} streaming={streaming} />
             {m.content ? <Markdown>{m.content}</Markdown> : streaming && <Dots />}
             {m.error && <div className="error">⚠ {m.error}</div>}
             {!running && !m.draft && m.content && (
@@ -231,7 +271,6 @@ const Message = memo(function Message({
 /** Options of the reasoning-effort picker: [value, label]. */
 const EFFORT_OPTIONS = [
   ['', 'Reasoning: default'],
-  ['off', 'Reasoning: off'],
   ['minimal', 'Reasoning: minimal'],
   ['low', 'Reasoning: low'],
   ['medium', 'Reasoning: medium'],

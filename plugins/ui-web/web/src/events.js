@@ -60,6 +60,9 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
           content: p.text || '',
           stream: p.stream,
           ...(p.reasoning ? { reasoning: p.reasoning } : {}),
+          ...(p.usage?.completion_tokens_details?.reasoning_tokens
+            ? { reasoningTokens: p.usage.completion_tokens_details.reasoning_tokens }
+            : {}),
           ...(p.tool_calls?.length ? { toolCalls: p.tool_calls } : {}),
         })
         break
