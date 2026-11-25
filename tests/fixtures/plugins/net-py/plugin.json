@@ -1,0 +1,15 @@
+{
+  "id": "net-py",
+  "version": "1.0.0",
+  "description": "Test fixture: a Python process plugin that reads its environment, fetches URLs through the egress proxy and registers a notify-style callback.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "default": false,
+  "optional": ["host-demo"],
+  "capabilities": {
+    "secrets": ["NET_PY_KEY"],
+    "net": ["127.0.0.1"],
+    "tools": { "register": ["net_*"] },
+    "events": { "append": ["net-py.*"] }
+  }
+}

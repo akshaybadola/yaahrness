@@ -22,6 +22,8 @@ const ALL = [
   'ui-web',
   'echo-py',
   'discovery',
+  'notify',
+  'guard',
 ]
 /** Contents of a plugin's README. */
 const readme = (id) =>

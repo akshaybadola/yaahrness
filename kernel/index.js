@@ -18,6 +18,11 @@ import { env, fail, readJson, readJsonFile } from './util.js'
 import { loadPlugins } from './plugins.js'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
+import { Capabilities } from './caps.js'
+import { createLogger } from './logger.js'
+import { describeError } from './errors.js'
+import { startNetProxy } from './netproxy.js'
+import { PluginHosts } from './hosts.js'
 
 /** Event kinds a UI may post: namespaced, same alphabet as log kinds. */
 const KIND_RE = /^[a-z][a-z0-9-]*\.[a-z][\w.:-]*$/
@@ -34,6 +39,8 @@ const RESERVED = new Set([
   'contributions',
   'config',
   'assets',
+  'plugins',
+  'logs',
 ])
 
 /**
@@ -97,7 +104,13 @@ class Kernel {
     this.plugins = new Map() // id -> { manifest, status, error, contributions }
     this.stoppers = []
     /** Log a line prefixed with [kernel]. */
-    this.log = (...a) => console.log('[kernel]', ...a)
+    this.logger = createLogger({
+      level: env('HARNESS_LOG_LEVEL') || config.log?.level || 'info',
+      dir: config.log?.file === false ? null : path.join(home, 'logs'),
+      stderr: config.log?.stderr !== false,
+    })
+    this.log = this.logger.scope('kernel')
+    this.caps = new Capabilities(config.capabilities || {}, (line) => this.log.warn(line))
     for (const r of coreRoutes(this)) {
       this.routes.push(r)
     }
@@ -107,6 +120,9 @@ class Kernel {
   async start() {
     this.recover()
     this.store.on('event', (ev) => this._dispatchEvent(ev))
+    this.netproxy = await startNetProxy(this)
+    this.stoppers.unshift(() => this.netproxy.close())
+    this.hosts = new PluginHosts(this)
     await loadPlugins(this)
   }
 
@@ -116,7 +132,7 @@ class Kernel {
       try {
         await fn()
       } catch (e) {
-        this.log('stop error', e.message)
+        this.log.error('a stop callback failed', e)
       }
     }
   }
@@ -161,7 +177,7 @@ class Kernel {
         try {
           await sub.fn(ev)
         } catch (e) {
-          this.log(`subscriber of "${sub.plugin}" failed on ${ev.kind}: ${e.message}`)
+          this.log.error(`subscriber of "${sub.plugin}" failed on ${ev.kind} (seq ${ev.seq})`, e)
         }
       })
     }
@@ -189,7 +205,7 @@ class Kernel {
       try {
         await h.fn(...args)
       } catch (e) {
-        this.log(`lifecycle ${name} of "${h.plugin}" failed: ${e.message}`)
+        this.log.error(`lifecycle hook ${name} of "${h.plugin}" failed`, e)
       }
     }
   }
@@ -201,11 +217,20 @@ class Kernel {
    * @param {{tools?: boolean}} [opts]  false omits blocks that only make sense with tools
    * @returns {{id: string, text: string}[]}
    */
-  collectContext(session, { tools = true } = {}) {
-    return this.contexts
+  async collectContext(session, { tools = true } = {}) {
+    const list = this.contexts
       .filter((c) => tools || !c.requiresTools)
       .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
-      .map((c) => ({ id: c.id, text: c.system(session) }))
+    return Promise.all(
+      list.map(async (c) => {
+        try {
+          return { id: c.id, text: await c.system(session) }
+        } catch (e) {
+          this.log.error(`context block "${c.id}" of "${c.plugin}" failed; it is left out`, e)
+          return { id: c.id, text: '' }
+        }
+      }),
+    )
   }
 
   /**
@@ -238,7 +263,8 @@ class Kernel {
   api(pluginId, { manifest = {}, rec = newRecord(), config = {} } = {}) {
     const kernel = this
     const dataDir = path.join(this.home, 'plugins', pluginId)
-    const perms = new Set(manifest.permissions || [])
+    /** Check a use against the plugin's declared capabilities (throws when denied). */
+    const gate = (cap, value) => kernel.caps.gate(pluginId, manifest, cap, value)
     /** Remember (once) that the plugin used something, for GET /hello and the docs test. */
     const note = (list, v) => {
       if (!list.includes(v)) {
@@ -256,7 +282,11 @@ class Kernel {
         fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
         return dataDir
       },
-      env,
+      /** Read an environment variable; only names declared in `capabilities.secrets` (when declared). */
+      env: (name) => {
+        gate('secrets', name)
+        return env(name)
+      },
       log: {
         /** Append an event to a session; the plugin id is the default actor. */
         append: (session, kind, payload, opts) => {
@@ -264,23 +294,45 @@ class Kernel {
           if (!s) {
             throw new Error(`no such session "${session}"`)
           }
+          gate('events.append', kind)
           note(rec.logKinds, kind)
           return s.append(kind, payload, { actor: opts?.actor || pluginId })
         },
         /** Own events after `opts.since`, optionally filtered by `opts.kinds`. */
-        read: (session, opts) => kernel.store.open(session)?.read(opts) ?? [],
+        read: (session, opts) => {
+          gate('sessions', 'read')
+          return kernel.store.open(session)?.read(opts) ?? []
+        },
         /** All events along the session's branch (includes a fork's parent prefix). */
-        readAll: (session) => kernel.store.open(session)?.readAll() ?? [],
+        readAll: (session) => {
+          gate('sessions', 'read')
+          return kernel.store.open(session)?.readAll() ?? []
+        },
         /** Newest event of a kind, or null. */
-        latest: (session, kind) => kernel.store.open(session)?.latest(kind) ?? null,
+        latest: (session, kind) => {
+          gate('sessions', 'read')
+          return kernel.store.open(session)?.latest(kind) ?? null
+        },
         /** Create a session. */
-        create: (opts) => kernel.store.create({ ...opts, actor: pluginId }),
+        create: (opts) => {
+          gate('sessions', 'create')
+          return kernel.store.create({ ...opts, actor: pluginId })
+        },
         /** Find a session object by id. */
-        open: (id) => kernel.store.open(id),
+        open: (id) => {
+          gate('sessions', 'read')
+          return kernel.store.open(id)
+        },
         /** Summaries of all sessions. */
-        list: () => kernel.store.list(),
+        list: () => {
+          gate('sessions', 'read')
+          return kernel.store.list()
+        },
         /** Fork a session at an event. */
-        fork: (id, at, opts) => kernel.store.fork(id, at, opts),
+        fork: (id, at, opts) => {
+          gate('sessions', 'fork')
+          return kernel.store.fork(id, at, opts)
+        },
         blobs: kernel.blobs,
       },
       events: {
@@ -288,6 +340,7 @@ class Kernel {
          * Subscribe to persisted events of a kind (or "*"). Returns an unsubscribe function.
          */
         on(kind, fn) {
+          gate('events.subscribe', kind)
           note(rec.subscribes, kind)
           const sub = { kind, fn, plugin: pluginId }
           kernel.subs.push(sub)
@@ -297,6 +350,7 @@ class Kernel {
         },
         /** Emit an ephemeral event (not persisted, not in context): live deltas, progress, run state. */
         emit: (session, type, data) => {
+          gate('events.emit', type)
           note(rec.emits, type)
           kernel.emit(session, type, data)
         },
@@ -306,6 +360,7 @@ class Kernel {
          * to reject a payload (the error message is returned to the client as a 400).
          */
         acceptUser: (kind, opts = {}) => {
+          gate('events.user', kind)
           kernel.acceptUserKind(pluginId, kind, opts.validate)
           note(rec.userEvents, kind)
         },
@@ -318,18 +373,22 @@ class Kernel {
       tools: {
         /** Register a tool owned by this plugin. */
         register: (spec) => {
+          gate('tools.register', spec.name)
           note(rec.tools, spec.name)
           return kernel.tools.register(spec, pluginId)
         },
         /** List all registered tools. */
         list: () => kernel.tools.list(),
         /** Run a tool call through the full dispatcher (policies and approvals apply). */
-        dispatch: (session, call, opts) =>
-          kernel.tools.dispatch(session, call, { actor: pluginId, ...opts }),
+        dispatch: (session, call, opts) => {
+          gate('tools.dispatch', call?.name)
+          return kernel.tools.dispatch(session, call, { actor: pluginId, ...opts })
+        },
       },
       policy: {
         /** Add a policy to the tool dispatcher's chain. */
         add: (p) => {
+          gate('policy')
           note(rec.policies, p.id)
           kernel.tools.addPolicy(p, pluginId)
         },
@@ -340,6 +399,7 @@ class Kernel {
           if (!c?.id || typeof c.system !== 'function') {
             throw new Error('context needs {id, system(session)}')
           }
+          gate('context')
           note(rec.context, c.id)
           kernel.contexts.push({ ...c, plugin: pluginId })
         },
@@ -354,6 +414,7 @@ class Kernel {
               `service "${name}" is already provided by "${kernel.services.get(name).plugin}"`,
             )
           }
+          gate('services.provide', name)
           note(rec.provides, name)
           kernel.services.set(name, { impl, plugin: pluginId })
         },
@@ -363,6 +424,7 @@ class Kernel {
           if (!s) {
             throw new Error(`service "${name}" is not available (plugin "${pluginId}" needs it)`)
           }
+          gate('services.use', name)
           note(rec.uses, name)
           return s.impl
         },
@@ -371,6 +433,7 @@ class Kernel {
         optional: (name) => {
           const s = kernel.services.get(name)
           if (s) {
+            gate('services.use', name)
             note(rec.uses, name)
           }
           return s?.impl ?? null
@@ -382,40 +445,42 @@ class Kernel {
          * `opts.auth` (or a string): 'token' (default for non-GET) | 'query' | 'none'.
          */
         route: (method, p, handler, opts = {}) => {
-          const auth = typeof opts === 'string' ? opts : opts.auth
+          const auth = typeof opts === 'string' ? opts : opts?.auth
           if (auth && !['token', 'query', 'none'].includes(auth)) {
             throw new Error(`invalid auth "${auth}"`)
           }
           if (RESERVED.has(pluginId)) {
             throw new Error(`plugin id "${pluginId}" is reserved`)
           }
+          gate('http.routes')
           const full = `/${pluginId}${p}`
           note(rec.routes, `${method.toUpperCase()} /api${full}`)
           kernel.routes.push(compileRoute(method, full, handler, auth, pluginId))
         },
         /** Serve the web app itself at "/" (standalone server only); needs permission http:root. */
         mountRoot: (handler) => {
-          if (!perms.has('http:root')) {
-            throw new Error(`plugin "${pluginId}" needs permission "http:root" in plugin.json`)
-          }
+          gate('http.root')
           note(rec.routes, 'ROOT /')
           kernel.rootHandlers.push(handler)
         },
       },
       /** Expose a directory of read-only static files for the plugin's browser modules: /api/assets/<id>/... */
       assets(relDir) {
+        gate('assets')
         const abs = path.resolve(manifest.dir || '.', relDir)
         kernel.assetDirs.set(pluginId, abs)
         note(rec.contributes, `assets:${relDir}`)
       },
       /** Declare an extension-point contribution (e.g. 'ui.renderer'), listed by GET /contributions. */
       contribute: (point, data) => {
+        gate('contribute', point)
         note(rec.contributes, point)
         kernel.contributions.push({ plugin: pluginId, point, data })
       },
       lifecycle: {
         /** Register a handler for a lifecycle hook (e.g. "session.deleted"). */
         on: (name, fn) => {
+          gate('lifecycle', name)
           note(rec.lifecycle, name)
           const l = kernel.lifecycle.get(name) || []
           l.push({ plugin: pluginId, fn })
@@ -433,7 +498,7 @@ class Kernel {
         effective: (fn) => kernel.effective.set(pluginId, fn),
       },
       /** Log a line prefixed with the plugin id. */
-      logger: (...a) => console.log(`[${pluginId}]`, ...a),
+      logger: kernel.logger.scope(pluginId),
     })
   }
 
@@ -478,8 +543,15 @@ class Kernel {
             kernel: this,
           })
         } catch (e) {
+          const status = e.status || 500
+          const d = describeError(e)
+          const say = status >= 500 ? this.log.error : this.log.warn
+          say(
+            `${req.method} ${u.pathname} -> ${status} (route of ${r.plugin || 'kernel'})`,
+            status >= 500 ? e : d.message,
+          )
           if (!res.headersSent) {
-            return fail(res, e.status || 500, e.message)
+            return fail(res, status, d.hint ? `${d.message} — ${d.hint}` : d.message)
           }
           return res.end()
         }

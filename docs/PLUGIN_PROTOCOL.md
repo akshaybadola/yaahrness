@@ -1,7 +1,9 @@
 # Out-of-process plugins (any language)
 
 `plugin.json`: `{ "id": "my-plugin", "runtime": "process", "command": ["python3", "plugin.py"] }`. The kernel spawns the command with the plugin folder as
-cwd and a **minimal environment** (`PATH`, `HOME`, `LANG`, `HARNESS_PLUGIN_ID` — no API keys). Protocol version **1**: UTF-8 JSON, one message per line on
+cwd and a **minimal environment** (`PATH`, `HOME`, `LANG`, `HARNESS_PLUGIN_ID`, `PYTHONPATH=<harness>/sdk/python`, the
+secrets the manifest declares in `capabilities.secrets`, and `HTTPS_PROXY`/`HTTP_PROXY` for the egress proxy when it declares
+`capabilities.net`). Python plugins can use `sdk/python/harness_plugin.py` (stdlib only) instead of the raw protocol. Protocol version **2**: UTF-8 JSON, one message per line on
 stdin/stdout (JSON-RPC 2.0 shape: requests have `id`, notifications don't). stderr is shown in the kernel log. Anything non-JSON on stdout is ignored.
 A working example: `examples/plugins/echo-py/plugin.py` (stdlib only).
 
@@ -19,7 +21,7 @@ The plugin answers within 10 s with everything it contributes:
   "effectiveConfig":{"limit":10} }}
 ```
 `effectiveConfig` (optional) is the config the plugin runs with after defaults; the configuration editor shows it. `userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
-Process plugins cannot provide services, policies, HTTP routes or UI contributions in v1 (use a Node plugin for those).
+Anything else (services, policies, routes, contributions) goes through `k.call` below.
 
 ## 2. Kernel → plugin
 | method | kind | params | expected reply |
@@ -27,6 +29,8 @@ Process plugins cannot provide services, policies, HTTP routes or UI contributio
 | `tool.call` | request | `{tool, args, session, call_id}` | `{content, isError?, data?, aborted?}` (same shape as a Node tool result) |
 | `tool.cancel` | notification | `{call_id, session}` | none; stop the work and return from the pending `tool.call` |
 | `event` | notification | `{event}` (a persisted event of a subscribed kind) | none |
+| `ready` | notification | `{}` | none; the kernel registered what `initialize` returned (calls back into the kernel are fine from here on) |
+| `fn.call` | request | `{id, args}` | the return value of the plugin function behind handle `id` (see handles) |
 | `shutdown` | notification | `{}` | exit (the kernel kills the process after 2 s) |
 
 Handle requests concurrently (a tool may call back into the kernel while the kernel waits for its reply).
@@ -40,7 +44,17 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 | `events.emit` | request | `{session, type, data}` | null (ephemeral event) |
 | `tools.list` / `tools.dispatch` | request | `{}` / `{session, call:{id,name,args}}` | tools / the logged `tool_result` payload |
 | `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `"permissions": ["llm"]` in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |
+| `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective`. Same capability checks as in-process |
+| `service.call` | request | `{name, method, args}` | the result of `services.get(name)[method](...args)` |
+| `fn.call` | request | `{id, args}` | call a kernel-side function handle |
 | `tool.progress` | notification | `{session, call_id, stream, text}` | none (shown live in the tool card) |
-| `log` | notification | `{message}` | none (kernel log) |
+| `log` | notification | `{message, level?}` | none (kernel log; level `debug`/`info`/`warn`/`error`, default `info`). The Python helper has `p.debug/log/warn/error`, and `describe(exc)` for cause chains and hints |
+
+## 4. Function handles
+Any function inside params or results travels as `{"$fn": "<id>"}` (ids are opaque strings chosen by the side that owns the
+function). The receiver calls it with `fn.call {id, args}` and gets its return value. Example: register a notify sender from
+Python with `service.call {"name":"notify","method":"addSender","args":[{"$fn":"py:1"}]}`; the kernel later sends
+`fn.call {"id":"py:1","args":[{"level":"warn","title":"…"}]}`. Policies, tool `run`, HTTP handlers and context `system`
+passed through `k.call` receive plain data only (no kernel objects); HTTP handlers return `{status, headers, body}`.
 
 Errors: reply `{"jsonrpc":"2.0","id":N,"error":{"message":"…"}}`. If the process exits, its tools return errors until the kernel restarts (no auto-restart in v1).

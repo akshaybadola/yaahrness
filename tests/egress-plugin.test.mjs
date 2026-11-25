@@ -152,10 +152,7 @@ test('egress_allow rejects IPs, bare TLD wildcards, junk; wildcard subdomain mat
 test('egress: the agent is told which domains are open and how to ask for more', async () => {
   const b = await boot({ plugins: P, stub: true })
   try {
-    const txt = b.kernel
-      .collectContext('x')
-      .map((c) => c.text)
-      .join('\n')
+    const txt = (await b.kernel.collectContext('x')).map((c) => c.text).join('\n')
     assert.match(txt, /pypi\.org/)
     assert.match(txt, /egress_allow/)
   } finally {

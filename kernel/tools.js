@@ -10,6 +10,7 @@
  *   // result = { call_id: 'c1', ok: true, content: 'hi', duration_ms: 1 }
  */
 import { validateArgs } from './util.js'
+import { describeError } from './errors.js'
 
 /** Tool tiers: READ (safe), ACT (runs only if a policy allows it, else a human confirms), APPROVE (a human always confirms). */
 export const Tier = { READ: 'READ', ACT: 'ACT', APPROVE: 'APPROVE' }
@@ -17,6 +18,22 @@ const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_INLINE = 16_000 // chars of tool output that stay inline in the log / model context
 
 /** Registry of tools and policies plus the dispatcher. One instance per kernel. */
+/**
+ * The error text a failed tool returns to the model and the log: message, cause chain, hint.
+ *
+ * @param {any} e
+ * @param {object} spec  the tool spec (for its owner)
+ * @returns {string}
+ */
+function toolFailure(e, spec) {
+  const d = describeError(e)
+  const causes = d.chain
+    .slice(1)
+    .map((c) => `\n  caused by: ${c.name}: ${c.message}${c.code ? ` [${c.code}]` : ''}`)
+    .join('')
+  return `Tool failed (${spec.owner}): ${d.chain[0]?.message ?? d.message}${causes}${d.hint ? `\n  hint: ${d.hint}` : ''}`
+}
+
 export class Tools {
   /**
    * @param {object} kernel  the owning kernel (used for the session store, blobs and events)
@@ -177,6 +194,25 @@ export class Tools {
         duration_ms: Date.now() - started,
       }
       s.append('tool_result', payload, { actor: 'system' })
+      const log = k.log
+      if (log) {
+        const brief = {
+          session: sessionId,
+          call: call.id,
+          tier: spec?.tier,
+          ms: payload.duration_ms,
+        }
+        if (payload.ok) {
+          log.debug(`tool ${call.name} ok`, brief)
+        } else if (r.denied || r.aborted) {
+          log.info(
+            `tool ${call.name} ${r.denied ? 'denied' : 'cancelled'}: ${content.slice(0, 300)}`,
+            brief,
+          )
+        } else {
+          log.warn(`tool ${call.name} failed: ${content.slice(0, 500)}`, brief)
+        }
+      }
       return payload
     }
 
@@ -210,7 +246,7 @@ export class Tools {
       } catch (e) {
         return finish({
           isError: true,
-          content: `Policy "${p.id}" failed (${e.message}); refusing to run the tool.`,
+          content: `Policy "${p.id}" (plugin ${p.owner}) failed (${describeError(e).message}); refusing to run the tool.`,
           denied: true,
         })
       }
@@ -293,7 +329,7 @@ export class Tools {
       return finish(
         ac.signal.aborted
           ? { aborted: true, content: 'Cancelled by the user.' }
-          : { isError: true, content: `Tool failed: ${e.message}` },
+          : { isError: true, content: toolFailure(e, spec) },
       )
     } finally {
       clearTimeout(timer)

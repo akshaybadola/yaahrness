@@ -20,3 +20,8 @@ POST /api/approvals/<call_id>  {"session":"<id>","granted":true,"remember":true}
 | key | default | |
 |---|---|---|
 | `alwaysAllow` | `[]` | ACT tools that run without asking in every session |
+
+
+## Deferring to approval modes
+
+When another enabled plugin provides the `approval-modes` service (the **guard** plugin does), this policy abstains for every ACT tool that service `covers`. Those tools follow their plugin's `allow_all` / `always_ask` mode instead of the session's tools mode. The service is optional: without it nothing changes.

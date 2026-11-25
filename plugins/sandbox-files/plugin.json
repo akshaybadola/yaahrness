@@ -77,5 +77,26 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "events": {
+      "append": [
+        "sandbox-files.change",
+        "sandbox-files.undo"
+      ],
+      "user": [
+        "sandbox-files.rules"
+      ]
+    },
+    "sessions": [
+      "read"
+    ],
+    "tools": {
+      "register": [
+        "fs_*"
+      ]
+    },
+    "policy": true,
+    "context": true
   }
 }

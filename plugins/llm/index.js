@@ -14,6 +14,8 @@ import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
 import { env, sendJson } from '../../kernel/util.js'
+import { describeError, wrapError } from '../../kernel/errors.js'
+import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
 
 /**
  * OpenAI-style SSE (after translating Claude's if needed) -> async iterator of parsed `data:` JSON.
@@ -98,13 +100,53 @@ export async function contextWindow(cfg, provider, model) {
  */
 async function* stream(args) {
   const window = await contextWindow(cfg, args.provider, args.model || '')
-  for await (const d of rawStream(args)) {
-    yield d.toolCalls ? { ...d, contextWindow: window } : d
+  const t0 = Date.now()
+  let first = 0
+  let chars = 0
+  try {
+    for await (const d of rawStream(args)) {
+      if (!d.toolCalls) {
+        if (!first) {
+          first = Date.now()
+          log.debug(`first token after ${first - t0} ms`, {
+            provider: args.provider,
+            model: args.model,
+          })
+        }
+        chars += (d.content || '').length + (d.reasoning || '').length
+      } else {
+        log.info(`reply complete after ${Date.now() - t0} ms`, {
+          provider: args.provider,
+          model: args.model || '-',
+          chars,
+          toolCalls: d.toolCalls.length,
+          ...(d.usage
+            ? { prompt: d.usage.prompt_tokens, completion: d.usage.completion_tokens }
+            : {}),
+        })
+      }
+      yield d.toolCalls ? { ...d, contextWindow: window } : d
+    }
+  } catch (e) {
+    if (args.signal?.aborted) {
+      log.info(`request cancelled after ${Date.now() - t0} ms`, { provider: args.provider })
+      throw e
+    }
+    if (e.cause || e.status) {
+      throw e // already described (postWithRetry / HTTP status)
+    }
+    const err = wrapError(
+      e,
+      `reading the ${args.provider} stream${first ? ` (${chars} chars received)` : ''}`,
+    )
+    log.error(err.message, e)
+    throw err
   }
 }
 
 let cfg = {}
 
+/** Streams raw provider chunks for one LLM call (no retries, no logging). */
 async function* rawStream({ provider, model, effort, temperature, messages, tools, signal }) {
   if (!REQUIRED[provider]) {
     throw new Error(`Unknown provider "${provider}"`)
@@ -129,15 +171,19 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
     input.temperature = Number(temperature)
   }
   const { url, headers, body, anthropic } = upstream(provider, input)
-  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal })
+  const what = `${provider}${model ? ' ' + model : ''}, ${messages.length} messages${tools?.length ? `, ${tools.length} tools` : ''}`
+  const res = await postWithRetry(url, { headers, body: JSON.stringify(body), signal, what })
   if (!res.ok) {
     let detail = await res.text().catch(() => '')
     try {
       const j = JSON.parse(detail)
       detail = j.error?.message || j.message || detail
     } catch {}
-    throw new Error(detail || `${res.status} ${res.statusText}`)
+    const msg = `${provider} returned HTTP ${res.status} ${res.statusText}${detail ? `: ${detail}` : ''} (${new URL(url).host}${model ? `, model ${model}` : ''})`
+    log.error(msg)
+    throw Object.assign(new Error(msg), { status: res.status })
   }
+  log.debug(`streaming reply (${what})`, { contentType: res.headers.get('content-type') })
   if ((res.headers.get('content-type') || '').includes('application/json')) {
     // upstream ignored stream:true
     const j = await res.json()
@@ -206,6 +252,112 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
   }
 }
 
+/** The plugin's logger (set in setup). */
+let log = Object.assign(() => {}, { debug() {}, info() {}, warn() {}, error() {} })
+let agent = null
+
+/** Network timeouts and retries in effect (config keys, with defaults). */
+export const netSettings = () => ({
+  connectTimeoutMs: Number(cfg.connectTimeoutMs) || 30_000,
+  headersTimeoutMs: Number(cfg.headersTimeoutMs) || 300_000,
+  bodyTimeoutMs: Number(cfg.bodyTimeoutMs) || 300_000,
+  retries: Number.isInteger(cfg.retries) ? cfg.retries : 2,
+})
+
+/** The HTTP dispatcher: timeouts from config; honours HTTPS_PROXY / NO_PROXY when set. */
+function dispatcher() {
+  if (!agent) {
+    const n = netSettings()
+    const opts = {
+      connect: { timeout: n.connectTimeoutMs },
+      headersTimeout: n.headersTimeoutMs,
+      bodyTimeout: n.bodyTimeoutMs,
+    }
+    const proxied = Boolean(env('HTTPS_PROXY') || env('https_proxy'))
+    agent = proxied ? new EnvHttpProxyAgent(opts) : new Agent(opts)
+    log.debug('http dispatcher', { ...n, proxy: proxied ? 'HTTPS_PROXY' : 'none' })
+  }
+  return agent
+}
+
+/** Errors worth another attempt before any response arrived. */
+const RETRY_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+])
+/** HTTP statuses worth another attempt. */
+const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504])
+
+/** Wait, unless aborted. */
+const sleep = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t)
+      reject(signal.reason || new Error('aborted'))
+    })
+  })
+
+/**
+ * POST with timeouts, logging and retries. Retries happen only before a response body is read, so
+ * nothing is ever streamed twice.
+ *
+ * @param {string} url
+ * @param {{headers: object, body: string, signal?: AbortSignal, what: string}} o  `what` names the
+ *   call in logs and errors (provider, model, message count)
+ * @returns {Promise<Response>}
+ * @throws {Error} with the cause chain, the attempts and a hint
+ */
+export async function postWithRetry(url, { headers, body, signal, what }) {
+  const n = netSettings()
+  const u = new URL(url)
+  const where = `${u.origin}${u.pathname}` // never log query strings (keys can live there)
+  let lastErr
+  for (let attempt = 1; attempt <= n.retries + 1; attempt++) {
+    const t0 = Date.now()
+    log.info(`POST ${where} (${what}) attempt ${attempt}/${n.retries + 1}`, { bytes: body.length })
+    try {
+      const res = await undiciFetch(url, {
+        method: 'POST',
+        headers,
+        body,
+        signal,
+        dispatcher: dispatcher(),
+      })
+      log.info(`HTTP ${res.status} from ${u.host} after ${Date.now() - t0} ms (${what})`)
+      if (RETRY_STATUS.has(res.status) && attempt <= n.retries) {
+        const after = Number(res.headers.get('retry-after')) * 1000
+        const wait = Math.min(after || 1000 * 3 ** (attempt - 1), 30_000)
+        const text = await res.text().catch(() => '')
+        log.warn(`retrying ${what} in ${wait} ms: HTTP ${res.status} ${text.slice(0, 300)}`)
+        await sleep(wait, signal)
+        continue
+      }
+      return res
+    } catch (e) {
+      if (signal?.aborted) {
+        throw e
+      }
+      lastErr = e
+      log.warn(`attempt ${attempt} of ${what} failed after ${Date.now() - t0} ms`, e)
+      if (!RETRY_CODES.has(describeError(e).code) || attempt > n.retries) {
+        break
+      }
+      await sleep(1000 * 3 ** (attempt - 1), signal)
+    }
+  }
+  const err = wrapError(lastErr, `POST ${where} (${what}) failed`)
+  log.error(err.message)
+  throw err
+}
+
 export default {
   /**
    * Plugin entry point: provides the "llm" service and GET /config.
@@ -214,7 +366,14 @@ export default {
    */
   setup(k) {
     cfg = k.config || {}
-    k.settings.effective(() => ({ probeProps: true, contextWindows: {}, ...k.config }))
+    log = k.logger
+    agent = null
+    k.settings.effective(() => ({
+      probeProps: true,
+      contextWindows: {},
+      ...netSettings(),
+      ...k.config,
+    }))
     k.services.provide('llm', { stream, status })
     k.http.route('GET', '/config', (req, res) => sendJson(res, 200, status()))
   },

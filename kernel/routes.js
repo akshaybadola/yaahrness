@@ -84,11 +84,55 @@ export function coreRoutes(k) {
           requires: serviceNames(p.manifest).requires,
           provides: serviceNames(p.manifest).provides,
           runtime: p.manifest.runtime || 'node',
+          mode: p.mode || null,
           contributions: p.rec,
         })),
         tools: k.tools.list(),
         services: [...k.services.entries()].map(([name, s]) => ({ name, plugin: s.plugin })),
       }),
+    ),
+
+    R('GET', '/plugins/:id/capabilities', (req, res, { params }) => {
+      const p = k.plugins.get(params.id)
+      if (!p) {
+        return fail(res, 404, `no plugin "${params.id}"`)
+      }
+      sendJson(res, 200, {
+        id: params.id,
+        mode: p.mode || null,
+        ...k.caps.report(params.id, p.manifest),
+      })
+    }),
+
+    // recent log lines (newest last): ?level=warn&scope=llm&limit=200; token because lines may name hosts and paths
+    R(
+      'GET',
+      '/logs',
+      (req, res, { query }) => {
+        const order = { debug: 10, info: 20, warn: 30, error: 40 }
+        const min = order[query.get('level')] || 0
+        const scope = query.get('scope')
+        const limit = Math.min(Number(query.get('limit')) || 200, 1000)
+        const lines = k.logger.ring.filter(
+          (l) => order[l.level] >= min && (!scope || l.scope === scope),
+        )
+        sendJson(res, 200, {
+          level: k.logger.level,
+          file: k.logger.file,
+          lines: lines.slice(-limit),
+        })
+      },
+      'token',
+    ),
+    R(
+      'POST',
+      '/logs/level',
+      async (req, res, { json }) => {
+        const b = await json()
+        k.logger.setLevel(String(b.level))
+        sendJson(res, 200, { level: k.logger.level })
+      },
+      'token',
     ),
 
     R('GET', '/sessions', (req, res) => sendJson(res, 200, { sessions: k.store.list() })),

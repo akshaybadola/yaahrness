@@ -11,9 +11,10 @@
  *   agent.running(sessionId)                     // false
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
-import { render } from './render.js'
+import { render, rebuildRequest } from './render.js'
 import crypto from 'node:crypto'
 import { fail, sendJson } from '../../kernel/util.js'
+import { describeError } from '../../kernel/errors.js'
 
 /** Maximum model/tool round trips per run (a safety net against endless loops). */
 /** Default limit of tool steps per run (config `maxSteps`). */
@@ -49,6 +50,18 @@ function parseCalls(calls) {
   })
 }
 
+/**
+ * One-line description of an event for branch diffs.
+ *
+ * @param {object} e
+ * @returns {string}
+ */
+function briefOf(e) {
+  const p = e.payload || {}
+  const text = p.text || p.content || p.name || p.title || ''
+  return String(text).slice(0, 120)
+}
+
 export default {
   /**
    * Plugin entry point: provides the "agent" service and the HTTP routes.
@@ -80,11 +93,11 @@ export default {
      *
      * @param {string} session
      * @param {object} settings
-     * @returns {boolean} whether tools are enabled for this run
+     * @returns {Promise<boolean>} whether tools are enabled for this run
      */
-    function ensureSystem(session, settings) {
+    async function ensureSystem(session, settings) {
       const toolsOn = settings.tools !== 'off' && k.tools.list().length > 0
-      const context = k.context.collect(session, { tools: toolsOn })
+      const context = await k.context.collect(session, { tools: toolsOn })
       const text = [String(settings.systemPrompt || '').trim(), ...context.map((c) => c.text)]
         .filter(Boolean)
         .join('\n\n')
@@ -125,6 +138,21 @@ export default {
     }
 
     /**
+     * Model parameters of a request (logged in `request` events).
+     *
+     * @param {object} settings
+     * @returns {{provider: string, model: string, effort: string, temperature: any}}
+     */
+    function paramsOf(settings) {
+      return {
+        provider: settings.provider,
+        model: settings.model,
+        effort: settings.effort,
+        temperature: settings.temperature,
+      }
+    }
+
+    /**
      * Stream one model reply, forwarding text deltas to the UI.
      *
      * @param {string} session
@@ -136,12 +164,7 @@ export default {
      */
     async function streamReply(session, settings, tools, signal) {
       const messages = render(k.log.readAll(session), { blobs: k.log.blobs })
-      const params = {
-        provider: settings.provider,
-        model: settings.model,
-        effort: settings.effort,
-        temperature: settings.temperature,
-      }
+      const params = paramsOf(settings)
       // logged BEFORE the call: the request is rebuildable even if the call fails or the kernel dies
       k.log.append(session, 'request', { ...params, tools: !!tools }, { actor: 'agent' })
       const reply = {
@@ -186,11 +209,21 @@ export default {
         }
       } catch (error) {
         if (!signal.aborted) {
-          reply.failure = error.message
+          const d = describeError(error)
+          reply.failure =
+            d.hint && !error.message.includes(d.hint)
+              ? `${error.message} — ${d.hint}`
+              : error.message
+          reply.failureDetail = { chain: d.chain, code: d.code, hint: d.hint }
+          k.logger.error(`model call failed in session ${session}`, error)
         }
       }
       const end = Date.now()
-      reply.timing = { ...reply.timing, totalMs: end - t0, ...(tFirst ? { ttftMs: tFirst - t0 } : {}) }
+      reply.timing = {
+        ...reply.timing,
+        totalMs: end - t0,
+        ...(tFirst ? { ttftMs: tFirst - t0 } : {}),
+      }
       return reply
     }
 
@@ -252,6 +285,88 @@ export default {
     }
 
     /**
+     * Rolling summary: when the rendered context exceeds `summarize.triggerMessages`, ask the
+     * model to summarize everything before the last `summarize.keepMessages` messages and log
+     * it as a `summary` event (render.js then uses it in place of those events). The cut is
+     * placed on a `user` or `inject` event so no tool loop is split. Off unless
+     * `summarize.enabled`.
+     *
+     * @param {string} session
+     * @param {object} settings
+     * @param {AbortSignal} signal
+     */
+    async function maybeSummarize(session, settings, signal) {
+      const conf = { triggerMessages: 60, keepMessages: 20, ...(k.config?.summarize || {}) }
+      if (!conf.enabled) {
+        return
+      }
+      const events = k.log.readAll(session)
+      const msgs = render(events, { blobs: k.log.blobs })
+      if (msgs.length <= conf.triggerMessages) {
+        return
+      }
+      const prev = events.findLast((e) => e.kind === 'summary')
+      const live = events.filter((e) => !prev || e.seq > prev.payload.upto)
+      // walk back from the end to the earliest user/inject boundary that keeps <= keepMessages
+      let cut = -1
+      for (let i = live.length - 1; i > 0; i -= 1) {
+        if (!['user', 'inject'].includes(live[i].kind)) {
+          continue
+        }
+        if (render(live.slice(i), { blobs: k.log.blobs }).length > conf.keepMessages) {
+          break
+        }
+        cut = i
+      }
+      if (cut <= 0) {
+        return
+      }
+      const upto = live[cut - 1].seq
+      const older = render(
+        events.filter((e) => e.seq <= upto),
+        { blobs: k.log.blobs },
+      )
+      const ask = [
+        ...older.filter((m) => m.role !== 'system'),
+        {
+          role: 'user',
+          content:
+            'Summarize the conversation so far for your own later use: goals, decisions, facts ' +
+            'learned (ids, numbers, paths), actions taken and their results, open questions. ' +
+            'Be specific and brief. Reply with the summary only.',
+        },
+      ]
+      let text = ''
+      let usage
+      for await (const delta of llm.stream({ ...paramsOf(settings), messages: ask, signal })) {
+        if (delta.toolCalls) {
+          usage = delta.usage
+        } else {
+          text += delta.content || ''
+        }
+      }
+      // the summary call is logged like a process plugin's llm.complete (never rendered)
+      k.log.append(
+        session,
+        'llm_call',
+        {
+          purpose: 'summary',
+          request: { ...paramsOf(settings), messages: ask },
+          response: { content: text, usage },
+        },
+        { actor: 'agent' },
+      )
+      if (text.trim()) {
+        k.log.append(
+          session,
+          'summary',
+          { upto, text: text.trim(), model: settings.model || null },
+          { actor: 'agent' },
+        )
+      }
+    }
+
+    /**
      * The agent loop for one run: reply, run tools, repeat.
      *
      * @param {string} session
@@ -262,18 +377,25 @@ export default {
     async function run(session, settings, controller) {
       const { signal } = controller
       status(session, 'started')
+      k.logger.info(`run started in session ${session}`, {
+        provider: settings.provider || '-',
+        model: settings.model || '-',
+        tools: settings.tools || '-',
+      })
+      const runT0 = Date.now()
       try {
-        const toolsOn = ensureSystem(session, settings)
+        const toolsOn = await ensureSystem(session, settings)
         const tools = toolsOn ? ensureTools(session) : undefined
-        const maxSteps = Number(k.config?.maxSteps) || MAX_STEPS
+        const maxSteps = settings.maxSteps || Number(k.config?.maxSteps) || MAX_STEPS
         for (let step = 0; step < maxSteps; step += 1) {
+          await maybeSummarize(session, settings, signal)
           const reply = await streamReply(session, settings, tools, signal)
           const parsed = parseCalls(reply.calls)
           if (reply.text || reply.reasoning || parsed.length || reply.failure) {
             logAssistant(session, settings, reply, parsed, signal)
           }
           if (reply.failure) {
-            const failure = { message: reply.failure, where: 'llm' }
+            const failure = { message: reply.failure, where: 'llm', ...(reply.failureDetail || {}) }
             k.log.append(session, 'error', failure, { actor: 'system' })
             break
           }
@@ -290,10 +412,19 @@ export default {
           }
         }
       } catch (error) {
-        const failure = { message: error.message, where: 'agent' }
+        const d = describeError(error)
+        k.logger.error(`agent run failed in session ${session}`, error)
+        const failure = {
+          message: d.message,
+          where: 'agent',
+          chain: d.chain,
+          hint: d.hint,
+          stack: error.stack,
+        }
         k.log.append(session, 'error', failure, { actor: 'system' })
       } finally {
         runs.delete(session)
+        k.logger.info(`run finished in session ${session} after ${Date.now() - runT0} ms`)
         status(session, 'finished')
         setImmediate(() => drain(session)) // queued wakes run after this one
       }
@@ -413,9 +544,13 @@ export default {
      */
     function settingsOf(body, session) {
       const last = k.log.latest(session, 'user')?.payload.settings || {}
-      // server defaults (plugin config) apply when neither the request nor the session sets a value
+      // layers: server defaults (plugin config) < latest message settings < per-session override
+      // (an `agent-loop.settings` event) < this request
+      const override = k.log.latest(session, 'agent-loop.settings')?.payload || {}
       const d = k.config || {}
-      const s = { ...last, ...(body.settings || {}) }
+      const s = { ...last, ...override, ...(body.settings || {}) }
+      const cap = Number(d.maxStepsCap) || 50
+      const steps = Number(s.maxSteps) || Number(d.maxSteps) || MAX_STEPS
       const provider = s.provider || d.defaultProvider
       const tools = s.tools ?? d.defaultTools
       return {
@@ -425,6 +560,7 @@ export default {
         temperature: s.temperature ?? '',
         tools: ['ask', 'auto'].includes(tools) ? tools : 'off',
         systemPrompt: s.systemPrompt || d.systemPrompt || '',
+        maxSteps: Math.max(1, Math.min(steps, cap)),
       }
     }
 
@@ -493,6 +629,89 @@ export default {
     })
 
     // GET -> { running }
+    // per-session overrides of the message settings (tools mode, model, maxSteps...), posted by
+    // UIs with POST /api/sessions/:id/events {kind: "agent-loop.settings", payload}
+    k.events.acceptUser('agent-loop.settings', {
+      /** Allow only known keys with sane values. */
+      validate(p) {
+        const keys = [
+          'provider',
+          'model',
+          'effort',
+          'temperature',
+          'tools',
+          'maxSteps',
+          'systemPrompt',
+        ]
+        for (const key of Object.keys(p)) {
+          if (!keys.includes(key)) {
+            throw new Error(`unknown setting ${key}`)
+          }
+        }
+        if (p.tools !== undefined && !['off', 'ask', 'auto'].includes(p.tools)) {
+          throw new Error('tools must be off, ask or auto')
+        }
+        if (p.maxSteps !== undefined && !(Number.isInteger(p.maxSteps) && p.maxSteps > 0)) {
+          throw new Error('maxSteps must be a positive integer')
+        }
+      },
+    })
+
+    // GET ?seq=N -> dry replay: the request logged at seq, rebuilt from the log alone
+    k.http.route('GET', '/sessions/:id/replay', (req, res, { params, query }) => {
+      const events = k.log.readAll(ensure(params.id).id)
+      const seq = Number(query.get('seq'))
+      const req0 = rebuildRequest(events, seq, { blobs: k.log.blobs })
+      const sha = crypto.createHash('sha256').update(JSON.stringify(req0)).digest('hex')
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ seq, sha256: sha, request: req0 }))
+    })
+
+    // POST {seq, settings?, title?} -> live replay: fork just before the request at seq and run
+    // the agent there with (optionally) different settings, e.g. another model
+    k.http.route('POST', '/sessions/:id/replay', async (req, res, { params, json }) => {
+      const session = ensure(params.id)
+      const body = await json()
+      const events = k.log.readAll(session.id)
+      const at = events.find((e) => e.seq === Number(body.seq) && e.kind === 'request')
+      if (!at) {
+        throw Object.assign(new Error(`no request event with seq ${body.seq}`), { status: 400 })
+      }
+      const fork = k.log.fork(session.id, at.seq - 1, {
+        title: body.title || `replay of ${at.seq}`,
+      })
+      agent.wake(fork.id, settingsOf({ settings: body.settings || {} }, fork.id))
+      res.statusCode = 202
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ id: fork.id, from: at.seq - 1 }))
+    })
+
+    // GET ?a=&b= -> branch diff: shared prefix and the events after it on each side
+    k.http.route('GET', '/diff', (req, res, { query }) => {
+      const a = k.log.readAll(ensure(query.get('a')).id)
+      const b = k.log.readAll(ensure(query.get('b')).id)
+      let common = 0
+      while (
+        common < a.length &&
+        common < b.length &&
+        a[common].seq === b[common].seq &&
+        a[common].kind === b[common].kind &&
+        JSON.stringify(a[common].payload) === JSON.stringify(b[common].payload)
+      ) {
+        common += 1
+      }
+      /** Short form of an event for the diff. */
+      const brief = (e) => ({ seq: e.seq, kind: e.kind, actor: e.actor, summary: briefOf(e) })
+      res.setHeader('content-type', 'application/json')
+      res.end(
+        JSON.stringify({
+          common: common ? a[common - 1].seq : 0,
+          a: a.slice(common).map(brief),
+          b: b.slice(common).map(brief),
+        }),
+      )
+    })
+
     k.http.route('GET', '/sessions/:id/status', (req, res, { params }) => {
       ensure(params.id)
       sendJson(res, 200, { running: agent.running(params.id) })

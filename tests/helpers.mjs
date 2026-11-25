@@ -47,12 +47,19 @@ export async function until(fn, ms = 5000, what = 'condition') {
  * Start a kernel on a temporary home with a throw-away HTTP server in front of it.
  * `plugins` = ids to enable; the real plugins/, test fixtures and examples are all discoverable.
  *
- * @param {{plugins?: string[], config?: object, env?: object, stub?: boolean}} [options]
+ * @param {{plugins?: string[], config?: object, env?: object, stub?: boolean,
+ *   pluginDirs?: string[]}} [options]  `pluginDirs`: extra plugin folders (plugins kept in other repos)
  *   stub=true puts tests/bin/podman first on PATH (no real containers)
  * @returns {Promise<{kernel: object, home: string, stubDir: string, base: string,
  *   api: Function, stubArgv: Function, close: Function}>}
  */
-export async function boot({ plugins = [], config = {}, env = {}, stub = false } = {}) {
+export async function boot({
+  plugins = [],
+  config = {},
+  env = {},
+  stub = false,
+  pluginDirs = [],
+} = {}) {
   const home = tmp()
   const stubDir = tmp('stub-')
   const saved = {}
@@ -81,8 +88,21 @@ export async function boot({ plugins = [], config = {}, env = {}, stub = false }
   const kernel = await createKernel({
     root: REPO,
     home,
-    pluginDirs: [path.join(REPO, 'plugins'), FIXTURES, path.join(REPO, 'examples/plugins')],
-    config: { ...config, plugins: { enabled: plugins, ...(config.plugins || {}) } },
+    pluginDirs: [
+      path.join(REPO, 'plugins'),
+      FIXTURES,
+      path.join(REPO, 'examples/plugins'),
+      ...pluginDirs,
+    ],
+    config: {
+      ...config,
+      plugins: {
+        enabled: plugins,
+        // test fixtures and examples run in-process like the harness's own plugins
+        trusted: [path.join(REPO, 'plugins'), FIXTURES, path.join(REPO, 'examples/plugins')],
+        ...(config.plugins || {}),
+      },
+    },
   })
   const server = http.createServer((req, res) =>
     kernel.handler(req, res, () => {

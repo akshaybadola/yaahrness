@@ -1,0 +1,17 @@
+{
+  "id": "host-demo",
+  "version": "1.0.0",
+  "description": "Test fixture: an async-safe Node plugin exercising the remote k (tools, services, callbacks, policy, context, routes, subscriptions).",
+  "default": false,
+  "optional": { "echo-svc": "^1.0.0" },
+  "provides": { "host-demo": "1.0.0" },
+  "capabilities": {
+    "events": { "append": ["host-demo.*"], "subscribe": ["host-demo.ping"] },
+    "sessions": ["read"],
+    "tools": { "register": ["hd_*"] },
+    "policy": true,
+    "context": true,
+    "http": { "routes": true },
+    "secrets": ["HOST_DEMO_KEY"]
+  }
+}

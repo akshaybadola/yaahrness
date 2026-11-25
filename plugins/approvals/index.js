@@ -5,6 +5,9 @@
  * ({settings:{tools:'off'|'ask'|'auto'}}); "always allow" comes from `approval` events with
  * remember:true. Both are log events, so every decision is reproducible from the log alone.
  *
+ * Tools covered by an "approval-modes" service (the guard plugin's per-plugin allow_all /
+ * always_ask modes) are left to that service: this policy abstains for them.
+ *
  * Example:
  *   tools = 'auto'             -> ACT tools run immediately
  *   tools = 'ask'              -> the dispatcher pauses and logs an `approval_request`
@@ -52,10 +55,14 @@ export default {
        *
        * @returns {undefined | {allow: string} | {approve: string}}
        */
-      check({ session, spec }) {
+      check({ session, spec, kernel }) {
         if (spec.tier !== 'ACT') {
           return undefined
         } // READ: always runs; APPROVE: the kernel forces approval regardless of policies
+        // a provider of "approval-modes" (the guard plugin) decides for the tools it covers
+        if (k.services.optional('approval-modes')?.covers(spec, kernel)) {
+          return undefined
+        }
         const mode = k.log.latest(session, 'user')?.payload.settings?.tools || 'off'
         if (mode === 'auto') {
           return { allow: 'tools mode is auto' }

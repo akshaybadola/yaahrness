@@ -1,0 +1,297 @@
+/**
+ * Kernel side of out-of-process plugins: the requests a plugin process or a plugin host may send,
+ * each executed on that plugin's own `k` (so capability checks and attribution are the same as for
+ * an in-process plugin).
+ *
+ * Two request styles:
+ *   - `k.call {plugin?, path, args}`: call `k.<path>(...args)` (the path must be in REMOTE_PATHS).
+ *     Functions in args arrive as handles and become async callbacks (see rpc.js).
+ *   - named methods (`log.append`, `service.call`, `llm.complete`, ...) for plugins written without
+ *     the handle machinery (docs/PLUGIN_PROTOCOL.md).
+ *
+ * Example (what a Python plugin sends to publish a notify sender):
+ *   {"jsonrpc":"2.0","id":7,"method":"service.call",
+ *    "params":{"name":"notify","method":"addSender","args":[{"$fn":"py:1"}]}}
+ */
+import { readJson, sendJson } from './util.js'
+
+/** `k` paths a remote plugin may call with `k.call`. */
+export const REMOTE_PATHS = new Set([
+  'log.append',
+  'log.read',
+  'log.readAll',
+  'log.latest',
+  'log.create',
+  'log.list',
+  'log.fork',
+  'events.on',
+  'events.emit',
+  'events.acceptUser',
+  'tools.register',
+  'tools.list',
+  'tools.dispatch',
+  'policy.add',
+  'context.add',
+  'context.collect',
+  'services.provide',
+  'services.get',
+  'services.optional',
+  'services.has',
+  'http.route',
+  'assets',
+  'contribute',
+  'lifecycle.on',
+  'onStop',
+  'settings.effective',
+])
+
+/** Plain view of a tool spec handed to a remote policy. */
+const specView = (s) => ({
+  name: s.name,
+  tier: s.tier,
+  owner: s.owner,
+  description: s.description,
+  parameters: s.parameters,
+})
+
+/**
+ * Wrap the arguments of a few `k` calls whose callbacks receive kernel objects (tool ctx, policy
+ * args, HTTP req/res, settings snapshots) so only plain data crosses the process boundary.
+ *
+ * @param {string} path
+ * @param {any[]} args  decoded args (remote functions are async callbacks)
+ * @param {object} peer  the rpc Peer of the plugin process/host
+ * @param {string} pluginId
+ * @returns {any[]}
+ */
+function adapt(path, args, peer, pluginId) {
+  if (path === 'tools.register') {
+    const spec = args[0] || {}
+    const run = spec.run
+    return [
+      {
+        ...spec,
+        /** Run the remote tool; aborts are forwarded as `tool.cancel`. */
+        run: async (a, ctx) => {
+          /** Forward the abort to the remote plugin. */
+          const onAbort = () =>
+            peer.notify('tool.cancel', {
+              plugin: pluginId,
+              call_id: ctx.callId,
+              session: ctx.session,
+            })
+          ctx.signal?.addEventListener('abort', onAbort, { once: true })
+          try {
+            return await run(a, { session: ctx.session, callId: ctx.callId, actor: ctx.actor })
+          } finally {
+            ctx.signal?.removeEventListener('abort', onAbort)
+          }
+        },
+      },
+    ]
+  }
+  if (path === 'policy.add') {
+    const p = args[0] || {}
+    const check = p.check
+    return [
+      {
+        ...p,
+        /** Ask the remote policy with plain data only. */
+        check: (a) =>
+          check({ session: a.session, call: a.call, spec: specView(a.spec), actor: a.actor }),
+      },
+    ]
+  }
+  if (path === 'http.route') {
+    const [method, p, handler, opts] = args
+    return [
+      method,
+      p,
+      /** Forward the request as plain data and write the remote handler's reply. */
+      async (req, res, ctx) => {
+        const hasBody = !['GET', 'HEAD'].includes(req.method)
+        const out =
+          (await handler({
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            params: ctx.params,
+            query: Object.fromEntries(ctx.query),
+            body: hasBody ? await readJson(req) : null,
+          })) || {}
+        const body = out.body
+        if (Buffer.isBuffer(body) || typeof body === 'string') {
+          res.writeHead(out.status || 200, out.headers || {})
+          return res.end(body)
+        }
+        return sendJson(res, out.status || 200, body ?? null)
+      },
+      opts ?? undefined,
+    ]
+  }
+  if (path === 'settings.effective') {
+    const snapshot = args[0]
+    return [() => snapshot]
+  }
+  return args
+}
+
+/**
+ * Sanitise results that would otherwise hand a remote plugin live kernel objects.
+ *
+ * @param {string} path
+ * @param {any} v
+ * @returns {any}
+ */
+function plain(path, v) {
+  if (path === 'log.create' || path === 'log.fork') {
+    return v ? { id: v.id, title: v.title, parent: v.parent ?? null } : null
+  }
+  return v
+}
+
+/**
+ * Request handlers for one remote connection.
+ *
+ * @param {{kernel: object, resolve: (params: object) => {id: string, k: object, manifest: object, config: object}}} opts
+ *   `resolve` maps a request to the plugin it comes from (process plugins: always the same one;
+ *   plugin hosts: `params.plugin`).
+ * @returns {object} method name -> handler `(params, peer) => result`
+ */
+export function kernelMethods({ kernel, resolve }) {
+  /** Throw when a request parameter is missing. */
+  const need = (p, key) => {
+    if (p?.[key] === undefined) {
+      throw new Error(`missing "${key}"`)
+    }
+  }
+  return {
+    /** Generic: `k.<path>(...args)` on the plugin's own `k`. */
+    'k.call': (p, peer) => {
+      const { id, k } = resolve(p)
+      need(p, 'path')
+      if (!REMOTE_PATHS.has(p.path)) {
+        throw new Error(`k.${p.path} is not available to remote plugins`)
+      }
+      const parts = p.path.split('.')
+      const owner = parts.slice(0, -1).reduce((o, key) => o[key], k)
+      const fn = owner[parts.at(-1)]
+      return Promise.resolve(fn(...adapt(p.path, p.args || [], peer, id))).then((v) =>
+        plain(p.path, v),
+      )
+    },
+    /** Call a method of a service the plugin may use: `{name, method, args}`. */
+    'service.call': async (p) => {
+      const { k } = resolve(p)
+      need(p, 'name')
+      need(p, 'method')
+      const impl = k.services.get(p.name)
+      if (typeof impl?.[p.method] !== 'function') {
+        throw new Error(`service "${p.name}" has no method "${p.method}"`)
+      }
+      return impl[p.method](...(p.args || []))
+    },
+    /** Progress line of a running tool call (shown live, not logged). */
+    'tool.progress': (p) => {
+      kernel.emit(p.session, 'progress', {
+        call_id: p.call_id,
+        stream: p.stream || 'stdout',
+        text: String(p.text ?? ''),
+        ...(p.data ? { data: p.data } : {}),
+      })
+      return null
+    },
+    /** A log line from the plugin. */
+    log: (p) => {
+      const logger = resolve(p).k.logger
+      const level = ['debug', 'info', 'warn', 'error'].includes(p?.level) ? p.level : 'info'
+      logger[level](String(p?.message ?? ''), ...(p?.fields ? [p.fields] : []))
+      return null
+    },
+    /** Append an event to a session. Params: {session, kind, payload?, actor?}. */
+    'log.append': (p) => {
+      need(p, 'session')
+      need(p, 'kind')
+      return resolve(p).k.log.append(p.session, p.kind, p.payload || {}, { actor: p.actor })
+    },
+    'log.read': (p) => resolve(p).k.log.read(p.session, { since: p.since, kinds: p.kinds }),
+    'log.readAll': (p) => resolve(p).k.log.readAll(p.session),
+    'log.latest': (p) => resolve(p).k.log.latest(p.session, p.kind),
+    'session.list': (p) => resolve(p).k.log.list(),
+    'session.create': (p) => ({ id: resolve(p).k.log.create({ title: p?.title }).id }),
+    'events.emit': (p) => resolve(p).k.events.emit(p.session, p.type, p.data),
+    'tools.list': (p) => resolve(p).k.tools.list(),
+    'tools.dispatch': (p) => resolve(p).k.tools.dispatch(p.session, p.call, { signal: undefined }),
+    /** One model call through the "llm" service, logged as an `llm_call` event. Needs capability "llm". */
+    'llm.complete': (p) => {
+      const r = resolve(p)
+      return llmComplete(kernel, r, p)
+    },
+  }
+}
+
+/** Default timeout of one plugin model call. */
+const LLM_TIMEOUT_MS = 300_000
+
+/**
+ * Run one non-streaming completion for a remote plugin and log it. The plugin never sees API keys;
+ * the kernel calls the "llm" service and appends one `llm_call` event (request and response, or the
+ * error) to the session, so every model judgment a plugin makes can be rebuilt from the log.
+ *
+ * Example params: {session, messages:[{role:'user', content:'…'}], purpose:'judge', model?, provider?}
+ * Defaults for provider/model/temperature/effort come from the plugin config key `llm`.
+ *
+ * @param {object} kernel
+ * @param {{id: string, k: object, manifest: object, config: object}} r  the calling plugin
+ * @param {object} p  request params
+ * @returns {Promise<{content: string, usage: object, seq: number}>}
+ * @throws {Error} without capability "llm", without an "llm" service, or on an upstream error
+ */
+export async function llmComplete(kernel, r, p) {
+  const { manifest, config } = r
+  if (!kernel.caps.allows(manifest, 'llm')) {
+    throw new Error('permission "llm" is not granted in plugin.json (capability "llm")')
+  }
+  kernel.caps.gate(r.id, manifest, 'llm', p.purpose || '')
+  if (!p?.session || !Array.isArray(p.messages) || !p.messages.length) {
+    throw new Error('llm.complete needs {session, messages:[...]}')
+  }
+  const llm = kernel.services.get('llm')?.impl
+  if (!llm) {
+    throw new Error('no plugin provides the "llm" service')
+  }
+  const d = config?.llm || {}
+  const request = {
+    provider: p.provider || d.provider || 'azure',
+    model: p.model || d.model || '',
+    effort: p.effort ?? d.effort ?? '',
+    temperature: p.temperature ?? d.temperature ?? '',
+    messages: p.messages,
+  }
+  const purpose = String(p.purpose || '').slice(0, 80)
+  const signal = AbortSignal.timeout(Number(d.timeoutMs) || LLM_TIMEOUT_MS)
+  let content = ''
+  let usage = null
+  const s = kernel.store.open(p.session)
+  if (!s) {
+    throw new Error(`no such session "${p.session}"`)
+  }
+  try {
+    for await (const delta of llm.stream({ ...request, signal })) {
+      if (delta.toolCalls) {
+        usage = delta.usage || null
+        break
+      }
+      content += delta.content || ''
+    }
+  } catch (e) {
+    s.append('llm_call', { purpose, request, error: e.message }, { actor: r.id })
+    throw e
+  }
+  const ev = s.append(
+    'llm_call',
+    { purpose, request, response: { content, usage } },
+    { actor: r.id },
+  )
+  return { content, usage, seq: ev.seq }
+}

@@ -11,12 +11,16 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 | | `POST /api/agent-loop/sessions/:id/inject` | token. `{source, event?, run_id?, text?, data?, settings?}` → 202 `{queued, position, duplicate?}`: queues an `inject` event; logged and run when the session is idle (never between a tool call and its result); identical waiting events (source+event+run_id) are dropped |
 | | `POST /api/agent-loop/sessions/:id/stop` | token. aborts the run (tools get an AbortSignal; the sandbox container is killed) |
 | | `GET /api/agent-loop/sessions/:id/status` | `{running}` |
+| | `GET /api/agent-loop/sessions/:id/replay?seq=N` | dry replay: `{seq, sha256, request}`, the request logged at `seq` rebuilt from the log alone |
+| | `POST /api/agent-loop/sessions/:id/replay` | token. `{seq, settings?, title?}` → 202 `{id, from}`: live replay. Forks just before the request at `seq` and runs the agent there, e.g. with another model |
+| | `GET /api/agent-loop/diff?a=&b=` | branch diff: `{common, a, b}`, the last shared seq and each branch's events after it (`seq, kind, actor, summary`) |
+| user events | `agent-loop.settings` | per-session override of the message settings (`provider, model, effort, temperature, tools, maxSteps, systemPrompt`), posted with `POST /api/sessions/:id/events`; the latest wins |
 | context | – | **collects** fragments with `k.context.collect` and records the result as a `system` event whenever it changes |
 | tools | – | lists `k.tools.list()` for the model; dispatches via `k.tools.dispatch` |
-| events logged | `system`, `user`, `assistant`, `meta` (title from first message), `tool_call`/`tool_result` (via dispatcher), `error` | |
+| events logged | `system`, `tools`, `request`, `user`, `assistant`, `meta` (title from first message), `tool_call`/`tool_result` (via dispatcher), `error`, `summary` and `llm_call` (rolling summaries) | |
 | ephemeral emitted | `run` (`started`/`finished`), `delta` | |
 | lifecycle | `session.deleted` | stops a running agent |
-| settings (per message) | `provider, model, effort, temperature, tools: off\|ask\|auto, systemPrompt` | recorded on the `user` event; `approvals` reads `tools` |
+| settings (per message) | `provider, model, effort, temperature, tools: off\|ask\|auto, systemPrompt, maxSteps` | layers: plugin config < latest message < `agent-loop.settings` < this request; recorded on the `user` event; `approvals` reads `tools` |
 | files | – | |
 
 ## Example
@@ -33,6 +37,8 @@ await done
 | key | default | |
 |---|---|---|
 | `maxSteps` | 12 | tool steps per run |
+| `maxStepsCap` | 50 | upper limit for `maxSteps` set per session or per request |
+| `summarize` | `{enabled: false, triggerMessages: 60, keepMessages: 20}` | rolling summaries: past `triggerMessages` rendered messages, everything before the last `keepMessages` (cut on a `user`/`inject` event) is summarized by the model into a `summary` event that render.js uses in its place; the call is logged as `llm_call` (`purpose: "summary"`) |
 | `defaultProvider` / `defaultModel` | azure / provider default | when a client sends none (the web UI always sends them) |
 | `defaultTools` | `off` | tools mode when a client sends none (headless clients) |
 | `systemPrompt` | – | default system prompt when a client sends none |

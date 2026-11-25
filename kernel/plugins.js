@@ -8,6 +8,14 @@
  * Node plugins export default { setup(k), teardown?() } (or just a setup function).
  * Process plugins speak JSON-lines over stdio (docs/PLUGIN_PROTOCOL.md).
  *
+ * Where a Node plugin runs is explicit (kernel config `plugins`):
+ *   "trusted": ["plugins"]        folders whose Node plugins run in the kernel process by default
+ *                                 (default: the harness's own plugins/ folder)
+ *   "runtime": {"train-ops": "inproc", "contrib-x": "host:untrusted"}
+ *       inproc        imported into the kernel process (full privileges; capability checks only)
+ *       host:<group>  run in plugin host <group> (kernel/hosts.js); plugins in a group share it
+ * Node plugins outside the trusted folders and not listed run in their own host `host:<id>`.
+ *
  * Example:
  *   plugins/hello/plugin.json   { "id": "hello", "version": "1.0.0" }
  *   plugins/hello/index.js      export default { setup(k) { k.tools.register({...}) } }
@@ -20,6 +28,8 @@ import { newRecord } from './router.js'
 import { startProcessPlugin } from './procplugin.js'
 import { env } from './util.js'
 import { depGraph, serviceNames } from './deps.js'
+import { mergeCaps } from './caps.js'
+import { describeError } from './errors.js'
 
 /** The kernel's own version (package.json), matched against manifests' `engines.harness`. */
 export const KERNEL_VERSION = JSON.parse(
@@ -35,7 +45,7 @@ const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
  * @param {string[]} dirs
  * @returns {Map<string, object>} id -> manifest (with runtime, entry and dir filled in)
  */
-function discover(dirs) {
+export function discover(dirs) {
   const found = new Map()
   for (const dir of dirs) {
     let ents = []
@@ -72,6 +82,35 @@ function discover(dirs) {
     }
   }
   return found
+}
+
+/**
+ * (Kernel config `plugins.grants.<id>`: capabilities the operator adds to a plugin's declaration,
+ * e.g. `{"net": ["127.0.0.1"]}` for a test server or `{"fs": {"read": ["docs"]}}`.)
+ *
+ * Where a plugin runs: "process", "inproc" or "host:<group>".
+ *
+ * @param {object} kernel
+ * @param {object} m  manifest
+ * @returns {string}
+ */
+export function runtimeOf(kernel, m) {
+  if (m.runtime === 'process') {
+    return 'process'
+  }
+  const cfg = kernel.config.plugins || {}
+  const chosen = cfg.runtime?.[m.id]
+  if (chosen) {
+    if (chosen !== 'inproc' && !/^host:[a-z0-9-]+$/.test(chosen)) {
+      throw new Error(`plugins.runtime.${m.id}: "${chosen}" is not "inproc" or "host:<group>"`)
+    }
+    return chosen
+  }
+  const trusted = (cfg.trusted || [path.join(kernel.root, 'plugins')]).map((d) =>
+    path.resolve(kernel.root, d),
+  )
+  const inTrusted = trusted.some((d) => path.resolve(m.dir).startsWith(d + path.sep))
+  return inTrusted ? 'inproc' : `host:${m.id}`
 }
 
 /**
@@ -115,6 +154,27 @@ export async function loadPlugins(kernel) {
   const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m)
   const graph = depGraph(manifests, KERNEL_VERSION)
   const enabledSet = new Set(todo.keys())
+  const plan = new Map()
+  for (const m of todo.values()) {
+    const grant = cfg.grants?.[m.id]
+    if (grant) {
+      // operator grants extend the declaration explicitly (shown in GET /plugins/:id/capabilities)
+      m.capabilities = mergeCaps(m.capabilities, grant)
+      m.grants = grant
+    }
+    try {
+      m.mode = runtimeOf(kernel, m)
+    } catch (e) {
+      m.mode = 'invalid'
+      m.modeError = e.message
+      continue
+    }
+    if (m.mode.startsWith('host:')) {
+      const g = m.mode.slice(5)
+      plan.set(g, [...(plan.get(g) || []), m])
+    }
+  }
+  kernel.hosts?.plan(plan)
   for (const m of [...todo.values()]) {
     const problems = graph.check(m.id, enabledSet)
     if (problems.length) {
@@ -195,13 +255,21 @@ export async function loadPlugins(kernel) {
 async function loadOne(kernel, m, config) {
   const rec = newRecord()
   const k = kernel.api(m.id, { manifest: m, rec, config })
-  const entry = { manifest: m, status: 'loading', rec }
+  const entry = { manifest: m, status: 'loading', rec, mode: m.mode || 'inproc' }
   kernel.plugins.set(m.id, entry)
   try {
+    if (m.mode === 'invalid') {
+      throw new Error(m.modeError)
+    }
     if (m.runtime === 'process') {
       await startProcessPlugin({ kernel, manifest: m, k, config })
+    } else if (m.mode?.startsWith('host:')) {
+      await kernel.hosts.load(m.mode.slice(5), m, k, config)
     } else {
-      const mod = await import(pathToFileURL(path.join(m.dir, m.entry)).href)
+      // `npm run bundle` pre-registers in-process plugins (scripts/bundle.mjs); else import from disk
+      const mod =
+        globalThis.__HARNESS_BUNDLED__?.[`${m.id}/${m.entry}`] ||
+        (await import(pathToFileURL(path.join(m.dir, m.entry)).href))
       const def = mod.default
       const setup = typeof def === 'function' ? def : def?.setup
       if (typeof setup !== 'function') {
@@ -220,11 +288,12 @@ async function loadOne(kernel, m, config) {
       }
     }
     entry.status = 'loaded'
+    kernel.log.debug(`plugin "${m.id}" loaded`, { mode: entry.mode, version: m.version })
   } catch (e) {
     entry.status = 'failed'
-    entry.error = e.message
+    entry.error = describeError(e).message
     unload(kernel, m.id)
-    kernel.log(`plugin "${m.id}" failed to load: ${e.message}`)
+    kernel.log.error(`plugin "${m.id}" (${m.mode || m.runtime}) failed to load`, e)
   }
 }
 

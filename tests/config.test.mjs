@@ -80,7 +80,11 @@ async function start(config) {
   const home = path.join(root, 'harness-data')
   fs.writeFileSync(
     path.join(root, 'harness.config.json'),
-    JSON.stringify({ pluginDirs: [FIXTURES, path.join(REPO, 'plugins')], ...config }),
+    JSON.stringify({
+      pluginDirs: [FIXTURES, path.join(REPO, 'plugins')],
+      ...config,
+      plugins: { trusted: [FIXTURES, path.join(REPO, 'plugins')], ...(config.plugins || {}) },
+    }),
   )
   const saved = process.env.HARNESS_PLUGINS
   delete process.env.HARNESS_PLUGINS

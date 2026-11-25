@@ -17,7 +17,8 @@ and every plugin's README must list it (a test enforces that).
 | `requires` | service names that must be provided by another **enabled** plugin, else this plugin fails to load |
 | `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
-| `permissions` | `["http:root"]` allows `k.http.mountRoot`; `["llm"]` allows a process plugin's `llm.complete` |
+| `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
+| `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
 | `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins) |
 | `default` | `false` = not enabled unless listed in config |
 
@@ -30,6 +31,10 @@ policies, subscriptions… are removed) and reported as `status:"failed"` with i
 
 ```
 k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logger(...)
+
+`k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
+errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
 `k.config` is `plugins.config[<id>]` from `harness.config.json`.
@@ -96,8 +101,54 @@ All routes sit behind the kernel's Host/Origin/Sec-Fetch-Site guard. `mountRoot(
 ### Lifecycle — `k.lifecycle.on(name, fn)`; `k.onStop(fn)`
 Hooks: `session.deleted(sessionId)` (awaited before the log is removed), `session.forked(parentId, childId)`. `onStop` runs at shutdown.
 
+## Capabilities (`capabilities` in plugin.json)
+Everything a plugin does through `k` is checked against its declaration and recorded per plugin:
+`GET /api/plugins/:id/capabilities` → `{mode, declared, used: {cap: {value: count}}, denied: [...], unused, policy}`.
+Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
+
+| key | gates |
+|---|---|
+| `events.append` / `events.subscribe` / `events.emit` / `events.user` | `k.log.append` kinds / `k.events.on` kinds / `k.events.emit` types / `k.events.acceptUser` kinds |
+| `sessions` | `"read"` (`log.read/readAll/latest/list/open`), `"create"`, `"fork"` |
+| `tools.register` / `tools.dispatch` | tool names it registers / dispatches |
+| `policy`, `context`, `assets` | booleans |
+| `http.routes`, `http.root` | booleans |
+| `contribute`, `lifecycle` | extension points / hook names |
+| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables |
+| `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins). A private address only when named literally (`"127.0.0.1"`) |
+| `fs.read` / `fs.write` | extra folders (relative to the harness root) a plugin host may read / write besides its own folder and data dir |
+| `llm` | `llm.complete` for out-of-process plugins |
+| `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
+
+Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
+`capabilities`; lists are united). Grants are shown in the report.
+Services are declared by `requires`/`optional` (may use) and `provides` (may publish).
+Kernel config `"capabilities": {"mode": "enforce"|"warn", "undeclared": "warn"|"allow"|"deny"}`: a declared plugin's
+undeclared use throws (`enforce`, default) or is only recorded (`warn`); a plugin without a declaration is allowed and
+reported (`undeclared: "warn"`, default), allowed silently, or refused.
+
+## Where a plugin runs (runtime)
+Chosen by the operator, never silently: kernel config `plugins.trusted` (folders, default the harness's own `plugins/`)
+and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`).
+
+| mode | for | isolation |
+|---|---|---|
+| `inproc` | Node plugins in trusted folders (default there) or listed | none: full kernel privileges; capability checks are accountability, not security |
+| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers), HTTP via the egress proxy |
+| `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy (PLUGIN_PROTOCOL.md) |
+
+Plugins in one host group share a process (and can reach each other): group only plugins that trust each other.
+The egress proxy is honoured by standard HTTP clients; without a network namespace it is not a sandbox.
+
+**Writing async-safe plugins** (the same code runs `inproc` and in a host): `await` every `k` call that returns data
+(`services.get/optional/has`, `log.*`, `tools.list/dispatch`, `context.collect`) and every service method; registrations
+may be awaited too (in a host, setup errors surface there). In a host, tool `run` gets `{session, callId, actor, signal,
+emit}`, policies get `{session, call, spec, actor}`, HTTP handlers get a buffered request (`ctx.json()`) and a small
+response object (no streaming), `settings.effective(fn)` is a snapshot, `events.onEphemeral`/`http.mountRoot`/`log.open`
+are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` service. `k.remote` is `true` in a host.
+
 ## Failure and trust model
-- Node plugins run **in the kernel process with full privileges**: only install plugins you trust. Process plugins get a minimal environment (no API keys) and a JSON-lines pipe.
+- `inproc` Node plugins run **in the kernel process with full privileges**: only trust plugins you have read. Hosted and process plugins get a minimal environment (only declared secrets) and talk to the kernel over a pipe.
 - Plugins can never lower a tool's tier, skip the dispatcher, or edit past log lines (append-only API).
 - A crash in a subscriber, policy or tool is contained and logged; the dispatcher turns it into an error `tool_result`.
 

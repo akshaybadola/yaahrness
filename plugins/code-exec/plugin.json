@@ -35,5 +35,17 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "tools": {
+      "register": [
+        "bash",
+        "run_code"
+      ]
+    },
+    "context": true,
+    "http": {
+      "routes": true
+    }
   }
 }

@@ -1,0 +1,203 @@
+/**
+ * Plugin hosts: Node processes that run Node plugins out of the kernel process. Plugins in one host
+ * ("group") share the process; the kernel talks to it over the Node IPC channel with the same
+ * JSON-RPC peer and request set as process plugins (kernel/rpc.js, kernel/remote.js), so every `k`
+ * call is executed on the plugin's own `k` in the kernel: same capability checks, same attribution.
+ *
+ * A host starts with:
+ *   - the environment from kernel/sandboxenv.js (declared secrets of its members, egress proxy),
+ *   - Node's permission model: read access to its members' folders, the host runtime and
+ *     node_modules; write access to its members' data folders; child processes and workers only
+ *     when a member declares `capabilities.exec`.
+ *
+ * Which plugins run where is explicit (kernel config `plugins.runtime`, see kernel/plugins.js).
+ *
+ * Example:
+ *   kernel.hosts.plan(new Map([['contrib', [manifestA, manifestB]]]))
+ *   await kernel.hosts.load('contrib', manifestA, k, config)
+ */
+import { fork } from 'node:child_process'
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { Peer, lines } from './rpc.js'
+import { kernelMethods } from './remote.js'
+import { pluginEnv } from './sandboxenv.js'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+/** Entry script of a plugin host process. */
+const HOST_MAIN = path.join(HERE, 'host', 'main.js')
+
+/** All plugin host processes of a kernel. */
+export class PluginHosts {
+  /** @param {object} kernel */
+  constructor(kernel) {
+    this.kernel = kernel
+    /** @type {Map<string, object[]>} group -> manifests planned for it */
+    this.planned = new Map()
+    /** @type {Map<string, {child: object, peer: Peer, members: Map<string, object>}>} */
+    this.groups = new Map()
+  }
+
+  /**
+   * Record which manifests will share each host (the environment and permissions of a host are
+   * fixed when it starts, so they are computed from the whole plan).
+   *
+   * @param {Map<string, object[]>} plan
+   */
+  plan(plan) {
+    this.planned = plan
+  }
+
+  /** Plugin ids running (or planned) in a group. */
+  members(group) {
+    return (this.planned.get(group) || []).map((m) => m.id)
+  }
+
+  /** Data folder of a plugin (same path as `k.dataDir`). */
+  dataDir(id) {
+    const d = path.join(this.kernel.home, 'plugins', id)
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 })
+    return d
+  }
+
+  /**
+   * Start the host process of a group.
+   *
+   * @param {string} group
+   * @returns {{child: object, peer: Peer, members: Map<string, object>}}
+   */
+  spawn(group) {
+    const kernel = this.kernel
+    const manifests = this.planned.get(group) || []
+    const reads = new Set([HERE, path.join(kernel.root, 'node_modules')])
+    const writes = new Set()
+    for (const m of manifests) {
+      reads.add(m.dir)
+      reads.add(this.dataDir(m.id))
+      writes.add(this.dataDir(m.id))
+      for (const p of m.capabilities?.fs?.read || []) {
+        reads.add(path.resolve(kernel.root, p))
+      }
+      for (const p of m.capabilities?.fs?.write || []) {
+        reads.add(path.resolve(kernel.root, p))
+        writes.add(path.resolve(kernel.root, p))
+      }
+    }
+    const noPermissions = kernel.config.plugins?.hostPermissions === false
+    const execArgv = noPermissions
+      ? []
+      : [
+          '--permission',
+          ...[...reads].map((p) => `--allow-fs-read=${p}`),
+          ...[...writes].map((p) => `--allow-fs-write=${p}`),
+          ...(manifests.some((m) => m.capabilities?.exec)
+            ? ['--allow-child-process', '--allow-worker']
+            : []),
+        ]
+    const env = pluginEnv(kernel, manifests, { HARNESS_HOST_GROUP: group })
+    kernel.log.debug(`starting plugin host "${group}"`, {
+      members: manifests.map((m) => m.id).join(','),
+      permissions: noPermissions ? 'off' : 'on',
+      secrets:
+        Object.keys(env)
+          .filter((key) => !['PATH', 'HOME', 'LANG'].includes(key))
+          .join(',') || '-',
+    })
+    const child = fork(HOST_MAIN, [], {
+      execArgv,
+      env,
+      cwd: kernel.home,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      serialization: 'json',
+    })
+    const members = new Map()
+    const peer = new Peer({
+      name: 'kernel',
+      /** Send one message to the host (dropped once it is gone). */
+      send: (o) => {
+        if (child.connected) {
+          child.send(o)
+        }
+      },
+      methods: kernelMethods({
+        kernel,
+        /** A host request names the plugin it is made for. */
+        resolve: (p) => {
+          const r = members.get(p?.plugin)
+          if (!r) {
+            throw new Error(`plugin "${p?.plugin}" is not loaded in host "${group}"`)
+          }
+          return r
+        },
+      }),
+    })
+    child.on('message', (m) => peer.receive(m))
+    child.on('exit', (code, sig) => {
+      peer.close(`plugin host "${group}" exited (${sig || code})`)
+      const say = code === 0 ? kernel.log.info : kernel.log.error
+      say(
+        `plugin host "${group}" exited (${sig || `code ${code}`}); its plugins' tools now fail until restart`,
+        { members: [...members.keys()].join(',') || '-' },
+      )
+    })
+    child.on('error', (e) => peer.close(`plugin host "${group}": ${e.message}`))
+    const hostLog = kernel.logger.scope(`host:${group}`)
+    lines(
+      child.stdout,
+      () => {},
+      (line) => hostLog.info(line),
+    )
+    lines(
+      child.stderr,
+      () => {},
+      (line) => hostLog.warn(line),
+    )
+    kernel.stoppers.push(async () => {
+      peer.notify('shutdown', {})
+      setTimeout(() => child.kill('SIGKILL'), 2000).unref()
+    })
+    const g = { child, peer, members }
+    this.groups.set(group, g)
+    return g
+  }
+
+  /**
+   * Load one Node plugin into its group's host and run its setup there.
+   *
+   * @param {string} group
+   * @param {object} m  manifest
+   * @param {object} k  the plugin's kernel-side `k` (every remote call runs on it)
+   * @param {object} config  plugin config
+   * @returns {Promise<void>}
+   * @throws {Error} when the host cannot start or the plugin's setup fails
+   */
+  async load(group, m, k, config) {
+    const g = this.groups.get(group) || this.spawn(group)
+    g.members.set(m.id, { id: m.id, k, manifest: m, config })
+    const secrets = {}
+    for (const name of m.capabilities?.secrets || []) {
+      if (!name.includes('*') && process.env[name] !== undefined) {
+        secrets[name] = process.env[name]
+      }
+    }
+    try {
+      await g.peer.call('plugin.load', {
+        plugin: m.id,
+        entry: path.join(m.dir, m.entry),
+        init: {
+          id: m.id,
+          config,
+          root: this.kernel.root,
+          home: this.kernel.home,
+          dataDir: this.dataDir(m.id),
+          kernelVersion: k.kernelVersion,
+          secrets,
+        },
+      })
+    } catch (e) {
+      g.members.delete(m.id)
+      throw new Error(`setup in plugin host "${group}" failed: ${e.message}`, { cause: e })
+    }
+  }
+}

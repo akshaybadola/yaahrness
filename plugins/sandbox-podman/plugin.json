@@ -119,5 +119,15 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "lifecycle": [
+      "session.deleted",
+      "session.forked"
+    ],
+    "exec": true,
+    "secrets": [
+      "SANDBOX_*"
+    ]
   }
 }

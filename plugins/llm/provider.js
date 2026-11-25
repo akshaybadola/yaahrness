@@ -16,6 +16,7 @@ import { env } from '../../kernel/util.js'
  * Connection details come from the shell environment that launches the server. They are used only
  * here (server side); the browser never sees the key.
  */
+// TODO: Should not be required but configurable
 export const REQUIRED = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],
@@ -43,6 +44,7 @@ const modelsFor = (p) => {
   return [...new Set([env(`${P}_API_MODEL`), ...extra].filter(Boolean))]
 }
 /** Reasoning effort levels the UI offers. */
+// TODO: Should come from provider or should be provider specific
 export const EFFORTS = ['minimal', 'low', 'medium', 'high']
 
 /**
@@ -273,8 +275,7 @@ export function anthropicToOpenAI() {
         // input is split into uncached + cache reads + cache writes; the window sees all three
         const u = j.message?.usage || {}
         const cached = u.cache_read_input_tokens || 0
-        usage.prompt_tokens =
-          (u.input_tokens || 0) + cached + (u.cache_creation_input_tokens || 0)
+        usage.prompt_tokens = (u.input_tokens || 0) + cached + (u.cache_creation_input_tokens || 0)
         usage.completion_tokens = u.output_tokens || 0
         if (cached) {
           usage.prompt_tokens_details = { cached_tokens: cached }

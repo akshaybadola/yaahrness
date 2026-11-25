@@ -1,0 +1,12 @@
+{
+  "id": "caps-demo",
+  "version": "1.0.0",
+  "description": "Test fixture: declares a narrow set of capabilities and exposes calls that stay inside or go outside it.",
+  "default": false,
+  "capabilities": {
+    "events": { "append": ["caps-demo.*"] },
+    "sessions": ["read"],
+    "tools": { "register": ["caps_*"] },
+    "secrets": ["CAPS_DEMO_KEY"]
+  }
+}

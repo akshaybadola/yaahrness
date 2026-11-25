@@ -1,9 +1,22 @@
 # chat-ui — a small plugin kernel with an agent, a sandbox and a web UI
 
-Everything is a plugin. The **kernel** (`kernel/`, ~800 lines of Node) is only: the append-only session log, the event bus,
+Everything is a plugin. The **kernel** (`kernel/`, ~4k lines of Node) is only: the append-only session log, the event bus,
 the tool dispatcher (tiers + policy + approval), the plugin loader and the HTTP/SSE API. The LLM provider, the agent loop,
-approvals, the Podman sandbox, the egress allowlist, code execution, file tools with access rules (`plugins/sandbox-files`), the web UI and paper discovery (`plugins/discovery`, off by default) are plugins in `plugins/`.
-UIs (web, Emacs) can post plugin-declared events with `POST /api/sessions/:id/events`. Process plugins with permission `llm` call models through the kernel (`llm.complete`, logged as `llm_call`).
+approvals, the Podman sandbox, the egress allowlist, code execution, file tools with access rules (`plugins/sandbox-files`), budgets/approval modes (`plugins/guard`), notifications (`plugins/notify`) and the web UI are plugins in `plugins/`.
+This repo ships core plugins only. Application plugins live in their own repos and are loaded via `pluginDirs`:
+the trainer and train-ops plugins ship in the trainer repo (`harness/plugins/`), and paper discovery
+(`plugins/discovery`, still here for now) will move out the same way.
+UIs (web, Emacs) can post plugin-declared events with `POST /api/sessions/:id/events`. Process plugins with capability `llm` call models through the kernel (`llm.complete`, logged as `llm_call`).
+Every plugin declares its **capabilities** (events, sessions, tools, secrets, hosts, …); the kernel checks each `k` call
+against them and reports use per plugin (`GET /api/plugins/:id/capabilities`). Where a plugin runs is the operator's
+explicit choice: Node plugins in-process (`inproc`, the default for this repo's `plugins/`) or in a separate plugin host
+process (`host:<group>`, the default elsewhere: only declared secrets, Node permission model, egress proxy); process plugins
+(any language; `sdk/python/harness_plugin.py`) get the same limits. `npm run bundle` lints Node plugins for undeclared
+system access and bundles the in-process ones (`node dist-server/harness.mjs`; rebuild after moving the checkout).
+The `trajectory` plugin shows any session as a timeline at `/api/trajectory/`.
+**Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stderr,
+`harness-data/logs/harness.log` and `GET /api/logs?level=warn&scope=llm`. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
+config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
 Each plugin has a README with an "Interfaces" table of everything it uses or registers (a test keeps them honest).
 
     docs/PLUGIN_CONTRACT.md    the k.* API for in-process (Node) plugins

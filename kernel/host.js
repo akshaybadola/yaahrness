@@ -58,7 +58,7 @@ export async function createHost({ root = process.cwd(), home } = {}) {
         try {
           await host.kernel?.stop()
         } catch (e) {
-          console.error('[host] stop failed:', e.message)
+          host.kernel?.log?.error?.('stopping the kernel failed', e)
         }
         try {
           return await host.start()

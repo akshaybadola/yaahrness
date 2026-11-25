@@ -19,5 +19,19 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "optional": {
+    "approval-modes": "^1.0.0"
+  },
+  "capabilities": {
+    "events": {
+      "subscribe": [
+        "approval"
+      ]
+    },
+    "sessions": [
+      "read"
+    ],
+    "policy": true
   }
 }

@@ -66,7 +66,9 @@ def _parse_bib(text):
     parser = BibTexParser(common_strings=True)
     parser.ignore_nonstandard_types = False
     parser.customization = convert_to_unicode
-    return [{k.lower() if k != "ID" else k: v for k, v in e.items()} for e in parser.parse(text).entries]
+    return [
+        {k.lower() if k != "ID" else k: v for k, v in e.items()} for e in parser.parse(text).entries
+    ]
 
 
 def _parse_bbl(text):
@@ -112,7 +114,7 @@ def entry_arxiv(entry):
 
     Example: entry_arxiv({"journal": "arXiv preprint arXiv:1810.04805"}) -> "1810.04805"
     """
-    if (m := ARXIV_ID_RE.fullmatch((entry.get("eprint") or "").strip())):
+    if m := ARXIV_ID_RE.fullmatch((entry.get("eprint") or "").strip()):
         return m.group(1)
     for k in ("url", "doi", "journal", "note", "howpublished", "raw"):
         v = entry.get(k) or ""
@@ -139,7 +141,9 @@ class Matcher:
                 self.by_arxiv[str(ids["ArXiv"])] = p
             if p.get("title"):
                 self.by_title[normalize(p["title"])] = p
-        self.norm = [(normalize(p.get("title")), surnames(p.get("authors") or []), p) for p in papers]
+        self.norm = [
+            (normalize(p.get("title")), surnames(p.get("authors") or []), p) for p in papers
+        ]
 
     def fuzzy(self, entry):
         """Best (score, paper) by title similarity, helped by surnames and year; (0, None) if none pass."""

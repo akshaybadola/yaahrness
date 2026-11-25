@@ -53,5 +53,44 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "events": {
+      "append": [
+        "user",
+        "assistant",
+        "system",
+        "tools",
+        "request",
+        "meta",
+        "error",
+        "inject",
+        "llm_call",
+        "summary"
+      ],
+      "emit": [
+        "run",
+        "delta"
+      ],
+      "user": [
+        "agent-loop.settings"
+      ]
+    },
+    "sessions": [
+      "read",
+      "create",
+      "fork"
+    ],
+    "tools": {
+      "dispatch": [
+        "*"
+      ]
+    },
+    "http": {
+      "routes": true
+    },
+    "lifecycle": [
+      "session.deleted"
+    ]
   }
 }

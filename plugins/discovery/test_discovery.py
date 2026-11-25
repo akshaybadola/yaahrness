@@ -133,10 +133,18 @@ except ImportError:
 
 REFS = [
     {"paperId": "d", "title": "Journal paper", "externalIds": {"DOI": "10.1/ABC"}},
-    {"paperId": "a", "title": "BERT: Pre-training of deep bidirectional transformers",
-     "externalIds": {"ArXiv": "1810.04805"}, "authors": [{"name": "Jacob Devlin"}]},
-    {"paperId": "f", "title": "Probing classifiers: promises, shortcomings, and advances",
-     "authors": [{"name": "Yonatan Belinkov"}], "year": 2022},
+    {
+        "paperId": "a",
+        "title": "BERT: Pre-training of deep bidirectional transformers",
+        "externalIds": {"ArXiv": "1810.04805"},
+        "authors": [{"name": "Jacob Devlin"}],
+    },
+    {
+        "paperId": "f",
+        "title": "Probing classifiers: promises, shortcomings, and advances",
+        "authors": [{"name": "Yonatan Belinkov"}],
+        "year": 2022,
+    },
     {"paperId": "z", "title": "Attention is all you need", "authors": [{"name": "Ashish Vaswani"}]},
 ]
 
@@ -146,7 +154,9 @@ class CitationsTest(unittest.TestCase):
 
     def test_helpers(self):
         """Surnames from both BibTeX name forms; arXiv ids from eprint or journal text."""
-        self.assertEqual(surnames("Devlin, Jacob and Ming-Wei Chang and others"), {"devlin", "chang"})
+        self.assertEqual(
+            surnames("Devlin, Jacob and Ming-Wei Chang and others"), {"devlin", "chang"}
+        )
         self.assertEqual(entry_arxiv({"eprint": "1810.04805v2"}), "1810.04805")
         self.assertEqual(entry_arxiv({"journal": "arXiv preprint arXiv:2101.00001"}), "2101.00001")
         self.assertIsNone(entry_arxiv({"journal": "ACL"}))
@@ -157,11 +167,18 @@ class CitationsTest(unittest.TestCase):
             {"ID": "k1", "doi": "10.1/abc", "title": "whatever"},
             {"ID": "k2", "title": "{BERT}", "eprint": "1810.04805"},
             {"ID": "k3", "title": "Probing Classifiers: Promises, Shortcomings, and Advances"},
-            {"ID": "k4", "title": "Attention is all we need", "author": "Vaswani, Ashish and Shazeer, Noam"},
+            {
+                "ID": "k4",
+                "title": "Attention is all we need",
+                "author": "Vaswani, Ashish and Shazeer, Noam",
+            },
             {"ID": "k5", "title": "Unrelated", "journal": "arXiv:2301.00001"},
             {"ID": "k6", "title": "Totally unrelated work"},
         ]
-        got = {r["key"]: (r["method"], r["paper"] and r["paper"]["paperId"]) for r in resolve(entries, REFS)}
+        got = {
+            r["key"]: (r["method"], r["paper"] and r["paper"]["paperId"])
+            for r in resolve(entries, REFS)
+        }
         self.assertEqual(got["k1"], ("doi", "d"))
         self.assertEqual(got["k2"], ("arxiv", "a"))
         self.assertEqual(got["k3"], ("title", "f"))
@@ -173,7 +190,9 @@ class CitationsTest(unittest.TestCase):
         """natbib-style \\bibitem with \\newblock: key, authors, title, year."""
         bbl = "\\begin{thebibliography}{1}\n\\bibitem[V(2017)]{vas17} A. Vaswani.\n\\newblock Attention is all you need.\n\\newblock In NeurIPS, 2017.\n\\end{thebibliography}"
         (e,) = _parse_bbl(bbl)
-        self.assertEqual((e["ID"], e["title"], e["year"]), ("vas17", "Attention is all you need", "2017"))
+        self.assertEqual(
+            (e["ID"], e["title"], e["year"]), ("vas17", "Attention is all you need", "2017")
+        )
 
     @unittest.skipUnless(HAVE_BIB, "bibtexparser not installed")
     def test_bib_preferred_and_deduped(self):

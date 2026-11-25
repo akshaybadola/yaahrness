@@ -221,9 +221,19 @@ def resolve_citations(args):
     ]
     for r in shown:
         p = r["paper"]
-        target = f"{p.get('paperId')} | {p.get('title')}" if p else (r["arxiv"] and f"arXiv:{r['arxiv']}") or "?"
+        target = (
+            f"{p.get('paperId')} | {p.get('title')}"
+            if p
+            else (r["arxiv"] and f"arXiv:{r['arxiv']}") or "?"
+        )
         lines.append(f"- {r['key']}: {r['method']} {r['score']} -> {target}")
-    view = {"paper_id": pid, "arxiv": str(arxiv), "resolved": n_ok, "total": len(rows), "items": rows}
+    view = {
+        "paper_id": pid,
+        "arxiv": str(arxiv),
+        "resolved": n_ok,
+        "total": len(rows),
+        "items": rows,
+    }
     return {"content": "\n".join(lines)[:12000], "data": wrap(view, "CitationMap")}
 
 
@@ -255,7 +265,9 @@ def tool(name, args, ctx):
         n = sum(len(v) for v in st.tags.values())
         return f"Imported {len(st.tags)} tags ({n} tagged papers) and {len(st.notes)} notes."
     if name == "discovery_run":
-        return Run(ctx.kernel, ctx, STATE["effective"], args.get("limits"), STATE["dataDir"]).execute()
+        return Run(
+            ctx.kernel, ctx, STATE["effective"], args.get("limits"), STATE["dataDir"]
+        ).execute()
     if name == "discovery_inbox":
         st = state_of(ctx)
         items = st.inbox(bool(args.get("include_deferred")))[: int(args.get("limit") or 20)]

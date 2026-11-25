@@ -25,3 +25,20 @@ for await (const d of llm.stream({ provider: "azure", messages: [{ role: "user",
 ```
 GET /api/llm/config  ->  {"azure":{"ok":true,"model":"gpt-x","models":["gpt-x"]}, "openai":{"ok":false,"missing":["OPENAI_API_KEY"]}}
 ```
+
+## Network: timeouts, retries, logging
+Requests go through undici with these settings (plugin config; also in Configuration → llm):
+
+| key | default | |
+|---|---|---|
+| `connectTimeoutMs` | `30000` | TCP + TLS connect. Node's own default is 10 s, which is what "fetch failed" on a slow network usually was |
+| `headersTimeoutMs` | `300000` | until the response headers arrive (model start-up) |
+| `bodyTimeoutMs` | `300000` | longest gap between streamed chunks |
+| `retries` | `2` | extra attempts on connect/DNS/reset errors and HTTP 408/429/5xx, with 1 s, 3 s backoff (or `Retry-After`). A stream that has started is never retried |
+
+`HTTPS_PROXY` / `NO_PROXY` in the kernel's environment are honoured. Every attempt is logged (`[llm]`: URL without the
+query string, provider, model, message count, bytes, status, time to headers, time to first token, usage). A failure
+names the URL, provider and model and carries the whole cause chain and a hint, e.g.
+`POST https://x.openai.azure.com/openai/deployments/gpt-x/chat/completions (azure gpt-x, 3 messages) failed: fetch failed:
+Connect Timeout Error … [UND_ERR_CONNECT_TIMEOUT] — no TCP/TLS connection within the connect timeout …`; the same text is
+logged as the session's `error` event (with `chain`, `code`, `hint`).

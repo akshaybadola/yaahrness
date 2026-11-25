@@ -20,6 +20,37 @@
         "type": "boolean",
         "label": "Probe llama.cpp /props",
         "help": "Read n_ctx from the OpenAI-compatible server when no window is set"
+      },
+      {
+        "key": "connectTimeoutMs",
+        "type": "integer",
+        "min": 1000,
+        "default": 30000,
+        "label": "Connect timeout (ms)",
+        "help": "TCP+TLS connection to the provider; raise on slow networks"
+      },
+      {
+        "key": "headersTimeoutMs",
+        "type": "integer",
+        "min": 1000,
+        "default": 300000,
+        "label": "Time to first response headers (ms)"
+      },
+      {
+        "key": "bodyTimeoutMs",
+        "type": "integer",
+        "min": 1000,
+        "default": 300000,
+        "label": "Longest gap between streamed chunks (ms)"
+      },
+      {
+        "key": "retries",
+        "type": "integer",
+        "min": 0,
+        "max": 10,
+        "default": 2,
+        "label": "Retries before the first byte",
+        "help": "Connect/DNS/reset errors and HTTP 408/429/5xx; a started stream is never retried"
       }
     ],
     "env": [
@@ -113,5 +144,17 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "http": {
+      "routes": true
+    },
+    "secrets": [
+      "AZURE_*",
+      "OPENAI_*"
+    ],
+    "net": [
+      "*"
+    ]
   }
 }

@@ -26,7 +26,13 @@ function Dots() {
 
 /** Compact token count: 950, 12.3k, 1.05M. */
 const fmtTok = (n) =>
-  n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`
+  n >= 1e6
+    ? `${(n / 1e6).toFixed(2)}M`
+    : n >= 1e4
+      ? `${Math.round(n / 1e3)}k`
+      : n >= 1e3
+        ? `${(n / 1e3).toFixed(1)}k`
+        : `${n}`
 
 /** Seconds with one decimal. */
 const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
@@ -41,7 +47,9 @@ function StatsLine({ stats }) {
   if (!l) {
     return null
   }
-  const parts = [`last ${fmtTok(l.in)} in${l.cached ? ` (${fmtTok(l.cached)} cached)` : ''} / ${fmtTok(l.out)} out`]
+  const parts = [
+    `last ${fmtTok(l.in)} in${l.cached ? ` (${fmtTok(l.cached)} cached)` : ''} / ${fmtTok(l.out)} out`,
+  ]
   const t = []
   if (l.ttftMs != null) {
     t.push(`${fmtSec(l.ttftMs)} to first token`)
@@ -171,6 +179,7 @@ const Message = memo(function Message({
 /** Options of the reasoning-effort picker: [value, label]. */
 const EFFORT_OPTIONS = [
   ['', 'Reasoning: default'],
+  ['off', 'Reasoning: off'],
   ['minimal', 'Reasoning: minimal'],
   ['low', 'Reasoning: low'],
   ['medium', 'Reasoning: medium'],
@@ -601,7 +610,9 @@ export default function App() {
   const last = messages[messages.length - 1]
   // between sending and the first token (and between tool rounds) nothing else is on screen
   const waiting =
-    running && !messages.some((m) => m.draft) && !(last?.role === 'tool' && last.status === 'running')
+    running &&
+    !messages.some((m) => m.draft) &&
+    !(last?.role === 'tool' && last.status === 'running')
 
   useEffect(() => {
     const el = scrollRef.current
@@ -927,23 +938,23 @@ export default function App() {
             stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
           }}
         >
-          {messages.length ? (
-            messages.map((m, i) => (
-              <Message
-                key={m.id}
-                m={m}
-                isLast={
-                  i === messages.length - 1 ||
-                  (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
-                }
-                running={running}
-                onRegenerate={onRegenerate}
-                chatId={activeId}
-                onDecide={onDecide}
-                renderers={renderers}
-              />
-            ))
-          ) : null}
+          {messages.length
+            ? messages.map((m, i) => (
+                <Message
+                  key={m.id}
+                  m={m}
+                  isLast={
+                    i === messages.length - 1 ||
+                    (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
+                  }
+                  running={running}
+                  onRegenerate={onRegenerate}
+                  chatId={activeId}
+                  onDecide={onDecide}
+                  renderers={renderers}
+                />
+              ))
+            : null}
           {waiting && (
             <div className="msg assistant">
               <div className="bubble">

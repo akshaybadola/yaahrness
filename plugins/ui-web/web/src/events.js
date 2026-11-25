@@ -194,7 +194,8 @@ export function usageStats(events) {
       ttftMs: t.ttftMs,
       totalMs: t.totalMs,
       // llama.cpp reports decode speed; otherwise estimate it from wall time after the first token
-      tps: gen || (t.totalMs && out ? out / (Math.max(t.totalMs - (t.ttftMs || 0), 1) / 1000) : null),
+      tps:
+        gen || (t.totalMs && out ? out / (Math.max(t.totalMs - (t.ttftMs || 0), 1) / 1000) : null),
       ctx: u.total_tokens ?? inp + out,
       window: p.context_window || null,
     }

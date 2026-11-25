@@ -20,5 +20,21 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "events": {
+      "append": [
+        "user",
+        "assistant"
+      ]
+    },
+    "sessions": [
+      "read",
+      "create"
+    ],
+    "http": {
+      "routes": true,
+      "root": true
+    }
   }
 }

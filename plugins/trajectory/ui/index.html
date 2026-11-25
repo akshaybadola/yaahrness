@@ -1,0 +1,537 @@
+<!doctype html>
+<!--
+  Trajectory viewer (served by the trajectory plugin at /api/trajectory/). No build step.
+  Example: open http://localhost:5173/api/trajectory/#<session id>
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trajectories</title>
+    <style>
+      :root {
+        --bg: #fbfbfa;
+        --panel: #ffffff;
+        --text: #1f2328;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --accent: #2563eb;
+        --ok: #15803d;
+        --warn: #b45309;
+        --bad: #b91c1c;
+        --chip: #f3f4f6;
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+        font-size: 14px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f1115;
+          --panel: #161a20;
+          --text: #e6e7ea;
+          --muted: #9aa1ac;
+          --line: #2a2f37;
+          --accent: #6ea8fe;
+          --ok: #4ade80;
+          --warn: #fbbf24;
+          --bad: #f87171;
+          --chip: #222730;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        display: grid;
+        grid-template-columns: 300px 1fr;
+        height: 100vh;
+      }
+      aside {
+        border-right: 1px solid var(--line);
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      aside header {
+        padding: 12px;
+        border-bottom: 1px solid var(--line);
+      }
+      aside h1 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      input[type='search'],
+      select {
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--text);
+      }
+      #sessions {
+        overflow: auto;
+        flex: 1;
+      }
+      .s {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--line);
+        cursor: pointer;
+      }
+      .s:hover,
+      .s.on {
+        background: var(--chip);
+      }
+      .s small {
+        color: var(--muted);
+        display: block;
+      }
+      main {
+        overflow: auto;
+        min-width: 0;
+      }
+      .top {
+        position: sticky;
+        top: 0;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+        padding: 12px 16px;
+        z-index: 1;
+      }
+      .top h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+      .chip {
+        background: var(--chip);
+        border-radius: 999px;
+        padding: 2px 10px;
+        font-size: 12px;
+      }
+      .chip b {
+        font-weight: 600;
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .filters label {
+        display: inline-flex;
+        gap: 4px;
+        align-items: center;
+        cursor: pointer;
+      }
+      .filters input[type='search'] {
+        width: 220px;
+      }
+      .filters select {
+        width: auto;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 70px 100px 1fr auto;
+        gap: 10px;
+        padding: 7px 16px;
+        border-bottom: 1px solid var(--line);
+        cursor: pointer;
+        align-items: baseline;
+      }
+      .row:hover {
+        background: var(--chip);
+      }
+      .t {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+      .type {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        font-weight: 600;
+      }
+      .title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .type.model,
+      .type.plugin-model {
+        color: var(--accent);
+      }
+      .type.tool {
+        color: var(--text);
+      }
+      .type.wake {
+        color: var(--warn);
+      }
+      .type.error {
+        color: var(--bad);
+      }
+      .type.user {
+        color: var(--ok);
+      }
+      .st {
+        font-size: 11px;
+        padding: 0 6px;
+        border-radius: 4px;
+        margin-left: 6px;
+      }
+      .st.ok {
+        color: var(--ok);
+      }
+      .st.error,
+      .st.denied,
+      .st.interrupted {
+        color: var(--bad);
+      }
+      .st.aborted,
+      .st.running,
+      .st.ask {
+        color: var(--warn);
+      }
+      .untrusted {
+        color: var(--warn);
+        font-size: 11px;
+        margin-left: 6px;
+      }
+      .detail {
+        padding: 8px 16px 14px 196px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      pre {
+        margin: 6px 0;
+        padding: 8px;
+        background: var(--chip);
+        border-radius: 6px;
+        overflow: auto;
+        max-height: 420px;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      button {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 6px;
+        padding: 4px 10px;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      .empty {
+        padding: 40px;
+        color: var(--muted);
+      }
+      h3 {
+        font-size: 12px;
+        margin: 10px 0 2px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <header>
+        <h1>Trajectories</h1>
+        <input id="q" type="search" placeholder="Filter sessions" />
+      </header>
+      <div id="sessions"></div>
+    </aside>
+    <main>
+      <div class="top" id="top" hidden>
+        <h2 id="title"></h2>
+        <div class="chips" id="stats"></div>
+        <div class="filters">
+          <span id="types"></span>
+          <label><input type="checkbox" id="problems" /> problems only</label>
+          <input id="find" type="search" placeholder="Search steps" />
+          <label><input type="checkbox" id="live" /> live</label>
+          <select id="diffWith">
+            <option value="">diff with…</option>
+          </select>
+        </div>
+      </div>
+      <div id="steps"><div class="empty">Pick a session.</div></div>
+    </main>
+    <script>
+      /* The viewer: fetches /api/trajectory/* and renders one session at a time. */
+      const API = location.pathname.replace(/\/trajectory\/?$/, '').replace(/\/$/, '')
+      const TYPES = [
+        'user',
+        'model',
+        'reply',
+        'tool',
+        'wake',
+        'plugin-model',
+        'summary',
+        'event',
+        'error',
+      ]
+      const off = new Set(['model'])
+      const open = new Set()
+      let sessions = []
+      let current = null
+      let data = null
+      let timer = null
+
+      /** Fetch JSON from the harness API. */
+      async function get(path) {
+        const r = await fetch(API + path)
+        if (!r.ok) {
+          throw new Error(`${r.status} ${await r.text()}`)
+        }
+        return r.json()
+      }
+
+      /** Escape text for HTML. */
+      const esc = (s) =>
+        String(s ?? '').replace(
+          /[&<>"]/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c],
+        )
+      /** Seconds as m:ss or h:mm:ss. */
+      const dur = (s) => {
+        s = Math.max(0, Math.round(s))
+        const h = Math.floor(s / 3600)
+        const m = Math.floor((s % 3600) / 60)
+        const r = String(s % 60).padStart(2, '0')
+        return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`
+      }
+      /** Compact number. */
+      const num = (n) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+
+      /** Load and render the session list. */
+      async function loadSessions() {
+        sessions = (await get('/trajectory/sessions')).sessions
+        renderSessions()
+        const sel = document.getElementById('diffWith')
+        sel.innerHTML =
+          '<option value="">diff with…</option>' +
+          sessions.map((s) => `<option value="${s.id}">${esc(s.title || s.id)}</option>`).join('')
+      }
+
+      /** Render the session list with the filter applied. */
+      function renderSessions() {
+        const q = document.getElementById('q').value.toLowerCase()
+        document.getElementById('sessions').innerHTML = sessions
+          .filter((s) => !q || (s.title || '').toLowerCase().includes(q) || s.id.includes(q))
+          .map(
+            (s) =>
+              `<div class="s ${s.id === current ? 'on' : ''}" data-id="${s.id}">${esc(s.title || '(untitled)')}<small>${new Date(s.updated * 1000).toLocaleString()} · ${s.lastSeq} events${s.fork ? ' · fork' : ''}</small></div>`,
+          )
+          .join('')
+      }
+
+      /** Load one session's trajectory. */
+      async function show(id) {
+        current = id
+        location.hash = id
+        data = await get(`/trajectory/sessions/${encodeURIComponent(id)}`)
+        renderSessions()
+        render()
+      }
+
+      /** Does a step match the filters? */
+      function visible(st) {
+        if (off.has(st.type)) {
+          return false
+        }
+        if (
+          document.getElementById('problems').checked &&
+          !(
+            st.type === 'error' ||
+            ['error', 'denied', 'aborted', 'interrupted'].includes(st.status) ||
+            st.approval
+          )
+        ) {
+          return false
+        }
+        const f = document.getElementById('find').value.toLowerCase()
+        return !f || JSON.stringify(st).toLowerCase().includes(f)
+      }
+
+      /** Render header, filters and steps. */
+      function render() {
+        const { session, steps, stats } = data
+        document.getElementById('top').hidden = false
+        document.getElementById('title').textContent = session.title || session.id
+        const tools = Object.entries(stats.tools).sort((a, b) => b[1] - a[1])
+        const chips = [
+          ['duration', dur(stats.durationS)],
+          ['model calls', stats.modelCalls],
+          ['plugin model calls', stats.pluginModelCalls],
+          ['tokens in', num(stats.tokens.prompt)],
+          ['tokens out', num(stats.tokens.completion)],
+          ['tool calls', tools.reduce((n, [, c]) => n + c, 0)],
+          ['tool errors', stats.toolErrors],
+          ['denied', stats.denied],
+          ['approvals', `${stats.approvals.granted}/${stats.approvals.asked}`],
+          ['wakes', stats.wakes],
+        ]
+        document.getElementById('stats').innerHTML =
+          chips.map(([k, v]) => `<span class="chip">${k} <b>${v}</b></span>`).join('') +
+          tools
+            .slice(0, 8)
+            .map(([n, c]) => `<span class="chip">${esc(n)} ×${c}</span>`)
+            .join('')
+        document.getElementById('types').innerHTML = TYPES.map(
+          (t) =>
+            `<label><input type="checkbox" data-type="${t}" ${off.has(t) ? '' : 'checked'}/> ${t} (${steps.filter((s) => s.type === t).length})</label>`,
+        ).join(' ')
+        const t0 = steps[0]?.ts || 0
+        const rows = steps.filter(visible).map((st) => {
+          const status = st.status ? `<span class="st ${st.status}">${st.status}</span>` : ''
+          const ask = st.approval
+            ? `<span class="st ask">${st.approval.granted === undefined ? 'awaiting approval' : st.approval.granted ? 'approved' : 'refused'}</span>`
+            : ''
+          const meta = [
+            st.durationMs != null ? `${(st.durationMs / 1000).toFixed(1)}s` : '',
+            st.latencyS != null ? `${st.latencyS.toFixed(1)}s` : '',
+            st.usage
+              ? `${num(st.usage.prompt_tokens || 0)}→${num(st.usage.completion_tokens || 0)} tok`
+              : '',
+            st.actor && !['agent', 'system', 'user'].includes(st.actor) ? st.actor : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          const row = `<div class="row" data-seq="${st.seq}"><span class="t">+${dur(st.ts - t0)}</span><span class="type ${st.type}">${st.type}</span><span class="title">${esc(st.title)}${status}${ask}${st.untrusted ? '<span class="untrusted">untrusted</span>' : ''}</span><span class="meta">#${st.seq}${meta ? ' · ' + meta : ''}</span></div>`
+          return open.has(st.seq) ? row + detail(st) : row
+        })
+        document.getElementById('steps').innerHTML =
+          rows.join('') || '<div class="empty">No steps match.</div>'
+      }
+
+      /** Expanded view of one step. */
+      function detail(st) {
+        const parts = []
+        if (st.type === 'tool') {
+          parts.push(
+            `<h3>arguments (${esc(st.tier || '')})</h3><pre>${esc(JSON.stringify(st.args, null, 2))}</pre>`,
+          )
+          if (st.approval) {
+            parts.push(`<h3>approval</h3><pre>${esc(JSON.stringify(st.approval, null, 2))}</pre>`)
+          }
+          parts.push(`<h3>result</h3><pre>${esc(st.result ?? '(none yet)')}</pre>`)
+          if (st.data !== undefined) {
+            parts.push(`<h3>data</h3><pre>${esc(JSON.stringify(st.data, null, 2))}</pre>`)
+          }
+        } else {
+          parts.push(`<pre>${esc(JSON.stringify(st.detail ?? st, null, 2))}</pre>`)
+        }
+        if (st.replay) {
+          parts.push(
+            `<button data-replay="${st.replay}">Rebuild this request from the log</button><div id="replay-${st.replay}"></div>`,
+          )
+        }
+        return `<div class="detail">${parts.join('')}</div>`
+      }
+
+      /** Show agent-loop's dry replay of the request at `seq`. */
+      async function replay(seq) {
+        const box = document.getElementById(`replay-${seq}`)
+        try {
+          const r = await get(
+            `/agent-loop/sessions/${encodeURIComponent(current)}/replay?seq=${seq}`,
+          )
+          box.innerHTML = `<h3>request (sha256 ${esc(r.sha256.slice(0, 12))})</h3><pre>${esc(JSON.stringify(r.request, null, 2))}</pre>`
+        } catch (e) {
+          box.innerHTML = `<pre>${esc(e.message)}</pre>`
+        }
+      }
+
+      /** Show agent-loop's diff between the current session and another. */
+      async function diff(other) {
+        try {
+          const d = await get(
+            `/agent-loop/diff?a=${encodeURIComponent(current)}&b=${encodeURIComponent(other)}`,
+          )
+          const side = (list) =>
+            list.map((e) => `#${e.seq} ${e.kind} ${e.summary || ''}`).join('\n') || '(nothing)'
+          document
+            .getElementById('steps')
+            .insertAdjacentHTML(
+              'afterbegin',
+              `<div class="detail" style="padding-left:16px"><h3>common prefix up to #${d.common}</h3><h3>this session after it</h3><pre>${esc(side(d.a))}</pre><h3>other session after it</h3><pre>${esc(side(d.b))}</pre></div>`,
+            )
+        } catch (e) {
+          alertBox(e.message)
+        }
+      }
+
+      /** Inline error message at the top of the steps. */
+      function alertBox(msg) {
+        document
+          .getElementById('steps')
+          .insertAdjacentHTML(
+            'afterbegin',
+            `<div class="detail" style="padding-left:16px"><pre>${esc(msg)}</pre></div>`,
+          )
+      }
+
+      document.getElementById('sessions').addEventListener('click', (e) => {
+        const el = e.target.closest('.s')
+        if (el) {
+          open.clear()
+          show(el.dataset.id).catch((err) => alertBox(err.message))
+        }
+      })
+      document.getElementById('steps').addEventListener('click', (e) => {
+        if (e.target.dataset.replay) {
+          return replay(e.target.dataset.replay)
+        }
+        const row = e.target.closest('.row')
+        if (row) {
+          const seq = Number(row.dataset.seq)
+          open.has(seq) ? open.delete(seq) : open.add(seq)
+          render()
+        }
+      })
+      document.getElementById('types').addEventListener('change', (e) => {
+        const t = e.target.dataset.type
+        e.target.checked ? off.delete(t) : off.add(t)
+        render()
+      })
+      document.getElementById('problems').addEventListener('change', render)
+      document.getElementById('find').addEventListener('input', render)
+      document.getElementById('q').addEventListener('input', renderSessions)
+      document
+        .getElementById('diffWith')
+        .addEventListener('change', (e) => e.target.value && diff(e.target.value))
+      document.getElementById('live').addEventListener('change', (e) => {
+        clearInterval(timer)
+        if (e.target.checked) {
+          timer = setInterval(() => current && show(current).catch(() => {}), 3000)
+        }
+      })
+      loadSessions()
+        .then(() => location.hash.slice(1) && show(location.hash.slice(1)))
+        .catch((e) => alertBox(e.message))
+    </script>
+  </body>
+</html>

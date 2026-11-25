@@ -1,0 +1,91 @@
+{
+  "id": "guard",
+  "version": "0.1.0",
+  "description": "Daily budgets per resource (LLM tokens recorded here; VM hours etc. recorded by other plugins through the budget service) and per-plugin approval modes (allow_all / always_ask), enforced as a dispatcher policy.",
+  "runtime": "node",
+  "entry": "index.js",
+  "provides": {
+    "budget": "1.0.0",
+    "approval-modes": "1.0.0"
+  },
+  "optional": {
+    "notify": "^1.0.0"
+  },
+  "default": false,
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "timeZone",
+        "type": "string",
+        "default": "Asia/Kolkata",
+        "label": "Budget day time zone"
+      },
+      {
+        "key": "caps",
+        "type": "json",
+        "label": "Daily caps",
+        "help": "{\"tokens\": 50000000, \"vm_hours\": 240}"
+      },
+      {
+        "key": "warnAt",
+        "type": "number",
+        "min": 0,
+        "max": 1,
+        "default": 0.8,
+        "label": "Warn at fraction"
+      },
+      {
+        "key": "deny",
+        "type": "json",
+        "label": "Tools denied per capped resource",
+        "help": "{\"tokens\": \"*\", \"vm_hours\": [\"trainer_vm_start\", ...]}; \"*\" = all except exempt"
+      },
+      {
+        "key": "exempt",
+        "type": "list",
+        "item": {
+          "type": "string"
+        },
+        "label": "Tools allowed under a \"*\" denial"
+      },
+      {
+        "key": "approvals",
+        "type": "json",
+        "label": "Approval modes",
+        "help": "{\"<plugin id>\": \"allow_all\" | \"always_ask\"}; overrides the plugin's own approvals setting for its ACT tools"
+      },
+      {
+        "key": "rateLimits",
+        "type": "json",
+        "label": "Rate limits",
+        "help": "{\"trainer_launch_run\": {\"max\": 6, \"perMinutes\": 60}}; calls across all sessions"
+      },
+      {
+        "key": "estimates",
+        "type": "json",
+        "label": "Cost estimates per call",
+        "help": "{\"trainer_launch_run\": {\"vm_hours\": 2}}; denied when today's usage plus the estimate would pass the cap"
+      }
+    ]
+  },
+  "capabilities": {
+    "events": {
+      "subscribe": [
+        "assistant",
+        "llm_call"
+      ]
+    },
+    "tools": {
+      "register": [
+        "guard_status"
+      ]
+    },
+    "policy": true,
+    "http": {
+      "routes": true
+    }
+  }
+}

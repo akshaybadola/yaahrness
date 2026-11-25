@@ -5,4 +5,5 @@ harness-data
 sandbox-data
 .scratch
 .test-workspaces
+__pycache__dist-server/
 __pycache__

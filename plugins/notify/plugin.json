@@ -1,0 +1,52 @@
+{
+  "id": "notify",
+  "version": "0.1.0",
+  "description": "Notifications: the notify service and tool. Logs notify events, emits them live and hands them to registered senders (Telegram, email... plug in with addSender).",
+  "runtime": "node",
+  "entry": "index.js",
+  "provides": {
+    "notify": "1.0.0"
+  },
+  "default": false,
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "sessionTitle",
+        "type": "string",
+        "default": "Notifications",
+        "label": "Notifications session title"
+      }
+    ]
+  },
+  "capabilities": {
+    "events": {
+      "append": [
+        "notify",
+        "notify.question",
+        "notify.answer"
+      ],
+      "subscribe": [
+        "notify.answer"
+      ],
+      "emit": [
+        "notify"
+      ],
+      "user": [
+        "notify.answer"
+      ]
+    },
+    "sessions": [
+      "read",
+      "create"
+    ],
+    "tools": {
+      "register": [
+        "notify",
+        "ask_user"
+      ]
+    }
+  }
+}

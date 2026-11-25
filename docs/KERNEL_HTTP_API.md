@@ -8,7 +8,10 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 ## Core routes
 | route | auth | purpose |
 |---|---|---|
-| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,contributions}], tools, services }` |
+| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,mode,contributions}], tools, services }` |
+| `GET /plugins/:id/capabilities` | none | `{id, mode, declared, used, denied, unused, policy, grants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |
+| `GET /logs` | token | recent kernel log lines `{level, file, lines:[{ts, level, scope, text}]}`; `?level=warn&scope=llm&limit=200` |
+| `POST /logs/level` | token | `{level: "debug"\|"info"\|"warn"\|"error"}`: change the log level until restart |
 | `GET /sessions` | none | `{ sessions:[{id,title,created,updated,lastSeq,fork}] }` |
 | `POST /sessions` `{title}` | token | create → `{id}` |
 | `GET /sessions/:id` | none | `{id,title,lastSeq,fork}` |

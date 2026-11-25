@@ -44,5 +44,25 @@
   },
   "engines": {
     "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "tools": {
+      "register": [
+        "egress_allow",
+        "egress_list"
+      ]
+    },
+    "contribute": [
+      "ui.renderer"
+    ],
+    "assets": true,
+    "exec": true,
+    "secrets": [
+      "SANDBOX_*",
+      "EGRESS_*"
+    ],
+    "net": [
+      "*"
+    ]
   }
 }
