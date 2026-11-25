@@ -96,6 +96,9 @@ export const renameSession = (id, title) => post(`/api/sessions/${id}/title`, { 
 export const getEvents = (id, since = 0) =>
   fetch(`/api/sessions/${id}/events?since=${since}`).then(json)
 
+/** Append a UI event of a kind some plugin accepts (e.g. "agent-loop.settings"). */
+export const postEvent = (id, kind, payload) => post(`/api/sessions/${id}/events`, { kind, payload })
+
 /** Fork a session at an event and return the new session id. */
 export const forkSession = (id, at, title) =>
   post(`/api/sessions/${id}/fork`, { at, title }).then((j) => j.id)

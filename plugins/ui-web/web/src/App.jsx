@@ -96,6 +96,58 @@ function mergeSettings(s) {
   }
 }
 
+/** Settings remembered per session (sent as `agent-loop.settings` / stored with each message). */
+const SESSION_KEYS = ['provider', 'model', 'effort', 'temperature', 'tools', 'systemPrompt']
+
+/**
+ * The settings a session last used: its newest `agent-loop.settings` override or the settings
+ * stored with its newest user message (which already include older overrides).
+ *
+ * @param {object[]} events
+ * @returns {object|null} flat {provider, model, effort, ...} or null for a fresh session
+ */
+function sessionSettingsOf(events) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e.kind === 'agent-loop.settings') {
+      return e.payload
+    }
+    if (e.kind === 'user' && e.payload?.settings) {
+      return e.payload.settings
+    }
+  }
+  return null
+}
+
+/**
+ * Overlay a session's flat settings onto the browser defaults (which keep a model per provider).
+ *
+ * @param {object} defaults  mergeSettings() shape
+ * @param {object|null} s  flat session settings
+ * @returns {object} mergeSettings() shape
+ */
+function overlay(defaults, s) {
+  if (!s) {
+    return defaults
+  }
+  const provider = s.provider === 'openai' || s.provider === 'azure' ? s.provider : defaults.provider
+  const merged = mergeSettings({ ...defaults, ...s, provider })
+  if (s.model !== undefined) {
+    merged.models = { ...merged.models, [provider]: s.model }
+  }
+  return merged
+}
+
+/** mergeSettings() shape -> the flat per-session form. */
+const flatten = (s) => ({
+  provider: s.provider,
+  model: s.models[s.provider] || '',
+  effort: s.effort,
+  temperature: s.temperature,
+  tools: s.tools,
+  systemPrompt: s.systemPrompt,
+})
+
 /**
  * One message in the list: user bubble, assistant bubble (reasoning, Markdown, copy/regenerate),
  * tool card, banner or plugin-rendered event.
@@ -480,7 +532,9 @@ export default function App() {
   const autoPicked = useRef(false)
   const created = useRef(new Set()) // ids created here that the list may not show yet
   const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
-  const [settings, setSettings] = useState(() => mergeSettings(load(KEYS.settings, {})))
+  // browser defaults = what the last change was; new chats start from them
+  const [defaults, setDefaults] = useState(() => mergeSettings(load(KEYS.settings, {})))
+  const [pending, setPending] = useState({}) // session -> settings posted but not yet echoed
   const fileRef = useRef(null)
   const [showSettings, setShowSettings] = useState(false)
   const [sidebar, setSidebar] = useState(false)
@@ -492,16 +546,9 @@ export default function App() {
     load(KEYS.convs, []).filter((c) => c.messages?.length),
   )
   const [notice, setNotice] = useState('')
-  const settingsRef = useRef(settings)
-  settingsRef.current = settings
   const scrollRef = useRef(null)
   const stickRef = useRef(true)
 
-  const c = config?.[settings.provider]
-  const models = c?.models || []
-  const model = models.includes(settings.models[settings.provider])
-    ? settings.models[settings.provider]
-    : models[0] || ''
   const toolsAvailable = !!hello?.tools?.length
   const agentAvailable = !!hello?.plugins?.some(
     (p) => p.id === 'agent-loop' && p.status === 'loaded',
@@ -559,14 +606,14 @@ export default function App() {
   }, [refreshSessions])
 
   useEffect(() => {
-    if (!toolsAvailable || settings.tools === 'off') {
+    if (!toolsAvailable || defaults.tools === 'off') {
       return
     }
     api
       .sandboxHealth()
       .then(setSandbox)
       .catch((e) => setSandbox({ ok: false, problems: [e.message] }))
-  }, [toolsAvailable, settings.tools])
+  }, [toolsAvailable, defaults.tools])
 
   // Once the list is loaded: drop a remembered id the kernel no longer has (e.g. harness-data was
   // cleared), and open the newest chat on first load only, so "New chat" (activeId null) sticks.
@@ -586,8 +633,8 @@ export default function App() {
     autoPicked.current = true
   }, [sessions, sessionsLoaded, activeId])
   useEffect(() => {
-    save(KEYS.settings, settings)
-  }, [settings])
+    save(KEYS.settings, defaults)
+  }, [defaults])
   useEffect(() => {
     save(KEYS.active, activeId)
   }, [activeId])
@@ -607,6 +654,38 @@ export default function App() {
     [events, live, renderers],
   )
   const stats = useMemo(() => usageStats(events), [events])
+
+  // per-session settings: the session's own (log, or a just-posted change) over browser defaults
+  const stored = useMemo(() => sessionSettingsOf(events), [events])
+  useEffect(() => {
+    // the log caught up (our echo, or a change from another tab): stop overriding it locally
+    setPending((p) => (activeId in p ? (({ [activeId]: _, ...rest }) => rest)(p) : p))
+  }, [stored]) // eslint-disable-line react-hooks/exhaustive-deps
+  const settings = overlay(defaults, (activeId && pending[activeId]) || stored)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const c = config?.[settings.provider]
+  const models = c?.models || []
+  const model = models.includes(settings.models[settings.provider])
+    ? settings.models[settings.provider]
+    : models[0] || ''
+
+  /**
+   * Change settings for the active session (persisted as an `agent-loop.settings` event) and make
+   * them the defaults for new chats.
+   *
+   * @param {object | ((s: object) => object)} next  full settings or an updater
+   */
+  const setSettings = (next) => {
+    const value = typeof next === 'function' ? next(settingsRef.current) : next
+    settingsRef.current = value
+    setDefaults(value)
+    if (activeId) {
+      const flat = flatten(value)
+      setPending((p) => ({ ...p, [activeId]: flat }))
+      api.postEvent(activeId, 'agent-loop.settings', flat).catch((e) => setNotice(e.message))
+    }
+  }
   const last = messages[messages.length - 1]
   // between sending and the first token (and between tool rounds) nothing else is on screen
   const waiting =

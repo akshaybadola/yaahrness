@@ -21,7 +21,6 @@ const ALL = [
   'sandbox-files',
   'ui-web',
   'echo-py',
-  'discovery',
   'notify',
   'guard',
 ]
