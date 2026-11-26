@@ -1,6 +1,7 @@
 """Browser smoke test of the UI extension features: ask_user answer form (notify renderer with
 foldKey grouping), editing tool arguments before approval, the sandbox-files diff in the tool card,
-the context breakdown and a side-pane panel opened through the host API.
+the context breakdown, a side-pane panel opened through the host API (scratchpad example) and
+renaming chats inline. The discovery plugin has its own browser test in its repo.
 
 Started by tests/e2e/run-ext.sh (vite preview + mock LLM + podman stub).
 
@@ -79,6 +80,7 @@ def main():
         page.wait_for_selector("text=Done. Here is the result", timeout=15000)
         page.screenshot(path=f"{SHOTS}/ext-question.png")
 
+
         # ---- edit arguments, then the diff in the card
         send(page, "writefile")
         page.wait_for_selector(".tool.pending button:has-text('Edit')", timeout=15000)
@@ -131,45 +133,23 @@ def main():
         page.locator(".pane-tab button[title='Close']").click()
         check("panel closed", page.locator(".pane").count() == 0)
 
-        # ---- discovery: search panel -> PDF panel -> text and area selections into the composer
-        page.locator(".composer .bar button[title='Search your papers']").click()
-        page.wait_for_selector(".pane .dsearch input.q", timeout=5000)
-        page.fill(".pane .dsearch input.q", "probing")
-        page.locator(".pane .dsearch button:has-text('Search')").click()
-        page.wait_for_selector(".pane .dsearch .hit", timeout=10000)
-        check("search hit shown", "Probing frozen encoders" in page.inner_text(".pane .dsearch"))
-        page.locator(".pane .dsearch .hit button:has-text('PDF')").click()
-        page.wait_for_selector(".pane .dpdf .textLayer span", timeout=15000)
-        check("pdf rendered", page.locator(".pane .dpdf canvas").count() == 1)
-        span = page.locator(".pane .dpdf .textLayer span").first
-        box_ = span.bounding_box()
-        page.mouse.move(box_["x"] + 1, box_["y"] + box_["height"] / 2)
-        page.mouse.down()
-        page.mouse.move(box_["x"] + box_["width"] - 1, box_["y"] + box_["height"] / 2, steps=5)
-        page.mouse.up()
-        page.wait_for_timeout(200)
-        page.locator(".pane .dpdf button:has-text('Ask')").click()
-        page.wait_for_function(
-            "() => document.querySelector('.composer textarea').value.includes('pp1 p.1')",
-            timeout=3000,
+        # ---- rename the chat inline: header title, then the sidebar ✎
+        page.locator("header .chat-title").click()
+        page.locator("header .title-input").fill("Renamed in header")
+        page.locator("header .title-input").press("Enter")
+        page.wait_for_selector(
+            "aside .item.active .title:has-text('Renamed in header')", timeout=5000
         )
-        check(
-            "text selection attached", "probing" in page.locator(".composer textarea").input_value()
-        )
-        page.locator(".pane .dpdf button:has-text('Area')").click()
-        pg = page.locator(".pane .dpdf .page").first.bounding_box()
-        page.mouse.move(pg["x"] + 50, pg["y"] + 80)
-        page.mouse.down()
-        page.mouse.move(pg["x"] + 400, pg["y"] + 200, steps=5)
-        page.mouse.up()
-        page.locator(".pane .dpdf button:has-text('Ask')").click()
-        page.wait_for_selector(".composer .thumbs img", timeout=3000)
-        check(
-            "area selection attached as an image",
-            page.locator(".composer .thumbs img").count() == 1,
-        )
-        check("two provenance chips", page.locator(".meta-chips .chip").count() == 2)
-        page.screenshot(path=f"{SHOTS}/ext-pdf.png")
+        check("renamed from the header", True)
+        page.locator("aside .item.active .rename").click()
+        page.locator("aside .item.active .title-input").fill("Renamed in sidebar")
+        page.locator("aside .item.active .title-input").press("Enter")
+        page.wait_for_selector("header .chat-title:has-text('Renamed in sidebar')", timeout=5000)
+        check("renamed from the sidebar", True)
+        page.locator("aside .item.active .rename").click()
+        page.locator("aside .item.active .title-input").fill("discarded")
+        page.locator("aside .item.active .title-input").press("Escape")
+        check("escape cancels", "Renamed in sidebar" in page.inner_text("header"))
 
         # ---- an unknown panel is reported, not crashed on
         page.evaluate("""() => window.dispatchEvent(new CustomEvent('harness:ui.open',

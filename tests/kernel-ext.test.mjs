@@ -9,7 +9,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { boot, newSession, events } from './helpers.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { boot, newSession, events, tmp } from './helpers.mjs'
 
 let py = true
 try {
@@ -91,6 +93,33 @@ test('process plugin: llm.complete without permission "llm" is refused', t, asyn
     assert.match(r.content, /permission "llm"/)
     assert.equal(events(b, s, 'llm_call').length, 0)
     assert.equal(globalThis.__llm.requests.length, 0)
+  } finally {
+    await b.close()
+  }
+})
+
+test('plugin folders may be symlinks (plugins kept in other repos)', async () => {
+  const real = tmp('real-plugin-')
+  fs.writeFileSync(
+    path.join(real, 'plugin.json'),
+    JSON.stringify({
+      id: 'linked',
+      version: '0.1.0',
+      runtime: 'node',
+      entry: 'index.js',
+      description: 'x',
+    }),
+  )
+  fs.writeFileSync(path.join(real, 'index.js'), 'export default { setup() {} }\n')
+  const dir = tmp('plugin-dir-')
+  fs.symlinkSync(real, path.join(dir, 'linked'))
+  const b = await boot({ plugins: ['linked'], pluginDirs: [dir] })
+  try {
+    assert.equal(
+      b.kernel.plugins.get('linked')?.status,
+      'loaded',
+      b.kernel.plugins.get('linked')?.error,
+    )
   } finally {
     await b.close()
   }

@@ -427,6 +427,81 @@ const EFFORT_OPTIONS = [
 ]
 
 /**
+ * A chat title that turns into a text box on click (or when `editing` is set from outside):
+ * Enter or leaving the box saves, Escape cancels. No browser prompt() dialogs.
+ *
+ * @param {{title: string, onSave: (t: string) => void, editing?: boolean, onDone?: Function,
+ *   className?: string, hint?: string, onDoubleClick?: boolean}} props  onDoubleClick: edit on
+ *   double-click only (a single click goes through, e.g. to select the chat)
+ */
+function EditableTitle({
+  title,
+  onSave,
+  editing = false,
+  onDone,
+  className = '',
+  hint,
+  onDoubleClick = false,
+}) {
+  const [edit, setEdit] = useState(false)
+  const [value, setValue] = useState(title)
+  const open = edit || editing
+  useEffect(() => {
+    if (open) {
+      setValue(title)
+    }
+  }, [open, title])
+  /** Save a changed, non-empty title and leave edit mode. */
+  const finish = (save) => {
+    const t = value.trim()
+    if (save && t && t !== title) {
+      onSave(t)
+    }
+    setEdit(false)
+    onDone?.()
+  }
+  if (!open) {
+    return (
+      <span
+        className={`${className} editable-title`}
+        title={hint || 'Click to rename'}
+        onClick={(e) => {
+          if (!onDoubleClick) {
+            e.stopPropagation()
+            setEdit(true)
+          }
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          setEdit(true)
+        }}
+      >
+        {title}
+      </span>
+    )
+  }
+  return (
+    <input
+      className={`${className} title-input`}
+      value={value}
+      autoFocus
+      maxLength={120}
+      onClick={(e) => e.stopPropagation()}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          finish(true)
+        } else if (e.key === 'Escape') {
+          finish(false)
+        }
+      }}
+      onBlur={() => finish(true)}
+    />
+  )
+}
+
+/**
  * The side pane: one tab per open plugin panel (ui.panel). Every open panel stays mounted (hidden
  * when not active) so it keeps its state, e.g. a PDF's scroll position. The divider resizes it.
  *
@@ -898,6 +973,7 @@ export default function App() {
   const [sandbox, setSandbox] = useState(null)
   const [ext, setExt] = useState(EMPTY_EXT) // UI contributions of other plugins (extensions.js)
   const [panels, setPanels] = useState([]) // open side-pane panels: [{id, props}]
+  const [renaming, setRenaming] = useState(null) // session id whose sidebar title is being edited
   const [activePanel, setActivePanel] = useState(null)
   const [oldChats, setOldChats] = useState(() =>
     load(KEYS.convs, []).filter((c) => c.messages?.length),
@@ -1329,13 +1405,14 @@ export default function App() {
     }
   }
 
-  /** Ask for a new title and rename the session. */
-  async function renameChat(s) {
-    const t = prompt('Rename chat', s.title)
-    if (t?.trim()) {
-      await api.renameSession(s.id, t.trim())
-      refreshSessions()
+  /** Rename a session (from the inline title editors). */
+  async function renameChat(id, title) {
+    try {
+      await api.renameSession(id, title)
+    } catch (e) {
+      setNotice(`Rename failed: ${e.message}`)
     }
+    refreshSessions()
   }
 
   /** Import chats from a JSON file chosen by the user. */
@@ -1455,14 +1532,27 @@ export default function App() {
                   setSidebar(false)
                 }}
               >
-                <span
-                  className="title"
-                  onDoubleClick={() => renameChat(s)}
-                  title="Double-click to rename"
-                >
+                <span className="title">
                   {s.fork ? '⑂ ' : ''}
-                  {s.title}
+                  <EditableTitle
+                    title={s.title}
+                    editing={renaming === s.id}
+                    onDone={() => setRenaming(null)}
+                    onSave={(t) => renameChat(s.id, t)}
+                    hint="Double-click (or ✎) to rename"
+                    onDoubleClick
+                  />
                 </span>
+                <button
+                  className="ghost rename"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setRenaming(s.id)
+                  }}
+                  title="Rename"
+                >
+                  ✎
+                </button>
                 <button
                   className="ghost"
                   onClick={(e) => {
@@ -1511,7 +1601,15 @@ export default function App() {
             <button className="ghost menu" onClick={() => setSidebar((s) => !s)}>
               ☰
             </button>
+            {active && (
+              <EditableTitle
+                className="chat-title"
+                title={active.title}
+                onSave={(t) => renameChat(active.id, t)}
+              />
+            )}
             <span className="model">
+              {active ? ' · ' : ''}
               {settings.provider === 'azure' ? 'Azure' : 'OpenAI-compatible'} ·{' '}
               {model || 'no model'}
             </span>

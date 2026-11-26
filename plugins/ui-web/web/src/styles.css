@@ -1269,3 +1269,39 @@ aside .links a {
   flex-wrap: wrap;
   row-gap: 6px;
 }
+
+/* chat titles: click (header) / ✎ (sidebar) to rename inline */
+header .chat-title {
+  font-weight: 600;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editable-title {
+  cursor: text;
+}
+header .editable-title:hover {
+  text-decoration: underline dotted;
+}
+.title-input {
+  font: inherit;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 1px 6px;
+  background: var(--bg);
+  color: inherit;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+header .title-input {
+  width: 40vw;
+}
+aside .item .rename {
+  visibility: hidden;
+}
+aside .item:hover .rename,
+aside .item.active .rename {
+  visibility: visible;
+}
