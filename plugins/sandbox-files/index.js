@@ -46,6 +46,12 @@ export default {
     const cfg = { ...DEFAULTS, ...(k.config || {}) }
     const base = new Access({ default: cfg.default || 'rw', rules: cfg.rules || [] })
     const blobs = k.log.blobs
+    // the web UI shows a diff in the cards of the write tools (ui/diff.js)
+    k.assets('ui')
+    k.contribute('ui.toolcard', {
+      tools: ['fs_write', 'fs_edit', 'fs_patch', 'fs_delete', 'fs_move', 'fs_undo'],
+      module: 'diff.js',
+    })
     k.settings.effective(() => ({ ...cfg, ...base.toJSON() }))
 
     /** The sandbox workdir (absolute paths under it are accepted). */

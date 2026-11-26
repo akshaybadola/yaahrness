@@ -2,12 +2,18 @@
  * Card for one tool call: arguments or code, status, approval buttons, live output and the files
  * the tool wrote (images, HTML previews in a sandboxed iframe, downloads).
  *
+ * While it waits for approval the arguments can be edited (`onDecide(callId, 'run', args)`); the
+ * kernel re-validates them and the policies can still deny. Plugins draw extra parts inside the
+ * card through `ui.toolcard` (e.g. sandbox-files' diff).
+ *
  * Example:
- *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always') => ...} />
+ *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always', args?) => ...} />
  */
-import { memo } from 'react'
+import { memo, useContext, useMemo, useState } from 'react'
 import Markdown from '../Markdown.jsx'
+import Mount from '../Mount.jsx'
 import { fileUrl } from '../api.js'
+import { ExtContext } from '../extensions.js'
 
 const LANG = {
   python: 'python',
@@ -137,7 +143,77 @@ function ToolOutput({ m }) {
   )
 }
 
+/**
+ * Arguments editor shown while a call waits for approval: the code field alone when the tool has
+ * one, else the whole JSON.
+ *
+ * @param {{m: object, onRun: (args: object) => void, onCancel: () => void}} props
+ */
+function ArgsEditor({ m, onRun, onCancel }) {
+  const field = ['code', 'command'].find((k) => typeof m.args?.[k] === 'string')
+  const [text, setText] = useState(() =>
+    field ? m.args[field] : JSON.stringify(m.args ?? {}, null, 2),
+  )
+  const [error, setError] = useState('')
+  /** Parse and hand over the edited arguments. */
+  const run = () => {
+    if (field) {
+      onRun({ ...m.args, [field]: text })
+      return
+    }
+    try {
+      const args = JSON.parse(text)
+      if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        throw new Error('arguments must be a JSON object')
+      }
+      onRun(args)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  return (
+    <div className="args-edit">
+      <textarea
+        value={text}
+        spellCheck={false}
+        rows={Math.min(20, text.split('\n').length + 1)}
+        onChange={(e) => {
+          setText(e.target.value)
+          setError('')
+        }}
+      />
+      {error && <div className="tool-note error">{error}</div>}
+      <div className="tool-actions">
+        <button className="primary" onClick={run}>
+          Run edited
+        </button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Parts other plugins draw inside this card (`ui.toolcard`).
+ *
+ * @param {{m: object, session: string}} props
+ */
+function ToolcardMounts({ m, session }) {
+  const ext = useContext(ExtContext)
+  const mods = ext.toolcards[m.name]
+  const api = useMemo(() => ext.makeApi(session), [ext, session])
+  const ctx = useMemo(
+    () => ({ call: m, related: m.related || [], session, api }),
+    [m, session, api],
+  )
+  if (!mods?.length) {
+    return null
+  }
+  return mods.map((x, i) => <Mount key={`${x.plugin}-${i}`} mod={x.mod} ctx={ctx} />)
+}
+
 export default memo(function ToolCard({ m, chatId, onDecide }) {
+  const [editing, setEditing] = useState(false)
   const code = typeof m.args?.code === 'string' ? m.args.code : null
   const lang = LANG[m.args?.language] || ''
   const detail =
@@ -157,6 +233,7 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
           {m.args?.language ? ` · ${m.args.language}` : ''}
         </span>
         <span className="chip">
+          {m.edited ? 'edited · ' : ''}
           {STATUS[m.status] || m.status}
           {detail ? ` · ${detail}` : ''}
         </span>
@@ -169,11 +246,24 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
         </Markdown>
       </details>
 
-      {m.status === 'pending' && (
+      {m.status === 'pending' && editing && (
+        <ArgsEditor
+          m={m}
+          onRun={(args) => {
+            setEditing(false)
+            onDecide(m.toolCallId, 'run', args)
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+      {m.status === 'pending' && !editing && (
         <div className="tool-actions">
           {m.approvalReason && <span className="tool-note">{m.approvalReason}</span>}
           <button className="primary" onClick={() => onDecide(m.toolCallId, 'run')}>
             {m.tier === 'APPROVE' ? 'Approve' : 'Run in sandbox'}
+          </button>
+          <button onClick={() => setEditing(true)} title="Change the arguments, then run">
+            Edit
           </button>
           <button onClick={() => onDecide(m.toolCallId, 'deny')}>Deny</button>
           {m.tier !== 'APPROVE' && (
@@ -188,6 +278,7 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
         </div>
       )}
 
+      <ToolcardMounts m={m} session={m.session || chatId} />
       <ToolOutput m={m} />
       {m.files?.length > 0 && <Files files={m.files} chatId={m.session || chatId} />}
     </div>

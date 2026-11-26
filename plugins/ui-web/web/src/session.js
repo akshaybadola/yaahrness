@@ -17,12 +17,14 @@ const PROGRESS_LIMIT = 20000
  *
  * @param {string | null} id  session id (null = nothing selected)
  * @returns {{events: object[], live: {progress: object, draft: object|null}, running: boolean,
- *   error: string, setRunning: (running: boolean) => void}}
+ *   queued: {id: string, text: string, images: number}[], error: string,
+ *   setRunning: (running: boolean) => void}}
  */
 export function useSession(id) {
   const [events, setEvents] = useState([])
   const [live, setLive] = useState({ progress: {}, draft: null })
   const [running, setRunning] = useState(false)
+  const [queued, setQueued] = useState([]) // messages waiting for the agent (not in the log yet)
   const [error, setError] = useState('')
   const liveRef = useRef({ progress: {}, draft: null })
   const eventsRef = useRef([])
@@ -36,6 +38,7 @@ export function useSession(id) {
     setEvents([])
     setLive({ progress: {}, draft: null })
     setRunning(false)
+    setQueued([])
     setError('')
     if (!id) {
       return undefined
@@ -94,6 +97,13 @@ export function useSession(id) {
           [key]: (previous[key] + (data.text || '')).slice(-PROGRESS_LIMIT),
         }
         schedule()
+      } else if (type === 'ui.open') {
+        // a tool asked the UI to open a plugin panel (e.g. open_paper): App listens for this
+        window.dispatchEvent(
+          new CustomEvent('harness:ui.open', { detail: { session: id, ...data } }),
+        )
+      } else if (type === 'queue') {
+        setQueued(data.items || [])
       } else if (type === 'run') {
         setRunning(data.state === 'started')
         if (data.state === 'finished') {
@@ -113,6 +123,7 @@ export function useSession(id) {
         eventsRef.current = first
         setEvents(first)
         setRunning(!!status.running)
+        setQueued(status.queued || [])
         const since = first.at(-1)?.seq ?? 0
         source = new EventSource(streamUrl(id, since))
         source.addEventListener('event', (message) => addEvent(JSON.parse(message.data)))
@@ -132,5 +143,5 @@ export function useSession(id) {
     }
   }, [id])
 
-  return { events, live, running, error, setRunning }
+  return { events, live, running, queued, error, setRunning }
 }

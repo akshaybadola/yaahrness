@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
-import { env, fail, readJsonFile, sendJson } from './util.js'
+import { env, fail, readJsonFile, sendJson, validateArgs } from './util.js'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
 import { KERNEL_VERSION } from './plugins.js'
 import {
@@ -289,6 +289,20 @@ export function coreRoutes(k) {
       const req_ = s.events.findLast(
         (e) => e.kind === 'approval_request' && e.payload.call_id === params.callId,
       )
+      let args
+      if (b.granted && b.args !== undefined) {
+        const spec = k.tools.specs.get(req_?.payload.tool)
+        if (!spec || !b.args || typeof b.args !== 'object' || Array.isArray(b.args)) {
+          return fail(res, 400, 'args must be an object of arguments for the tool')
+        }
+        const bad = validateArgs(spec.parameters, b.args)
+        if (bad) {
+          return fail(res, 400, `Invalid arguments: ${bad}`)
+        }
+        if (JSON.stringify(b.args) !== JSON.stringify(req_.payload.args)) {
+          args = b.args
+        }
+      }
       s.append(
         'approval',
         {
@@ -298,6 +312,7 @@ export function coreRoutes(k) {
           reason: String(b.reason || '').slice(0, 500),
           remember: !!b.remember,
           tool: req_?.payload.tool,
+          ...(args ? { args } : {}),
         },
         { actor: 'user' },
       )
@@ -305,8 +320,9 @@ export function coreRoutes(k) {
         granted: !!b.granted,
         by: 'user',
         reason: b.reason,
+        ...(args ? { args } : {}),
       })
-      sendJson(res, 200, { ok: true })
+      sendJson(res, 200, { ok: true, edited: !!args })
     }),
 
     R(
@@ -492,32 +508,43 @@ export function coreRoutes(k) {
         contributions: k.contributions.filter((c) => !point || c.point === point),
       })
     }),
-    R('GET', '/assets/:plugin/:file', (req, res, { params }) => {
-      const dir = k.assetDirs.get(params.plugin)
-      if (!dir || !/^[\w.-]+\.(js|mjs|css|json|svg|png)$/.test(params.file)) {
-        return fail(res, 404, 'Not found')
-      }
-      const p = `${dir}/${params.file}`
-      if (!fs.existsSync(p)) {
-        return fail(res, 404, 'Not found')
-      }
-      const type = params.file.endsWith('.css')
-        ? 'text/css'
-        : params.file.endsWith('.json')
-          ? 'application/json'
-          : params.file.endsWith('.svg')
-            ? 'image/svg+xml'
-            : params.file.endsWith('.png')
-              ? 'image/png'
-              : 'text/javascript'
-      res.writeHead(200, {
-        'Content-Type': type,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-cache',
-      })
-      fs.createReadStream(p).pipe(res)
-    }),
+    R('GET', '/assets/:plugin/:file', (req, res, { params }) => serveAsset(res, params)),
+    // one level of subdirectory, for vendored libraries (e.g. ui/vendor/pdf.mjs -> /assets/<id>/vendor/pdf.mjs)
+    R('GET', '/assets/:plugin/:sub/:file', (req, res, { params }) => serveAsset(res, params)),
   ]
+
+  /**
+   * Serve one static file from a plugin's assets directory (no traversal: names are checked).
+   *
+   * @param {import('node:http').ServerResponse} res
+   * @param {{plugin: string, sub?: string, file: string}} params
+   */
+  function serveAsset(res, params) {
+    const dir = k.assetDirs.get(params.plugin)
+    const subOk = params.sub === undefined || /^[\w-][\w.-]*$/.test(params.sub)
+    if (!dir || !subOk || !/^[\w-][\w.-]*\.(js|mjs|css|json|svg|png)$/.test(params.file)) {
+      return fail(res, 404, 'Not found')
+    }
+    const p = params.sub ? `${dir}/${params.sub}/${params.file}` : `${dir}/${params.file}`
+    if (!fs.existsSync(p)) {
+      return fail(res, 404, 'Not found')
+    }
+    const type = params.file.endsWith('.css')
+      ? 'text/css'
+      : params.file.endsWith('.json')
+        ? 'application/json'
+        : params.file.endsWith('.svg')
+          ? 'image/svg+xml'
+          : params.file.endsWith('.png')
+            ? 'image/png'
+            : 'text/javascript'
+    res.writeHead(200, {
+      'Content-Type': type,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-cache',
+    })
+    fs.createReadStream(p).pipe(res)
+  }
 }
 
 /**

@@ -86,6 +86,7 @@ class Kernel {
       path.join(root, 'plugins'),
       ...(config.pluginDirs || []).map((d) => path.resolve(root, d)),
     ]
+    this.pluginDirs = [...new Set(this.pluginDirs)]
     this.token = newToken() // regenerated on every start; handed to same-origin pages by GET /hello
     this.store = new SessionStore({ dir: path.join(home, 'sessions') })
     this.blobs = new Blobs(path.join(home, 'blobs'))

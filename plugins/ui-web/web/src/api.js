@@ -97,14 +97,29 @@ export const getEvents = (id, since = 0) =>
   fetch(`/api/sessions/${id}/events?since=${since}`).then(json)
 
 /** Append a UI event of a kind some plugin accepts (e.g. "agent-loop.settings"). */
-export const postEvent = (id, kind, payload) => post(`/api/sessions/${id}/events`, { kind, payload })
+export const postEvent = (id, kind, payload) =>
+  post(`/api/sessions/${id}/events`, { kind, payload })
 
 /** Fork a session at an event and return the new session id. */
 export const forkSession = (id, at, title) =>
   post(`/api/sessions/${id}/fork`, { at, title }).then((j) => j.id)
 
-/** Send a user message ({text, images, settings}) and start the agent. */
+/**
+ * Send a user message ({text, images, settings, queue?}) and start the agent. Images are data URLs
+ * or {blob, mime} refs of stored images. With `queue: true` a message sent during a run waits and
+ * joins the run after its current tool step (-> {queued, id}).
+ */
 export const sendMessage = (id, body) => post(`/api/agent-loop/sessions/${id}/message`, body)
+
+/** Take back a queued message (-> {ok, text}; 404 once the agent picked it up). */
+export const unqueue = (id, qid) =>
+  post(`/api/agent-loop/sessions/${id}/queue/${encodeURIComponent(qid)}`, undefined, 'DELETE')
+
+/** Search all sessions' titles and messages (-> [{id, title, updated, hits:[{seq, kind, snippet}]}]). */
+export const searchSessions = (q) =>
+  fetch(`/api/ui-web/search?q=${encodeURIComponent(q)}`, { headers: { 'x-harness-token': token } })
+    .then(json)
+    .then((j) => j.results)
 
 /** Run the agent again without a new user message. */
 export const wake = (id, settings) => post(`/api/agent-loop/sessions/${id}/wake`, { settings })
@@ -118,7 +133,14 @@ export const agentStatus = (id) =>
     .then(json)
     .catch(() => ({ running: false }))
 
-/** Answer a pending tool approval ({granted, remember, reason}). */
+/** Rough size of what the model sees, by part (-> {system, tools, summary, history, messages}). */
+export const contextBreakdown = (id) => fetch(`/api/agent-loop/sessions/${id}/context`).then(json)
+
+/** Summarize the older part of the chat now (-> {upto} or {skipped}). */
+export const compact = (id, keep) =>
+  post(`/api/agent-loop/sessions/${id}/compact`, keep ? { keep } : {})
+
+/** Answer a pending tool approval ({granted, remember, reason, args?}); args = edited arguments. */
 export const decide = (session, callId, body) =>
   post(`/api/approvals/${encodeURIComponent(callId)}`, { session, ...body })
 

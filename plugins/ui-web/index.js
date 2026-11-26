@@ -142,6 +142,51 @@ export default {
       fs.createReadStream(file).pipe(res)
     })
 
+    // GET ?q=terms&limit=N -> {results:[{id, title, updated, hits:[{seq, kind, snippet}]}]}
+    // every term must occur (case-insensitive) in the title or in one message; forks are searched
+    // only in their own events, so a shared prefix is reported once (in the original session)
+    k.http.route(
+      'GET',
+      '/search',
+      (req, res, { query }) => {
+        const terms = String(query.get('q') || '')
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 8)
+        const limit = Math.min(Number(query.get('limit')) || 30, 100)
+        if (!terms.length) {
+          return sendJson(res, 200, { results: [] })
+        }
+        const has = (t) => terms.every((w) => t.includes(w))
+        const results = []
+        for (const s of k.log.list()) {
+          const hits = []
+          for (const e of k.log.read(s.id, { kinds: ['user', 'assistant'] })) {
+            const text = String(e.payload?.text || '')
+            const low = text.toLowerCase()
+            if (text && has(low)) {
+              const at = low.indexOf(terms[0])
+              const from = Math.max(0, at - 60)
+              const snippet =
+                (from ? '…' : '') +
+                text.slice(from, at + 100).replace(/\s+/g, ' ') +
+                (at + 100 < text.length ? '…' : '')
+              hits.push({ seq: e.seq, kind: e.kind, snippet })
+            }
+          }
+          if (hits.length || has(String(s.title).toLowerCase())) {
+            results.push({ id: s.id, title: s.title, updated: s.updated, hits: hits.slice(-5) })
+            if (results.length >= limit) {
+              break
+            }
+          }
+        }
+        sendJson(res, 200, { results })
+      },
+      'token',
+    )
+
     // POST {conversations:[...]} -> { ids }
     k.http.route('POST', '/import', async (req, res, { json }) => {
       const { conversations } = await json()

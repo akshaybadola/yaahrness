@@ -80,7 +80,7 @@ export default {
        * is logged as `notify.answer` in the question's session with `actor` = the channel.
        *
        * @param {string} qid
-       * @param {string} answer
+       * @param {string|string[]} answer  several choices for a `multi` question
        * @param {string} [by]  channel name, e.g. "telegram"
        * @returns {boolean} false when no question with that qid is waiting
        */
@@ -92,7 +92,7 @@ export default {
         k.log.append(
           q.session,
           'notify.answer',
-          { qid, answer: String(answer), via: by },
+          { qid, answer: Array.isArray(answer) ? answer.map(String) : String(answer), via: by },
           { actor: by },
         )
         return true
@@ -110,13 +110,22 @@ export default {
     }
     k.services.provide('notify', service)
 
+    // the web UI draws notify.question events as an answer form (ui/question.js)
+    k.assets('ui')
+    k.contribute('ui.renderer', {
+      kind: 'notify.question',
+      module: 'question.js',
+      also: ['notify.answer'],
+    })
+
     const waiting = new Map() // qid -> resolve(answer payload)
     const questions = new Map() // qid -> {session} while waiting
     k.events.acceptUser('notify.answer', {
-      /** An answer names the question and carries text. */
+      /** An answer names the question and carries text (or a list of choices). */
       validate(p) {
-        if (typeof p.qid !== 'string' || typeof p.answer !== 'string') {
-          throw new Error('payload must be {qid: string, answer: string}')
+        const many = Array.isArray(p.answer) && p.answer.every((x) => typeof x === 'string')
+        if (typeof p.qid !== 'string' || (typeof p.answer !== 'string' && !many)) {
+          throw new Error('payload must be {qid: string, answer: string | string[]}')
         }
       },
     })
@@ -134,13 +143,17 @@ export default {
       timeoutMs: 0,
       description:
         'Ask the user a question and wait for the answer (blocking, with a timeout). Use only ' +
-        'for genuine clarification; prefer notify for status updates.',
+        'for genuine clarification; prefer notify for status updates. Give `choices` when the ' +
+        'answer is one of a few options (`multi: true` lets the user pick several; ' +
+        '`allow_other: false` forbids a free-text answer).',
       parameters: {
         type: 'object',
         required: ['question'],
         properties: {
           question: { type: 'string' },
           choices: { type: 'array', items: { type: 'string' } },
+          multi: { type: 'boolean' },
+          allow_other: { type: 'boolean' },
           timeout_s: { type: 'integer', minimum: 10, maximum: 86400 },
         },
       },
@@ -148,7 +161,14 @@ export default {
       async run(args, ctx) {
         const qid = `q-${ctx.callId}`
         const timeout = (args.timeout_s || 600) * 1000
-        const question = { qid, question: args.question, choices: args.choices || [] }
+        const choices = args.choices || []
+        const question = {
+          qid,
+          question: args.question,
+          choices,
+          multi: !!args.multi && choices.length > 0,
+          allow_other: args.allow_other ?? true,
+        }
         k.log.append(ctx.session, 'notify.question', question)
         questions.set(qid, { session: ctx.session })
         service.send({
@@ -177,7 +197,11 @@ export default {
         if (!answer) {
           return { content: `no answer within ${timeout / 1000}s`, data: { qid, answered: false } }
         }
-        return { content: answer.answer, data: { qid, answered: true } }
+        const a = answer.answer
+        return {
+          content: Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a,
+          data: { qid, answered: true, answer: a },
+        }
       },
     })
 

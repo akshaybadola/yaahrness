@@ -124,7 +124,8 @@ export class Tools {
    *
    * @param {string} session
    * @param {string} callId
-   * @param {{granted: boolean, by?: string, reason?: string}} decision
+   * @param {{granted: boolean, by?: string, reason?: string, args?: object}} decision
+   *   `args`: arguments edited by the approver (already validated by the caller)
    * @returns {boolean} false when nothing was waiting for that call
    */
   resolveApproval(session, callId, decision) {
@@ -222,7 +223,8 @@ export class Tools {
     if (!spec) {
       return finish({ isError: true, content: `Unknown tool "${call.name}"` })
     }
-    const bad = validateArgs(spec.parameters, call.args)
+    let args = call.args
+    const bad = validateArgs(spec.parameters, args)
     if (bad) {
       return finish({ isError: true, content: `Invalid arguments: ${bad}` })
     }
@@ -294,6 +296,35 @@ export class Tools {
           { actor: 'system' },
         )
       }
+      if (decision.granted && decision.args) {
+        // the approver edited the arguments: re-check them, and let any policy still deny
+        const bad2 = validateArgs(spec.parameters, decision.args)
+        if (bad2) {
+          return finish({ isError: true, content: `Invalid edited arguments: ${bad2}` })
+        }
+        for (const p of this.policies) {
+          let d
+          try {
+            d = await p.check({
+              session: sessionId,
+              call: { id: call.id, name: call.name, args: decision.args },
+              spec,
+              actor,
+              kernel: k,
+            })
+          } catch (e) {
+            d = { deny: `policy failed (${describeError(e).message})` }
+          }
+          if (d && d.deny) {
+            return finish({
+              isError: true,
+              denied: true,
+              content: `Edited arguments denied by policy "${p.id}": ${d.deny}`,
+            })
+          }
+        }
+        args = decision.args
+      }
       if (!decision.granted) {
         return finish({
           isError: true,
@@ -323,7 +354,7 @@ export class Tools {
       kernel: k.api(`tool:${spec.name}`),
     }
     try {
-      const out = (await spec.run(call.args, ctx)) || {}
+      const out = (await spec.run(args, ctx)) || {}
       return finish(typeof out === 'string' ? { content: out } : out)
     } catch (e) {
       return finish(

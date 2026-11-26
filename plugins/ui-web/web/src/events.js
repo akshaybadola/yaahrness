@@ -32,12 +32,26 @@ function resultStatus(p) {
  *
  * @param {object[]} events  persisted events of one session branch
  * @param {{progress?: object, draft?: object|null}} [live]  ephemeral state (tool output, streamed text)
- * @param {Set<string>} [rendererKinds]  event kinds a plugin renderer can display
+ * @param {Set<string>|{renderers?: object, attach?: object}} [ext]  plugin renderers
+ *   (extensions.js): kinds they draw, and kinds that attach to their blocks by `foldKey`. A plain
+ *   Set of kinds also works (no grouping).
  * @returns {object[]} messages with role user | assistant | tool | banner | plugin
  */
-export function fold(events, live = {}, rendererKinds = new Set()) {
+export function fold(events, live = {}, ext = new Set()) {
   const out = []
   const calls = new Map()
+  const renderers = ext instanceof Set ? {} : ext.renderers || {}
+  const rendererKinds = ext instanceof Set ? ext : new Set(Object.keys(renderers))
+  const attach = ext instanceof Set ? {} : ext.attach || {}
+  const groups = new Map() // module -> Map(foldKey -> plugin block)
+  /** The module's group key for an event (undefined: no grouping). */
+  const keyOf = (mod, e) => {
+    try {
+      return mod?.foldKey?.(e) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
   /** Image reference (data URL string or stored blob) -> URL. */
   const img = (x) => (typeof x === 'string' ? x : blobUrl(x))
   for (const e of events) {
@@ -49,7 +63,8 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
           seq: e.seq,
           role: 'user',
           content: p.text || '',
-          ...(p.images?.length ? { images: p.images.map(img) } : {}),
+          ...(p.images?.length ? { images: p.images.map(img), imageRefs: p.images } : {}),
+          ...(p.steer ? { steer: true } : {}),
         })
         break
       case 'assistant':
@@ -98,6 +113,10 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
         const m = calls.get(p.call_id)
         if (m && p.granted) {
           m.status = 'running'
+          if (p.args) {
+            m.args = p.args // the approver edited the arguments before running
+            m.edited = true
+          }
         }
         break
       }
@@ -119,8 +138,12 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
         })
         break
       }
-      case 'inject':
       case 'notify':
+        if (p.data?.qid && rendererKinds.has('notify.question')) {
+          break // an ask_user question: its own card shows it
+        }
+      // falls through
+      case 'inject':
         out.push({
           id: `e${e.seq}`,
           seq: e.seq,
@@ -139,7 +162,26 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
         break
       default:
         if (rendererKinds.has(e.kind)) {
-          out.push({ id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e })
+          const block = { id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e }
+          const mod = renderers[e.kind]?.mod
+          const key = keyOf(mod, e)
+          if (key !== undefined) {
+            block.related = []
+            if (!groups.has(mod)) {
+              groups.set(mod, new Map())
+            }
+            groups.get(mod).set(key, block)
+          }
+          out.push(block)
+        } else if (attach[e.kind]) {
+          const block = groups.get(attach[e.kind])?.get(keyOf(attach[e.kind], e))
+          if (block) {
+            block.related = [...block.related, e]
+          }
+        } else if (p?.call_id && calls.has(p.call_id)) {
+          // a plugin event about a tool call (e.g. sandbox-files.change): tool card modules get it
+          const m = calls.get(p.call_id)
+          m.related = [...(m.related || []), e]
         }
     }
   }
@@ -170,13 +212,15 @@ export function fold(events, live = {}, rendererKinds = new Set()) {
  * Example: usageStats(events).last  // {in: 1200, out: 80, ttftMs: 700, totalMs: 4100, ctx: 1280, window: 32768}
  *
  * @param {object[]} events  session log events
- * @returns {{last: object|null, totalIn: number, totalOut: number, replies: number}}
+ * @returns {{last: object|null, totalIn: number, totalOut: number, totalCached: number,
+ *   replies: number}}
  */
 export function usageStats(events) {
   let last = null
   let totalIn = 0
   let totalOut = 0
   let replies = 0
+  let totalCached = 0
   for (const e of events) {
     const p = e.payload
     if (e.kind !== 'assistant' || !p?.usage) {
@@ -187,6 +231,7 @@ export function usageStats(events) {
     const out = u.completion_tokens ?? u.output_tokens ?? 0
     totalIn += inp
     totalOut += out
+    totalCached += u.prompt_tokens_details?.cached_tokens || 0
     replies++
     const t = p.timing || {}
     const gen = t.server?.predicted_per_second
@@ -194,6 +239,7 @@ export function usageStats(events) {
       in: inp,
       out,
       cached: u.prompt_tokens_details?.cached_tokens || 0,
+      cacheWrite: u.prompt_tokens_details?.cache_write_tokens || 0,
       ttftMs: t.ttftMs,
       totalMs: t.totalMs,
       // llama.cpp reports decode speed; otherwise estimate it from wall time after the first token
@@ -203,5 +249,5 @@ export function usageStats(events) {
       window: p.context_window || null,
     }
   }
-  return { last, totalIn, totalOut, replies }
+  return { last, totalIn, totalOut, totalCached, replies }
 }

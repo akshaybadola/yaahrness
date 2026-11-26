@@ -47,6 +47,10 @@
         "notify",
         "ask_user"
       ]
-    }
+    },
+    "contribute": [
+      "ui.renderer"
+    ],
+    "assets": true
   }
 }

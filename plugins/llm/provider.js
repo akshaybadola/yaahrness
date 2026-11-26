@@ -325,7 +325,42 @@ function toAnthropic(input, model) {
     }))
   }
   body.max_tokens = maxTokens
+  addCacheBreakpoints(body)
   return body
+}
+
+/**
+ * Prompt caching for Claude: up to 3 of the 4 allowed `cache_control` breakpoints, on the last
+ * tool definition, the system prompt and the last content block of the conversation. Requests are
+ * prefix-matched (tools -> system -> messages), so each agent step reads everything up to the
+ * previous step's tail from cache and only writes the new turn. Content shorter than the model's
+ * minimum (1024-4096 tokens) is simply not cached; the breakpoints cost nothing then.
+ *
+ * AZURE_ANTHROPIC_CACHE=off disables it; AZURE_ANTHROPIC_CACHE_TTL=1h asks for the 1-hour cache
+ * (writes cost 2x instead of 1.25x; worth it for agent runs with long tool waits).
+ *
+ * @param {object} body  Messages API request body (modified in place)
+ */
+function addCacheBreakpoints(body) {
+  if (/^(off|0|false|no)$/i.test(env('AZURE_ANTHROPIC_CACHE'))) {
+    return
+  }
+  const ttl = env('AZURE_ANTHROPIC_CACHE_TTL')
+  const mark = () => ({ type: 'ephemeral', ...(ttl === '1h' ? { ttl: '1h' } : {}) })
+  if (body.tools?.length) {
+    body.tools.at(-1).cache_control = mark()
+  }
+  if (typeof body.system === 'string') {
+    body.system = [{ type: 'text', text: body.system, cache_control: mark() }]
+  }
+  // last block that may carry cache_control (thinking blocks may not)
+  const last = body.messages.at(-1)
+  const block = last?.content.findLast(
+    (b) => b.type !== 'thinking' && b.type !== 'redacted_thinking' && (b.type !== 'text' || b.text),
+  )
+  if (block) {
+    block.cache_control = mark()
+  }
 }
 
 /**
@@ -346,10 +381,12 @@ export function anthropicToOpenAI() {
         // input is split into uncached + cache reads + cache writes; the window sees all three
         const u = j.message?.usage || {}
         const cached = u.cache_read_input_tokens || 0
-        usage.prompt_tokens = (u.input_tokens || 0) + cached + (u.cache_creation_input_tokens || 0)
+        const written = u.cache_creation_input_tokens || 0
+        usage.prompt_tokens = (u.input_tokens || 0) + cached + written
         usage.completion_tokens = u.output_tokens || 0
-        if (cached) {
-          usage.prompt_tokens_details = { cached_tokens: cached }
+        if (cached || written) {
+          // cache_write_tokens is not an OpenAI field; the UI shows it for Claude
+          usage.prompt_tokens_details = { cached_tokens: cached, cache_write_tokens: written }
         }
         return ''
       }
@@ -367,7 +404,12 @@ export function anthropicToOpenAI() {
           toolHasArgs[j.index] = false
           return frame({
             tool_calls: [
-              { index: ti, id: cb.id, type: 'function', function: { name: cb.name, arguments: '' } },
+              {
+                index: ti,
+                id: cb.id,
+                type: 'function',
+                function: { name: cb.name, arguments: '' },
+              },
             ],
           })
         }
@@ -479,7 +521,11 @@ function toResponses(input, model, P) {
         instructions.push(t)
       }
     } else if (m.role === 'tool') {
-      items.push({ type: 'function_call_output', call_id: m.tool_call_id, output: toolOutput(m.content) })
+      items.push({
+        type: 'function_call_output',
+        call_id: m.tool_call_id,
+        output: toolOutput(m.content),
+      })
     } else if (m.role === 'assistant') {
       if (reasoning) {
         items.push(...ownBlocks(m, ['reasoning'])) // must precede the calls they led to
@@ -588,7 +634,11 @@ export function responsesToOpenAI() {
           const { status: _s, ...block } = it
           return frame({ thinking_block: block })
         }
-        if (it.type === 'function_call' && !toolHasArgs[j.output_index] && j.output_index in toolIdx) {
+        if (
+          it.type === 'function_call' &&
+          !toolHasArgs[j.output_index] &&
+          j.output_index in toolIdx
+        ) {
           return frame({
             tool_calls: [
               { index: toolIdx[j.output_index], function: { arguments: it.arguments || '{}' } },

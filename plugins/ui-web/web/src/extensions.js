@@ -1,0 +1,135 @@
+/**
+ * UI extension points: loads what other plugins contribute and builds the host API their browser
+ * modules get (docs/UI_CONTRACT.md).
+ *
+ * Points:
+ *   ui.renderer {kind, module, also?}  draws events of `kind` in the chat; `also` lists kinds that
+ *                                      attach to an existing block (module exports `foldKey`)
+ *   ui.panel    {id, title, icon?, module}  a tab in the side pane (opened with api.openPanel)
+ *   ui.toolcard {tools: [...], module}      drawn inside the tool cards of those tools
+ *   ui.toolbar  {id, title, icon?, panel?}  a button above the composer; opens `panel` or calls
+ *                                           the module's `run(ctx)`
+ *   ui.link     {title, href}               a link in the sidebar
+ *
+ * Every module exports `mount(host, ctx)` -> {update(ctx), destroy()} (toolbar modules: `run`).
+ *
+ * Example:
+ *   const ext = await loadExtensions()
+ *   ext.renderers['notify.question'].mod.mount(div, { event, related, session, api })
+ */
+import { createContext } from 'react'
+import { contributions, getToken, postEvent } from './api.js'
+
+/** The loaded contributions and the host API factory, shared with deep components. */
+export const ExtContext = createContext({
+  renderers: {},
+  attach: {},
+  panels: {},
+  toolcards: {},
+  toolbar: [],
+  links: [],
+  /** Host API for a session (the real one is set by App). */
+  makeApi: () => ({}),
+})
+
+/**
+ * Import one plugin module.
+ *
+ * @param {{plugin: string, data: {module: string}}} c
+ * @returns {Promise<object|null>}
+ */
+async function load(c) {
+  try {
+    return await import(/* @vite-ignore */ `/api/assets/${c.plugin}/${c.data.module}`)
+  } catch (e) {
+    console.warn('UI module failed to load', c, e)
+    return null
+  }
+}
+
+/**
+ * Fetch and import every UI contribution.
+ *
+ * @returns {Promise<{renderers: object, attach: object, panels: object, toolcards: object,
+ *   toolbar: object[], links: object[]}>}
+ */
+export async function loadExtensions() {
+  const all = await contributions('').catch(() => [])
+  const of = (point) => all.filter((c) => c.point === point)
+  const out = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolbar: [], links: [] }
+  for (const c of of('ui.renderer')) {
+    const mod = await load(c)
+    if (mod?.mount && c.data.kind) {
+      out.renderers[c.data.kind] = { mod, plugin: c.plugin }
+      for (const k of c.data.also || []) {
+        out.attach[k] = mod // events of kind k attach to a block of this module by foldKey
+      }
+    }
+  }
+  for (const c of of('ui.panel')) {
+    const mod = await load(c)
+    if (mod?.mount && c.data.id) {
+      out.panels[c.data.id] = { ...c.data, mod, plugin: c.plugin }
+    }
+  }
+  for (const c of of('ui.toolcard')) {
+    const mod = await load(c)
+    for (const tool of mod?.mount ? c.data.tools || [] : []) {
+      out.toolcards[tool] = [...(out.toolcards[tool] || []), { mod, plugin: c.plugin }]
+    }
+  }
+  for (const c of of('ui.toolbar')) {
+    const mod = c.data.module ? await load(c) : null
+    out.toolbar.push({ ...c.data, mod, plugin: c.plugin })
+  }
+  for (const c of of('ui.link')) {
+    if (typeof c.data.href === 'string' && /^(\/|https?:)/.test(c.data.href)) {
+      out.links.push({ title: c.data.title || c.data.href, href: c.data.href, plugin: c.plugin })
+    }
+  }
+  return out
+}
+
+/**
+ * Add the API token to a same-origin URL (for <img>, <iframe>, pdf.js: no custom headers).
+ *
+ * @param {string} path  e.g. "/api/blobs/<sha>"
+ * @returns {string}
+ */
+export function tokenUrl(path) {
+  return `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken())}`
+}
+
+/**
+ * Host API handed to plugin modules as `ctx.api`.
+ *
+ * @param {{session: string|null, openPanel: Function, closePanel: Function, composer: object}} host
+ * @returns {object}
+ */
+export function makeApi({ session, openPanel, closePanel, composer }) {
+  return {
+    session,
+    /** Append a user event of a kind some plugin accepts (validated server-side). */
+    postEvent: (kind, payload) => {
+      if (!session) {
+        return Promise.reject(new Error('no chat is open'))
+      }
+      return postEvent(session, kind, payload)
+    },
+    /** fetch() with the API token header. */
+    fetch: (path, init = {}) =>
+      fetch(path, {
+        ...init,
+        headers: { ...(init.headers || {}), 'x-harness-token': getToken() },
+      }),
+    url: tokenUrl,
+    /** Open (or update) a side-pane panel: openPanel('discovery.pdf', {paper_id}). */
+    openPanel,
+    closePanel,
+    /** The message box: attach({text, images, meta}) adds to it, focus() focuses it. */
+    composer,
+    /** A theme CSS variable, e.g. theme('muted'). */
+    theme: (name) =>
+      getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim(),
+  }
+}

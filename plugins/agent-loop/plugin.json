@@ -70,7 +70,8 @@
       ],
       "emit": [
         "run",
-        "delta"
+        "delta",
+        "queue"
       ],
       "user": [
         "agent-loop.settings"

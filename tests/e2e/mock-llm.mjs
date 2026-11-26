@@ -1,6 +1,7 @@
 /**
  * Mock OpenAI-compatible chat server for the browser e2e test: it answers with scripted tool
- * calls when the user message contains a keyword (plot, react, break, sleep, shell, domain).
+ * calls when the user message contains a keyword (plot, react, break, sleep, shell, domain, askme,
+ * writefile).
  *
  * Example:
  *   MOCK_PORT=9916 node tests/e2e/mock-llm.mjs
@@ -35,6 +36,11 @@ const CODE = {
   ],
   shell: ['bash', { command: 'echo from-bash > note.txt && cat note.txt' }],
   domain: ['egress_allow', { domain: 'huggingface.co', reason: 'download a model' }],
+  askme: [
+    'ask_user',
+    { question: 'Which datasets?', choices: ['ASAP', 'ELLIPSE', 'TOEFL'], multi: true },
+  ],
+  writefile: ['fs_write', { path: 'notes.txt', content: 'alpha\nbeta\ngamma\n' }],
 }
 http
   .createServer((req, res) => {

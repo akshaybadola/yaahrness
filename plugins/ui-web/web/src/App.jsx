@@ -6,7 +6,7 @@
  * Example:
  *   createRoot(document.getElementById('root')).render(<App />)   // see main.jsx
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from './Markdown.jsx'
 import * as api from './api.js'
 import ConfigEditor from './config/ConfigEditor.jsx'
@@ -34,6 +34,9 @@ const fmtTok = (n) =>
         ? `${(n / 1e3).toFixed(1)}k`
         : `${n}`
 
+/** No UI contributions loaded (yet). */
+const EMPTY_EXT = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolbar: [], links: [] }
+
 /** Seconds with one decimal. */
 const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
 
@@ -47,8 +50,12 @@ function StatsLine({ stats }) {
   if (!l) {
     return null
   }
+  const cache = [
+    l.cached ? `${fmtTok(l.cached)} cached` : '',
+    l.cacheWrite ? `${fmtTok(l.cacheWrite)} written to cache` : '',
+  ].filter(Boolean)
   const parts = [
-    `last ${fmtTok(l.in)} in${l.cached ? ` (${fmtTok(l.cached)} cached)` : ''} / ${fmtTok(l.out)} out`,
+    `last ${fmtTok(l.in)} in${cache.length ? ` (${cache.join(', ')})` : ''} / ${fmtTok(l.out)} out`,
   ]
   const t = []
   if (l.ttftMs != null) {
@@ -64,17 +71,87 @@ function StatsLine({ stats }) {
     parts.push(t.join(', '))
   }
   if (stats.replies > 1) {
-    parts.push(`session ${fmtTok(stats.totalIn)} in / ${fmtTok(stats.totalOut)} out`)
+    const hit = stats.totalIn ? Math.round((100 * stats.totalCached) / stats.totalIn) : 0
+    parts.push(
+      `session ${fmtTok(stats.totalIn)} in${hit ? ` (${hit}% from cache)` : ''} / ${fmtTok(stats.totalOut)} out`,
+    )
   }
   parts.push(
     l.window
       ? `context ${fmtTok(l.ctx)} / ${fmtTok(l.window)} (${Math.round((100 * l.ctx) / l.window)}%)`
       : `context ${fmtTok(l.ctx)}`,
   )
-  return <div className="stats">{parts.join(' · ')}</div>
+  return <span>{parts.join(' · ')}</span>
+}
+
+/**
+ * The stats line plus the context controls: a rough breakdown of what the model sees (system
+ * prompt, tool definitions, history; agent-loop's GET …/context) and a Compact button that
+ * summarizes the older part now (POST …/compact).
+ *
+ * @param {{stats: object, session: string|null, running: boolean, onNotice: Function}} props
+ */
+function StatsBar({ stats, session, running, onNotice }) {
+  const [parts, setParts] = useState(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setParts(null), [session])
+  if (!session) {
+    return null
+  }
+  /** Fetch the breakdown (toggle). */
+  const toggle = async () => {
+    if (parts) {
+      setParts(null)
+      return
+    }
+    try {
+      setParts(await api.contextBreakdown(session))
+    } catch (e) {
+      onNotice(e.message)
+    }
+  }
+  /** Summarize the older messages now. */
+  const compact = async () => {
+    setBusy(true)
+    try {
+      const r = await api.compact(session)
+      onNotice(
+        r.upto
+          ? `Compacted: messages up to #${r.upto} are now a summary`
+          : `Not compacted: ${r.skipped}`,
+      )
+      if (parts) {
+        setParts(await api.contextBreakdown(session))
+      }
+    } catch (e) {
+      onNotice(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="stats">
+      <StatsLine stats={stats} />
+      <button className="link" onClick={toggle} title="What the model sees, by part (estimate)">
+        {parts
+          ? `≈ system ${fmtTok(parts.system)} · tools ${fmtTok(parts.tools)} · history ${fmtTok(parts.history)} (${parts.messages} messages)`
+          : 'context…'}
+      </button>
+      <button
+        className="link"
+        onClick={compact}
+        disabled={busy || running}
+        title="Summarize the older part of this chat now (the model then sees the summary)"
+      >
+        {busy ? 'compacting…' : 'compact'}
+      </button>
+    </div>
+  )
 }
 import ToolCard from './tools/ToolCard.jsx'
 import PluginEvent from './PluginEvent.jsx'
+import Mount from './Mount.jsx'
+import { ExtContext, loadExtensions, makeApi } from './extensions.js'
 import { MAX_IMAGES, fileToDataUrl } from './images.js'
 import { exportJson, exportMarkdown, parseImport } from './exportImport.js'
 import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.js'
@@ -130,7 +207,8 @@ function overlay(defaults, s) {
   if (!s) {
     return defaults
   }
-  const provider = s.provider === 'openai' || s.provider === 'azure' ? s.provider : defaults.provider
+  const provider =
+    s.provider === 'openai' || s.provider === 'azure' ? s.provider : defaults.provider
   const merged = mergeSettings({ ...defaults, ...s, provider })
   if (s.model !== undefined) {
     merged.models = { ...merged.models, [provider]: s.model }
@@ -197,10 +275,12 @@ const Message = memo(function Message({
   isLast,
   running,
   onRegenerate,
+  onRetry,
+  onEdit,
   chatId,
   onDecide,
-  renderers,
 }) {
+  const [editing, setEditing] = useState(null) // text being edited (user messages)
   if (m.role === 'tool') {
     return (
       <div className="msg tool-msg">
@@ -214,7 +294,7 @@ const Message = memo(function Message({
   if (m.role === 'plugin') {
     return (
       <div className="msg tool-msg">
-        <PluginEvent m={m} renderers={renderers} session={chatId} />
+        <PluginEvent m={m} session={chatId} />
       </div>
     )
   }
@@ -230,13 +310,26 @@ const Message = memo(function Message({
   }
   const streaming = running && m.draft
   return (
-    <div className={`msg ${m.role}`}>
+    <div className={`msg ${m.role}`} data-seq={m.seq}>
       <div className="bubble">
         {m.role === 'assistant' ? (
           <>
             <Reasoning m={m} streaming={streaming} />
             {m.content ? <Markdown>{m.content}</Markdown> : streaming && <Dots />}
-            {m.error && <div className="error">⚠ {m.error}</div>}
+            {m.error && (
+              <div className="error">
+                ⚠ {m.error}
+                {isLast && !running && (
+                  <button
+                    className="retry"
+                    onClick={onRetry}
+                    title="Run the agent again from here (nothing is retyped or discarded)"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
             {!running && !m.draft && m.content && (
               <div className="actions">
                 <button onClick={() => navigator.clipboard.writeText(m.content)}>Copy</button>
@@ -260,7 +353,63 @@ const Message = memo(function Message({
                 ))}
               </div>
             )}
-            {m.content && <Markdown breaks>{m.content}</Markdown>}
+            {editing !== null ? (
+              <div className="edit">
+                <textarea
+                  autoFocus
+                  value={editing}
+                  rows={Math.min(12, editing.split('\n').length + 1)}
+                  onChange={(e) => setEditing(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      onEdit(m, editing.trim())
+                      setEditing(null)
+                    } else if (e.key === 'Escape') {
+                      setEditing(null)
+                    }
+                  }}
+                />
+                <div className="actions">
+                  <button
+                    disabled={!editing.trim() && !m.imageRefs?.length}
+                    onClick={() => {
+                      onEdit(m, editing.trim())
+                      setEditing(null)
+                    }}
+                  >
+                    Send
+                  </button>
+                  <button onClick={() => setEditing(null)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {m.steer && <div className="tag">added while the agent was working</div>}
+                {m.content && <Markdown breaks>{m.content}</Markdown>}
+                {!running && m.seq && (
+                  <div className="actions">
+                    <button
+                      onClick={() => setEditing(m.content)}
+                      title="Edit and resend: forks the chat just before this message"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => onEdit(m, m.content)}
+                      title="Send this message again: forks the chat just before it"
+                    >
+                      Resend
+                    </button>
+                    {isLast && (
+                      <button onClick={onRetry} title="No reply yet: run the agent on it now">
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </>
         )}
       </div>
@@ -278,6 +427,94 @@ const EFFORT_OPTIONS = [
 ]
 
 /**
+ * The side pane: one tab per open plugin panel (ui.panel). Every open panel stays mounted (hidden
+ * when not active) so it keeps its state, e.g. a PDF's scroll position. The divider resizes it.
+ *
+ * @param {{panels: {id: string, props: object}[], active: string|null, onSelect: Function,
+ *   onClose: Function, session: string|null}} props
+ */
+function PanelPane({ panels, active, onSelect, onClose, session }) {
+  const [width, setWidth] = useState(() => load(KEYS.paneWidth, 480))
+  return (
+    <section className="pane" style={{ width }}>
+      <div
+        className="pane-resize"
+        onPointerDown={(e) => {
+          e.preventDefault()
+          const x0 = e.clientX
+          const w0 = width
+          let w = w0
+          /** Follow the pointer while dragging. */
+          const move = (ev) => {
+            w = Math.max(280, Math.min(window.innerWidth - 360, w0 + x0 - ev.clientX))
+            setWidth(w)
+          }
+          /** Drop: stop following and remember the width. */
+          const up = () => {
+            window.removeEventListener('pointermove', move)
+            window.removeEventListener('pointerup', up)
+            save(KEYS.paneWidth, w)
+          }
+          window.addEventListener('pointermove', move)
+          window.addEventListener('pointerup', up)
+        }}
+      />
+      <div className="pane-tabs">
+        {panels.map((p) => (
+          <PaneTab
+            key={p.id}
+            id={p.id}
+            active={p.id === active}
+            onSelect={onSelect}
+            onClose={onClose}
+          />
+        ))}
+      </div>
+      {panels.map((p) => (
+        <PanelBody key={p.id} panel={p} hidden={p.id !== active} session={session} />
+      ))}
+    </section>
+  )
+}
+
+/** One tab of the side pane. */
+function PaneTab({ id, active, onSelect, onClose }) {
+  const ext = useContext(ExtContext)
+  const def = ext.panels[id] || {}
+  return (
+    <div className={`pane-tab ${active ? 'active' : ''}`} onClick={() => onSelect(id)}>
+      <span>
+        {def.icon ? `${def.icon} ` : ''}
+        {def.title || id}
+      </span>
+      <button
+        className="ghost"
+        title="Close"
+        onClick={(e) => {
+          e.stopPropagation()
+          onClose(id)
+        }}
+      >
+        ✕
+      </button>
+    </div>
+  )
+}
+
+/** The mounted module of one panel: ctx = {session, props, api}. */
+function PanelBody({ panel, hidden, session }) {
+  const ext = useContext(ExtContext)
+  const mod = ext.panels[panel.id]?.mod
+  const api = useMemo(() => ext.makeApi(session), [ext, session])
+  const ctx = useMemo(() => ({ session, props: panel.props, api }), [session, panel.props, api])
+  return (
+    <div className="pane-body" hidden={hidden}>
+      {mod && <Mount mod={mod} ctx={ctx} className="pane-mount" />}
+    </div>
+  )
+}
+
+/**
  * The input box with image attachments and the tools / model / effort pickers. It keeps its own
  * state so typing never re-renders the message list.
  *
@@ -285,6 +522,7 @@ const EFFORT_OPTIONS = [
  */
 function Composer({
   streaming,
+  prefill,
   onSend,
   onStop,
   models,
@@ -295,12 +533,38 @@ function Composer({
   tools,
   onTools,
   toolsAvailable,
+  toolbar = [],
+  onToolbar,
 }) {
   const [input, setInput] = useState('')
   const [images, setImages] = useState([])
+  const [meta, setMeta] = useState([]) // provenance attached by plugins (e.g. a PDF selection)
   const [drag, setDrag] = useState(false)
   const ref = useRef(null)
   const fileRef = useRef(null)
+
+  // text handed back (a failed send, a message taken out of the queue): put it in the box
+  useEffect(() => {
+    if (prefill) {
+      if (prefill.text) {
+        // plugin attachments go after what is typed; text handed back goes before it
+        setInput((cur) =>
+          !cur.trim()
+            ? prefill.text
+            : prefill.append
+              ? `${cur}\n${prefill.text}`
+              : `${prefill.text}\n${cur}`,
+        )
+      }
+      if (prefill.images?.length) {
+        setImages((a) => [...prefill.images, ...a].slice(0, MAX_IMAGES))
+      }
+      if (prefill.meta?.length) {
+        setMeta((a) => [...a, ...prefill.meta].slice(0, 20))
+      }
+      ref.current?.focus()
+    }
+  }, [prefill])
 
   /** Convert dropped, pasted or picked image files into data URLs (max MAX_IMAGES). */
   async function addFiles(fileList) {
@@ -315,15 +579,19 @@ function Composer({
     }
   }
 
-  /** Send the typed text and attached images, then clear the box. */
+  /**
+   * Send the typed text and attached images, then clear the box. While the agent runs the message
+   * is queued. A failed send hands the text back through `prefill`, so nothing has to be retyped.
+   */
   const submit = () => {
     const text = input.trim()
-    if ((!text && !images.length) || streaming) {
+    if (!text && !images.length) {
       return
     }
-    onSend(text, images)
+    onSend(text, images, meta)
     setInput('')
     setImages([])
+    setMeta([])
     if (ref.current) {
       ref.current.style.height = 'auto'
     }
@@ -363,7 +631,11 @@ function Composer({
           ref={ref}
           rows={1}
           value={input}
-          placeholder="Message…  (Enter to send, Shift+Enter for newline; paste or drop images)"
+          placeholder={
+            streaming
+              ? 'Add a message… (the agent reads it after its current step)'
+              : 'Message…  (Enter to send, Shift+Enter for newline; paste or drop images)'
+          }
           onChange={(e) => {
             setInput(e.target.value)
             e.target.style.height = 'auto'
@@ -383,7 +655,29 @@ function Composer({
             }
           }}
         />
+        {meta.length > 0 && (
+          <div className="meta-chips">
+            {meta.map((x, i) => (
+              <span className="chip" key={i} title={JSON.stringify(x)}>
+                {x.cite || x.title || x.kind || 'reference'}
+                <button onClick={() => setMeta((a) => a.filter((_, j) => j !== i))} title="Remove">
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="bar">
+          {toolbar.map((t) => (
+            <button
+              key={`${t.plugin}:${t.id}`}
+              className="ghost"
+              title={t.title}
+              onClick={() => onToolbar(t)}
+            >
+              {t.icon || t.title}
+            </button>
+          ))}
           <button
             className="ghost"
             title={`Attach images (max ${MAX_IMAGES})`}
@@ -447,13 +741,19 @@ function Composer({
               </option>
             ))}
           </select>
-          {streaming ? (
-            <button className="primary" onClick={onStop}>
+          {streaming && (
+            <button className={input.trim() || images.length ? '' : 'primary'} onClick={onStop}>
               Stop
             </button>
-          ) : (
-            <button className="primary" onClick={submit} disabled={!input.trim() && !images.length}>
-              Send
+          )}
+          {(!streaming || input.trim() || images.length > 0) && (
+            <button
+              className="primary"
+              onClick={submit}
+              disabled={!input.trim() && !images.length}
+              title={streaming ? 'The agent reads it after its current step' : undefined}
+            >
+              {streaming ? 'Queue' : 'Send'}
             </button>
           )}
         </div>
@@ -571,6 +871,8 @@ export default function App() {
   const autoPicked = useRef(false)
   const created = useRef(new Set()) // ids created here that the list may not show yet
   const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
   // browser defaults = what the last change was; new chats start from them
   const [defaults, setDefaults] = useState(() => mergeSettings(load(KEYS.settings, {})))
   const [pending, setPending] = useState({}) // session -> settings posted but not yet echoed
@@ -580,11 +882,81 @@ export default function App() {
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState('')
   const [sandbox, setSandbox] = useState(null)
-  const [renderers, setRenderers] = useState({})
+  const [ext, setExt] = useState(EMPTY_EXT) // UI contributions of other plugins (extensions.js)
+  const [panels, setPanels] = useState([]) // open side-pane panels: [{id, props}]
+  const [activePanel, setActivePanel] = useState(null)
   const [oldChats, setOldChats] = useState(() =>
     load(KEYS.convs, []).filter((c) => c.messages?.length),
   )
   const [notice, setNotice] = useState('')
+  const [prefillValue, setPrefillValue] = useState(null) // text handed back to the composer
+  const setPrefill = (v) => setPrefillValue({ ...v }) // new object each time: re-applies
+
+  // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
+  const extRef = useRef(ext)
+  extRef.current = ext
+  const openPanel = useCallback((id, props = {}) => {
+    if (!extRef.current.panels[id]) {
+      setNotice(`No plugin provides the panel "${id}"`)
+      return
+    }
+    setPanels((list) =>
+      list.some((p) => p.id === id)
+        ? list.map((p) => (p.id === id ? { id, props } : p))
+        : [...list, { id, props }],
+    )
+    setActivePanel(id)
+  }, [])
+  const closePanel = useCallback((id) => {
+    setPanels((list) => {
+      const rest = list.filter((p) => p.id !== id)
+      setActivePanel((cur) => (cur === id ? (rest.at(-1)?.id ?? null) : cur))
+      return rest
+    })
+  }, [])
+  const composer = useMemo(
+    () => ({
+      /** Add text (after what is typed), images (data URLs) and provenance to the message box. */
+      attach: ({ text = '', images = [], meta = [] } = {}) =>
+        setPrefillValue({ text, images, meta, append: true }),
+      focus: () => setPrefillValue({}),
+    }),
+    [],
+  )
+  const extValue = useMemo(
+    () => ({
+      ...ext,
+      makeApi: (session) => makeApi({ session, openPanel, closePanel, composer }),
+    }),
+    [ext, openPanel, closePanel, composer],
+  )
+  /**
+   * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
+   *
+   * @param {{panel?: string, mod?: object}} t
+   */
+  function runToolbar(t) {
+    if (t.panel) {
+      openPanel(t.panel, {})
+    } else {
+      t.mod?.run?.({ api: extValue.makeApi(activeIdRef.current) })
+    }
+  }
+
+  // tools open panels through an ephemeral `ui.open` event (session.js turns it into this)
+  useEffect(() => {
+    /** Open the panel a tool asked for, if it is for the chat on screen. */
+    const on = (ev) => {
+      if (ev.detail?.panel && ev.detail.session === activeIdRef.current) {
+        openPanel(ev.detail.panel, ev.detail.props || {})
+      }
+    }
+    window.addEventListener('harness:ui.open', on)
+    return () => window.removeEventListener('harness:ui.open', on)
+  }, [openPanel])
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState(null) // search hits, null = not searching
+  const [jump, setJump] = useState(null) // seq to scroll to once the session has loaded
   const scrollRef = useRef(null)
   const stickRef = useRef(true)
 
@@ -616,21 +988,8 @@ export default function App() {
       .then(setConfig)
       .catch((e) => setConfigError(e.message))
     refreshSessions()
-    api
-      .contributions('ui.renderer')
-      .then(async (list) => {
-        const mods = {}
-        for (const r of list) {
-          try {
-            mods[r.data.kind] = await import(
-              /* @vite-ignore */ `/api/assets/${r.plugin}/${r.data.module}`
-            )
-          } catch (e) {
-            console.warn('renderer failed to load', r, e)
-          }
-        }
-        setRenderers(mods)
-      })
+    loadExtensions()
+      .then(setExt)
       .catch(() => {})
     const es = new EventSource(api.globalStreamUrl)
     let t
@@ -685,13 +1044,11 @@ export default function App() {
     events,
     live,
     running,
+    queued,
     error: sessionError,
     setRunning,
   } = useSession(known ? activeId : null)
-  const messages = useMemo(
-    () => fold(events, live, new Set(Object.keys(renderers))),
-    [events, live, renderers],
-  )
+  const messages = useMemo(() => fold(events, live, ext), [events, live, ext])
   const stats = useMemo(() => usageStats(events), [events])
 
   // per-session settings: the session's own (log, or a just-posted change) over browser defaults
@@ -739,6 +1096,37 @@ export default function App() {
     }
   }, [messages])
 
+  // a search hit was opened: scroll to the message and flash it
+  useEffect(() => {
+    if (!jump || jump.id !== activeId) {
+      return
+    }
+    const el = scrollRef.current?.querySelector(`[data-seq="${jump.seq}"]`)
+    if (el) {
+      stickRef.current = false
+      el.scrollIntoView({ block: 'center' })
+      el.classList.add('flash')
+      setTimeout(() => el.classList.remove('flash'), 1600)
+      setJump(null)
+    }
+  }, [messages, jump, activeId])
+
+  // search across sessions (debounced)
+  useEffect(() => {
+    const q = query.trim()
+    if (!q) {
+      setResults(null)
+      return undefined
+    }
+    const t = setTimeout(() => {
+      api
+        .searchSessions(q)
+        .then(setResults)
+        .catch((e) => setNotice(e.message))
+    }, 250)
+    return () => clearTimeout(t)
+  }, [query])
+
   const active = sessions.find((s) => s.id === activeId)
   /** The settings sent with a message (provider, model, effort, temperature, tools, system prompt). */
   const currentSettings = () => {
@@ -765,22 +1153,96 @@ export default function App() {
     return id
   }
 
-  /** Send a user message and start the agent. */
-  async function send(text, images = []) {
-    if ((!text && !images.length) || running) {
+  /**
+   * Send a user message. Idle: it starts the agent. During a run: it is queued and the agent reads
+   * it after its current tool step (or in the next run). A failed send puts the text back in the box.
+   */
+  async function send(text, images = [], meta = []) {
+    if (!text && !images.length) {
       return
     }
     stickRef.current = true
+    const wasRunning = running
     try {
       const id = await ensureSession()
-      setRunning(true)
-      await api.sendMessage(id, { text, images, settings: currentSettings() })
+      if (!wasRunning) {
+        setRunning(true)
+      }
+      // queue: true is safe when idle too (the server only queues while a run is active)
+      const r = await api.sendMessage(id, {
+        text,
+        images,
+        ...(meta.length ? { meta } : {}),
+        settings: currentSettings(),
+        queue: true,
+      })
+      if (r.queued && !wasRunning) {
+        setRunning(true)
+      }
       refreshSessions()
+    } catch (e) {
+      if (!wasRunning) {
+        setRunning(false)
+      }
+      setNotice(`Not sent: ${e.message}`)
+      setPrefill({ text, images, meta })
+    }
+  }
+
+  /** Run the agent again where the session stands (after an error, or a run cut short). */
+  async function retry() {
+    if (running || !activeId) {
+      return
+    }
+    try {
+      setRunning(true)
+      await api.wake(activeId, currentSettings())
     } catch (e) {
       setRunning(false)
       setNotice(e.message)
     }
   }
+
+  /**
+   * Edit or resend a user message: fork the chat just before it and send the (new) text there,
+   * with the original images. The old branch stays as it was.
+   *
+   * @param {object} m  folded user message (seq, imageRefs)
+   * @param {string} text
+   */
+  async function editMessage(m, text) {
+    if (running || !activeId || (!text && !m.imageRefs?.length)) {
+      return
+    }
+    try {
+      const id = await api.forkSession(activeId, m.seq - 1, active?.title)
+      created.current.add(id)
+      await refreshSessions()
+      stickRef.current = true
+      setActiveId(id)
+      setRunning(true)
+      await api.sendMessage(id, { text, images: m.imageRefs || [], settings: currentSettings() })
+    } catch (e) {
+      setRunning(false)
+      setNotice(e.message)
+    }
+  }
+
+  /** Take a queued message back into the input box. */
+  async function unqueueMessage(q) {
+    try {
+      const r = await api.unqueue(activeId, q.id)
+      setPrefill({ text: r.text || '' })
+    } catch (e) {
+      setNotice(e.message)
+    }
+  }
+  const retryRef = useRef()
+  retryRef.current = retry
+  const onRetry = useCallback(() => retryRef.current(), [])
+  const editRef = useRef()
+  editRef.current = editMessage
+  const onEdit = useCallback((m, text) => editRef.current(m, text), [])
 
   /** Fork the chat just before the last answer and ask again. */
   async function regenerate() {
@@ -810,9 +1272,13 @@ export default function App() {
   }, [activeId])
 
   const onDecide = useCallback(
-    (callId, decision) => {
+    (callId, decision, args) => {
       api
-        .decide(activeId, callId, { granted: decision !== 'deny', remember: decision === 'always' })
+        .decide(activeId, callId, {
+          granted: decision !== 'deny',
+          remember: decision === 'always',
+          ...(args ? { args } : {}),
+        })
         .catch((e) => setNotice(e.message))
     },
     [activeId],
@@ -918,204 +1384,292 @@ export default function App() {
       : '')
 
   return (
-    <div className="app">
-      <aside className={sidebar ? 'open' : ''}>
-        <button className="primary wide" onClick={addChat}>
-          + New chat
-        </button>
-        <div className="list">
-          {sessions.map((s) => (
-            <div
-              key={s.id}
-              className={`item ${s.id === activeId ? 'active' : ''}`}
-              onClick={() => {
-                if (!running) {
-                  setActiveId(s.id)
-                  setSidebar(false)
-                }
-              }}
-            >
-              <span
-                className="title"
-                onDoubleClick={() => renameChat(s)}
-                title="Double-click to rename"
-              >
-                {s.fork ? '⑂ ' : ''}
-                {s.title}
-              </span>
-              <button
-                className="ghost"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  deleteChat(s.id)
-                }}
-                title="Delete"
-              >
-                ✕
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="foot">
-          <button className="ghost" onClick={() => setShowSettings(true)}>
-            ⚙ Settings
-          </button>
-          <button
-            className="ghost"
-            onClick={() => fileRef.current?.click()}
-            title="Import chats from a JSON export"
-          >
-            ⬆ Import
+    <ExtContext.Provider value={extValue}>
+      <div className={`app ${panels.length ? 'with-pane' : ''}`}>
+        <aside className={sidebar ? 'open' : ''}>
+          <button className="primary wide" onClick={addChat}>
+            + New chat
           </button>
           <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            hidden
-            onChange={onImport}
+            className="search"
+            type="search"
+            placeholder="Search chats…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
           />
-        </div>
-      </aside>
-
-      <main>
-        <header>
-          <button className="ghost menu" onClick={() => setSidebar((s) => !s)}>
-            ☰
-          </button>
-          <span className="model">
-            {settings.provider === 'azure' ? 'Azure' : 'OpenAI-compatible'} · {model || 'no model'}
-          </span>
-          <span className="spacer" />
-          {active && messages.length > 0 && (
-            <>
-              <a
-                className="ghost-link"
-                href={`/api/sessions/${active.id}/log`}
-                title="Download the raw append-only event log (JSONL)"
-              >
-                log
-              </a>
-              <button
-                className="ghost"
-                onClick={() => exportActive('json')}
-                title="Export this chat as JSON"
-              >
-                JSON
-              </button>
-              <button
-                className="ghost"
-                onClick={() => exportActive('md')}
-                title="Export this chat as Markdown"
-              >
-                MD
-              </button>
-            </>
+          {results && (
+            <div className="list results">
+              {!results.length && <div className="muted">No matches</div>}
+              {results.map((r) => (
+                <div key={r.id} className={`result ${r.id === activeId ? 'active' : ''}`}>
+                  <div
+                    className="title"
+                    onClick={() => {
+                      setActiveId(r.id)
+                      setSidebar(false)
+                    }}
+                  >
+                    {r.title}
+                  </div>
+                  {r.hits.map((h) => (
+                    <div
+                      key={h.seq}
+                      className={`hit ${h.kind}`}
+                      onClick={() => {
+                        setJump({ id: r.id, seq: h.seq })
+                        setActiveId(r.id)
+                        setSidebar(false)
+                      }}
+                    >
+                      {h.snippet}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
           )}
-        </header>
-
-        {(helloError || sessionError) && (
-          <div className="banner">⚠ {helloError || sessionError}</div>
-        )}
-        {hello && !agentAvailable && (
-          <div className="banner">
-            ⚠ The agent-loop plugin is not loaded, so chats cannot be answered. Plugin status:{' '}
-            {hello.plugins
-              .map((p) => `${p.id}=${p.status}${p.error ? ` (${p.error})` : ''}`)
-              .join(', ')}
-          </div>
-        )}
-        {envError && <div className="banner">⚠ {envError}</div>}
-        {settings.tools !== 'off' && sandbox && (!sandbox.ok || sandbox.warnings?.length > 0) && (
-          <div className="banner">
-            ⚠ Code sandbox: {[...(sandbox.problems || []), ...(sandbox.warnings || [])].join(' ')}
-          </div>
-        )}
-        {settings.tools !== 'off' && hello && !toolsAvailable && (
-          <div className="banner">⚠ No tool plugins are loaded.</div>
-        )}
-        {oldChats.length > 0 && (
-          <div className="banner info">
-            {oldChats.length} chat{oldChats.length > 1 ? 's' : ''} from this browser's old local
-            storage can be moved to the server. <button onClick={importOld}>Import them</button>{' '}
-            <button className="ghost" onClick={() => setOldChats([])}>
-              Dismiss
-            </button>
-          </div>
-        )}
-        {notice && (
-          <div className="banner" onClick={() => setNotice('')}>
-            ⚠ {notice} (click to dismiss)
-          </div>
-        )}
-
-        <div
-          className="messages"
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget
-            stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-          }}
-        >
-          {messages.length
-            ? messages.map((m, i) => (
-                <Message
-                  key={m.id}
-                  m={m}
-                  isLast={
-                    i === messages.length - 1 ||
-                    (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
-                  }
-                  running={running}
-                  onRegenerate={onRegenerate}
-                  chatId={activeId}
-                  onDecide={onDecide}
-                  renderers={renderers}
-                />
-              ))
-            : null}
-          {waiting && (
-            <div className="msg assistant">
-              <div className="bubble">
-                <Dots />
+          <div className="list" hidden={!!results}>
+            {sessions.map((s) => (
+              <div
+                key={s.id}
+                className={`item ${s.id === activeId ? 'active' : ''}`}
+                onClick={() => {
+                  // runs live on the server: switching chats never stops one
+                  setActiveId(s.id)
+                  setSidebar(false)
+                }}
+              >
+                <span
+                  className="title"
+                  onDoubleClick={() => renameChat(s)}
+                  title="Double-click to rename"
+                >
+                  {s.fork ? '⑂ ' : ''}
+                  {s.title}
+                </span>
+                <button
+                  className="ghost"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    deleteChat(s.id)
+                  }}
+                  title="Delete"
+                >
+                  ✕
+                </button>
               </div>
+            ))}
+          </div>
+          {ext.links.length > 0 && (
+            <div className="links">
+              {ext.links.map((l) => (
+                <a key={l.href} href={l.href} target="_blank" rel="noreferrer">
+                  {l.title}
+                </a>
+              ))}
             </div>
           )}
-          {!messages.length && !waiting && (
-            <div className="empty">
-              <h1>How can I help?</h1>
-            </div>
-          )}
-        </div>
-
-        <StatsLine stats={stats} />
-        <Composer
-          streaming={running}
-          onSend={send}
-          onStop={onStop}
-          models={models}
-          model={model}
-          onModel={(m) => setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } }))}
-          effort={settings.effort}
-          onEffort={(e) => setSettings((s) => ({ ...s, effort: e }))}
-          tools={settings.tools}
-          onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
-          toolsAvailable={toolsAvailable}
-        />
-      </main>
-
-      {showSettings && (
-        <ConfigEditor
-          onClose={() => setShowSettings(false)}
-          chat={
-            <ChatSettings
-              settings={settings}
-              onChange={setSettings}
-              config={config}
-              configError={configError}
+          <div className="foot">
+            <button className="ghost" onClick={() => setShowSettings(true)}>
+              ⚙ Settings
+            </button>
+            <button
+              className="ghost"
+              onClick={() => fileRef.current?.click()}
+              title="Import chats from a JSON export"
+            >
+              ⬆ Import
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={onImport}
             />
-          }
-        />
-      )}
-    </div>
+          </div>
+        </aside>
+
+        <main>
+          <header>
+            <button className="ghost menu" onClick={() => setSidebar((s) => !s)}>
+              ☰
+            </button>
+            <span className="model">
+              {settings.provider === 'azure' ? 'Azure' : 'OpenAI-compatible'} ·{' '}
+              {model || 'no model'}
+            </span>
+            <span className="spacer" />
+            {active && messages.length > 0 && (
+              <>
+                <a
+                  className="ghost-link"
+                  href={`/api/sessions/${active.id}/log`}
+                  title="Download the raw append-only event log (JSONL)"
+                >
+                  log
+                </a>
+                <button
+                  className="ghost"
+                  onClick={() => exportActive('json')}
+                  title="Export this chat as JSON"
+                >
+                  JSON
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => exportActive('md')}
+                  title="Export this chat as Markdown"
+                >
+                  MD
+                </button>
+              </>
+            )}
+          </header>
+
+          {(helloError || sessionError) && (
+            <div className="banner">⚠ {helloError || sessionError}</div>
+          )}
+          {hello && !agentAvailable && (
+            <div className="banner">
+              ⚠ The agent-loop plugin is not loaded, so chats cannot be answered. Plugin status:{' '}
+              {hello.plugins
+                .map((p) => `${p.id}=${p.status}${p.error ? ` (${p.error})` : ''}`)
+                .join(', ')}
+            </div>
+          )}
+          {envError && <div className="banner">⚠ {envError}</div>}
+          {settings.tools !== 'off' && sandbox && (!sandbox.ok || sandbox.warnings?.length > 0) && (
+            <div className="banner">
+              ⚠ Code sandbox: {[...(sandbox.problems || []), ...(sandbox.warnings || [])].join(' ')}
+            </div>
+          )}
+          {settings.tools !== 'off' && hello && !toolsAvailable && (
+            <div className="banner">⚠ No tool plugins are loaded.</div>
+          )}
+          {oldChats.length > 0 && (
+            <div className="banner info">
+              {oldChats.length} chat{oldChats.length > 1 ? 's' : ''} from this browser's old local
+              storage can be moved to the server. <button onClick={importOld}>Import them</button>{' '}
+              <button className="ghost" onClick={() => setOldChats([])}>
+                Dismiss
+              </button>
+            </div>
+          )}
+          {notice && (
+            <div className="banner" onClick={() => setNotice('')}>
+              ⚠ {notice} (click to dismiss)
+            </div>
+          )}
+
+          <div
+            className="messages"
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            }}
+          >
+            {messages.length
+              ? messages.map((m, i) => (
+                  <Message
+                    key={m.id}
+                    m={m}
+                    isLast={
+                      i === messages.length - 1 ||
+                      (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
+                    }
+                    running={running}
+                    onRegenerate={onRegenerate}
+                    onRetry={onRetry}
+                    onEdit={onEdit}
+                    chatId={activeId}
+                    onDecide={onDecide}
+                  />
+                ))
+              : null}
+            {waiting && (
+              <div className="msg assistant">
+                <div className="bubble">
+                  <Dots />
+                </div>
+              </div>
+            )}
+            {!messages.length && !waiting && (
+              <div className="empty">
+                <h1>How can I help?</h1>
+              </div>
+            )}
+          </div>
+
+          {queued.length > 0 && (
+            <div className="queued">
+              {queued.map((q) => (
+                <div key={q.id} className="queued-item">
+                  <span className="tag">queued</span>
+                  <span className="text">
+                    {q.text || ''}
+                    {q.images ? ` (+${q.images} image${q.images > 1 ? 's' : ''})` : ''}
+                  </span>
+                  <button
+                    className="ghost"
+                    title="Take it back into the input box"
+                    onClick={() => unqueueMessage(q)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {agentAvailable && (
+            <StatsBar stats={stats} session={activeId} running={running} onNotice={setNotice} />
+          )}
+          <Composer
+            toolbar={ext.toolbar}
+            onToolbar={runToolbar}
+            streaming={running}
+            prefill={prefillValue}
+            onSend={send}
+            onStop={onStop}
+            models={models}
+            model={model}
+            onModel={(m) =>
+              setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } }))
+            }
+            effort={settings.effort}
+            onEffort={(e) => setSettings((s) => ({ ...s, effort: e }))}
+            tools={settings.tools}
+            onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
+            toolsAvailable={toolsAvailable}
+          />
+        </main>
+
+        {panels.length > 0 && (
+          <PanelPane
+            panels={panels}
+            active={activePanel}
+            onSelect={setActivePanel}
+            onClose={closePanel}
+            session={activeId}
+          />
+        )}
+
+        {showSettings && (
+          <ConfigEditor
+            onClose={() => setShowSettings(false)}
+            chat={
+              <ChatSettings
+                settings={settings}
+                onChange={setSettings}
+                config={config}
+                configError={configError}
+              />
+            }
+          />
+        )}
+      </div>
+    </ExtContext.Provider>
   )
 }

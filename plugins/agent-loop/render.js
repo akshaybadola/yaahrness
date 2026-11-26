@@ -44,7 +44,8 @@ export function render(events, { blobs } = {}) {
   let sys = null
   let lastUser = -1
   events.forEach((e, i) => {
-    if (e.kind === 'user') {
+    // a steer message joined a running tool loop: the loop (and its thinking blocks) continues
+    if (e.kind === 'user' && !e.payload?.steer) {
       lastUser = i
     }
     if (e.kind === 'system') {

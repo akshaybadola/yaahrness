@@ -23,10 +23,10 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `POST /sessions/:id/fork` `{at, title?}` | token | `{id}`; runs `session.forked` hooks |
 | `GET /sessions/:id/stream?since=N` | none | SSE. `event: event` (id = seq, resumable via `Last-Event-ID`) and `event: ephemeral` |
 | `GET /stream` | none | SSE ping `{session, seq, kind}` per persisted event (sidebar refresh) |
-| `POST /approvals/:callId` `{session, granted, reason?, remember?}` | token | appends `approval`, resumes the paused dispatch (404 if nothing is pending) |
+| `POST /approvals/:callId` `{session, granted, reason?, remember?, args?}` | token | appends `approval`, resumes the paused dispatch (404 if nothing is pending). `args`: arguments edited by the approver, validated against the tool schema (400 if invalid), logged on the `approval` event and re-checked by every policy before the tool runs; response `{ok, edited}` |
 | `GET /blobs/:sha?mime=image/png&token=` | query | blob bytes (only image mimes are echoed; CSP-sandboxed) |
 | `GET /contributions?point=` | none | extension-point data from plugins |
-| `GET /assets/:plugin/:file` | none | static browser modules a plugin published with `k.assets` |
+| `GET /assets/:plugin/:file`, `GET /assets/:plugin/:sub/:file` | none | static browser modules a plugin published with `k.assets` (one subdirectory level, e.g. vendored libraries; js, mjs, css, json, svg, png) |
 
 ## Plugin routes shipped
 | route | auth | plugin |

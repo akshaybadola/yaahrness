@@ -6,24 +6,51 @@ Any other UI (CLI, mobile, Slack bot…) can replace it by implementing the same
 ## What a UI needs
 1. `GET /hello` → token + plugin/tool list. `GET /sessions` → list.
 2. Open a session: `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<lastSeq>` (SSE). Fold events into messages (`ui-web/web/src/events.js` is the reference fold).
-3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny: `POST /approvals/:callId`.
+3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny (optionally with edited `args`): `POST /approvals/:callId`. Compact: `…/compact`; context breakdown: `GET …/context`.
 4. Settings (provider, model, effort, tool mode) are UI state; they are sent with each message and recorded on the `user` event.
 
-## Extension point `ui.renderer`: plugins draw their own event kinds
-A plugin publishes
+## Extension points: plugins draw their own UI
+A plugin serves browser modules from a directory and declares contributions:
 ```js
-k.assets('ui')                                                   // serves <plugin>/ui/* at /api/assets/<id>/
+k.assets('ui')            // serves <plugin>/ui/* (and one subdirectory level) at /api/assets/<id>/
 k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.js' })
 ```
-and the module (plain ES module, no framework, no build step):
+Modules are plain ES modules (no framework, no build step). The UI loads every contribution at start
+(`GET /contributions`) and `import()`s the modules. Browser modules run with the app's origin: only ship code you trust.
+
+| point | data | where it shows | module ctx |
+|---|---|---|---|
+| `ui.renderer` | `{kind, module, also?}` | one chat block per event of `kind`. Kinds in `also` attach to an existing block whose module `foldKey(event)` returns the same key (e.g. `notify.answer` onto its `notify.question`) | `{event, related, session, api}` |
+| `ui.panel` | `{id, title, icon?, module}` | a tab in the side pane, opened by `api.openPanel(id, props)` or a tool's `ui.open` event; stays mounted while other tabs are shown | `{session, props, api}` |
+| `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
+| `ui.toolbar` | `{id, title, icon?, panel?, module?}` | a button in the composer bar: opens `panel`, or calls the module's `run(ctx)` | `{api}` |
+| `ui.link` | `{title, href}` | a link in the sidebar (`/…` or `http(s):`) | – |
+
+Every module but a toolbar one exports
 ```js
-export function mount(host /* HTMLElement */, ctx /* { event, session } */) {
+export function mount(host /* HTMLElement */, ctx) {
   // draw into host
-  return { update(ctx) {}, destroy() {} }
+  return { update(ctx) {}, destroy() {} }   // update: ctx changed (new related events, new props)
 }
+export const foldKey = (event) => event.payload.qid   // ui.renderer only, optional: group events
 ```
-The UI loads contributions at start (`GET /contributions?point=ui.renderer`), `import()`s each module and mounts it for events of that kind
-(`plugins/sandbox-egress/ui/egress-event.js` is the example). Browser modules run with the app's origin: only ship code you trust.
+A module that throws shows a one-line error in its place.
+
+### `ctx.api` (the host API)
+| member | |
+|---|---|
+| `session` | the open chat's id |
+| `postEvent(kind, payload)` | append a user event of a kind some plugin accepts (`POST /sessions/:id/events`) |
+| `fetch(path, init?)` | `fetch` with the API token header |
+| `url(path)` | the path with `?token=` added, for `<img>`, `<iframe>`, pdf.js (no custom headers) |
+| `openPanel(id, props?)`, `closePanel(id)` | side-pane panels; opening an open panel calls its `update` with the new props |
+| `composer.attach({text?, images?, meta?})`, `composer.focus()` | add to the message box: text after what is typed, images as data URLs, `meta` = provenance chips sent with the message and recorded on the `user` event (never shown to the model) |
+| `theme(name)` | a CSS variable of the app theme, e.g. `theme('muted')` |
+
+Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
+
+Examples: `plugins/notify/ui/question.js` (renderer with `foldKey`), `plugins/sandbox-files/ui/diff.js`
+(tool card), `plugins/sandbox-egress/ui/egress-event.js` (simplest renderer).
 
 ## Tool cards
 `tool_call` + `approval_request` + `tool_result` events fold into one card per call: `status` = `pending` (approval requested) → `running` → `done|error|denied|cancelled|interrupted`.

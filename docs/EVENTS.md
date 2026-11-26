@@ -17,15 +17,15 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `system` | agent-loop | `{ text, sources:[context ids] }` — the system prompt actually used (latest wins) |
 | `tools` | agent-loop | `{ hash, tools:[OpenAI function defs] }` — the tool definitions offered to the model; appended only when they change (latest wins) |
 | `request` | agent-loop | `{ provider, model, effort, temperature, tools: bool }` — one per model call, appended **before** the call |
-| `user` | agent-loop | `{ text, images?:[{blob,mime}], settings:{provider,model,effort,temperature,tools,systemPrompt} }` |
+| `user` | agent-loop | `{ text, images?:[{blob,mime}], meta?:[object], settings:{provider,model,effort,temperature,tools,systemPrompt} }` — `meta`: provenance attached by UI plugins (e.g. `{cite, page, rect}` of a PDF selection); never rendered for the model |
 | `assistant` | agent-loop | `{ stream, text, reasoning?, tool_calls?:[{id,name,args}], thinking_blocks?, model, usage?, error?, aborted? }` |
 | `tool_call` | dispatcher | `{ call_id, name, args \| args_raw, tier }` |
 | `approval_request` | dispatcher | `{ call_id, tool, args, tier, reason }` |
-| `approval` | kernel route / dispatcher | `{ call_id, granted, by:'user'\|'system', reason?, remember?, tool? }` |
+| `approval` | kernel route / dispatcher | `{ call_id, granted, by:'user'\|'system', reason?, remember?, tool?, args? }` — `args`: the arguments the approver edited; the tool runs with them |
 | `tool_result` | dispatcher | `{ call_id, ok, content, data?, truncated?, full_ref?, denied?, aborted?, interrupted?, duration_ms }` |
 | `llm_call` | kernel, for a process plugin's `llm.complete` | `{ purpose, request: {provider, model, effort, temperature, messages}, response: {content, usage} }` or `{ purpose, request, error }` — appended **after** the call; not rendered to the agent's model |
 | `<plugin>.<name>` posted by a UI | `POST /sessions/:id/events` (actor `user`) | any JSON object; only kinds a plugin accepted with `k.events.acceptUser` (or `userEvents` in a process plugin's `initialize` reply) |
-| `summary` | agent-loop (rolling summaries) | `{ upto, text, model }` — render uses `text` in place of every event with seq ≤ `upto` (the system prompt stays) |
+| `summary` | agent-loop (rolling summaries, manual compact) | `{ upto, text, model, manual? }` — render uses `text` in place of every event with seq ≤ `upto` (the system prompt stays) |
 | `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |

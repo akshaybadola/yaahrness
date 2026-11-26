@@ -13,6 +13,7 @@
  */
 import { render, rebuildRequest } from './render.js'
 import crypto from 'node:crypto'
+const SHA_RE = /^[a-f0-9]{64}$/
 import { fail, sendJson } from '../../kernel/util.js'
 import { describeError } from '../../kernel/errors.js'
 
@@ -294,16 +295,22 @@ export default {
      * @param {string} session
      * @param {object} settings
      * @param {AbortSignal} signal
+     * @param {{force?: boolean, keep?: number}} [opts]  force: summarize now (manual compact),
+     *   ignoring `enabled` and `triggerMessages`; keep: messages to keep verbatim
+     * @returns {Promise<{upto: number}|{skipped: string}>}
      */
-    async function maybeSummarize(session, settings, signal) {
+    async function maybeSummarize(session, settings, signal, { force = false, keep } = {}) {
       const conf = { triggerMessages: 60, keepMessages: 20, ...(k.config?.summarize || {}) }
-      if (!conf.enabled) {
-        return
+      if (keep) {
+        conf.keepMessages = keep
+      }
+      if (!conf.enabled && !force) {
+        return { skipped: 'disabled' }
       }
       const events = k.log.readAll(session)
       const msgs = render(events, { blobs: k.log.blobs })
-      if (msgs.length <= conf.triggerMessages) {
-        return
+      if (!force && msgs.length <= conf.triggerMessages) {
+        return { skipped: 'below trigger' }
       }
       const prev = events.findLast((e) => e.kind === 'summary')
       const live = events.filter((e) => !prev || e.seq > prev.payload.upto)
@@ -319,7 +326,7 @@ export default {
         cut = i
       }
       if (cut <= 0) {
-        return
+        return { skipped: 'nothing old enough to summarize' }
       }
       const upto = live[cut - 1].seq
       const older = render(
@@ -360,10 +367,17 @@ export default {
         k.log.append(
           session,
           'summary',
-          { upto, text: text.trim(), model: settings.model || null },
+          {
+            upto,
+            text: text.trim(),
+            model: settings.model || null,
+            ...(force ? { manual: true } : {}),
+          },
           { actor: 'agent' },
         )
+        return { upto }
       }
+      return { skipped: 'empty summary' }
     }
 
     /**
@@ -406,6 +420,8 @@ export default {
           if (signal.aborted) {
             break
           }
+          // messages typed while the agent worked join here, so the next step already sees them
+          takeQueued(session, { steer: true })
           if (step === maxSteps - 1) {
             const message = `Stopped after ${maxSteps} tool steps.`
             k.log.append(session, 'error', { message, where: 'agent' }, { actor: 'system' })
@@ -431,6 +447,67 @@ export default {
     }
 
     const queues = new Map() // session -> [{payload, settings}] (in memory: a lost wake is re-fired by its source)
+    // session -> [{id, payload, settings}]: user messages sent while a run was active. In memory
+    // only: a kernel restart drops them (the UI still shows the text it sent).
+    const userQueues = new Map()
+
+    /** Tell UIs what is waiting (ephemeral: the queue is not part of the log). */
+    const queueChanged = (session) =>
+      k.events.emit(session, 'queue', {
+        items: (userQueues.get(session) || []).map((q) => ({
+          id: q.id,
+          text: q.payload.text,
+          images: q.payload.images?.length || 0,
+        })),
+      })
+
+    /**
+     * Append a user message (and the first-message title) to the log.
+     *
+     * @param {string} session
+     * @param {object} payload  {text, images?, settings, steer?}
+     * @returns {object} the appended event
+     */
+    function appendUser(session, payload) {
+      const s = k.log.open(session)
+      const hadUser = !!k.log.latest(session, 'user')
+      const event = k.log.append(session, 'user', payload, { actor: 'user' })
+      const title = s?.title ?? 'New chat'
+      if (!hadUser && title === 'New chat') {
+        k.log.append(
+          session,
+          'meta',
+          { title: (payload.text || 'Image').slice(0, 40) },
+          { actor: 'user' },
+        )
+      }
+      return event
+    }
+
+    /**
+     * Log every queued user message of a session, oldest first.
+     *
+     * @param {string} session
+     * @param {{steer?: boolean}} [opts]  steer: joined a running tool loop (render keeps its
+     *   reasoning blocks, since the provider sees one continuing turn)
+     * @returns {object|undefined} settings of the newest queued message
+     */
+    function takeQueued(session, { steer = false } = {}) {
+      const queue = userQueues.get(session)
+      if (!queue?.length) {
+        return undefined
+      }
+      userQueues.delete(session)
+      for (const q of queue) {
+        appendUser(session, {
+          ...q.payload,
+          settings: q.settings,
+          ...(steer ? { steer: true } : {}),
+        })
+      }
+      queueChanged(session)
+      return queue.at(-1).settings
+    }
 
     /**
      * Start a run (caller has checked that none is active).
@@ -452,8 +529,16 @@ export default {
      * @param {string} session
      */
     function drain(session) {
+      if (runs.has(session)) {
+        return
+      }
+      if (userQueues.get(session)?.length) {
+        const settings = takeQueued(session)
+        start(session, settings)
+        return
+      }
       const queue = queues.get(session)
-      if (runs.has(session) || !queue?.length) {
+      if (!queue?.length) {
         return
       }
       const { payload, settings } = queue.shift()
@@ -517,8 +602,9 @@ export default {
         return { queued: runs.has(session) && queues.has(session), position }
       },
 
-      /** Number of queued events for a session. */
-      queued: (session) => queues.get(session)?.length || 0,
+      /** Number of queued events (injects and user messages) for a session. */
+      queued: (session) =>
+        (queues.get(session)?.length || 0) + (userQueues.get(session)?.length || 0),
 
       /**
        * Cancel the active run, if any.
@@ -583,21 +669,43 @@ export default {
       const session = ensure(params.id)
       const body = await json()
       const text = String(body.text || '')
-      const images = (body.images || []).slice(0, 8).map((url) => k.log.blobs.putDataUrl(url))
+      // images: data URLs (new uploads) or {blob, mime} refs of stored blobs (edit / resend)
+      const images = (body.images || []).slice(0, 8).map((x) => {
+        if (typeof x === 'string') {
+          return k.log.blobs.putDataUrl(x)
+        }
+        if (!SHA_RE.test(x?.blob || '') || !/^image\//.test(x?.mime || '')) {
+          throw Object.assign(new Error('bad image reference'), { status: 400 })
+        }
+        k.log.blobs.get(x.blob) // throws if unknown
+        return { blob: x.blob, mime: x.mime }
+      })
       if (!text && !images.length) {
         return fail(res, 400, 'Empty message')
       }
-      if (agent.running(session.id)) {
-        return fail(res, 409, 'The agent is already running in this session.')
-      }
       const settings = settingsOf(body, session.id)
-      const hadUser = !!session.latest('user')
-      const payload = { text, ...(images.length ? { images } : {}), settings }
-      const event = k.log.append(session.id, 'user', payload, { actor: 'user' })
-      if (!hadUser && session.title === 'New chat') {
-        const title = (text || 'Image').slice(0, 40)
-        k.log.append(session.id, 'meta', { title }, { actor: 'user' })
+      // meta: provenance from UI plugins (e.g. {cite, page, rect} of a PDF selection); not rendered
+      const meta = Array.isArray(body.meta) ? body.meta.slice(0, 20) : []
+      if (JSON.stringify(meta).length > 16384) {
+        return fail(res, 400, 'meta too large')
       }
+      const payload = {
+        text,
+        ...(images.length ? { images } : {}),
+        ...(meta.length ? { meta } : {}),
+      }
+      if (agent.running(session.id)) {
+        if (!body.queue) {
+          return fail(res, 409, 'The agent is already running in this session.')
+        }
+        const queue = userQueues.get(session.id) || []
+        const id = crypto.randomBytes(6).toString('hex')
+        queue.push({ id, payload, settings })
+        userQueues.set(session.id, queue)
+        queueChanged(session.id)
+        return sendJson(res, 202, { queued: true, id, position: queue.length })
+      }
+      const event = appendUser(session.id, { ...payload, settings })
       agent.wake(session.id, settings)
       sendJson(res, 202, { seq: event.seq })
     })
@@ -619,6 +727,51 @@ export default {
         settings ? settingsOf({ settings }, session.id) : undefined,
       )
       sendJson(res, 202, result)
+    })
+
+    // POST {settings?, keep?} -> summarize the older part of the context now (manual compact)
+    k.http.route('POST', '/sessions/:id/compact', async (req, res, { params, json }) => {
+      const session = ensure(params.id)
+      if (agent.running(session.id)) {
+        return fail(res, 409, 'The agent is running; compact when it is idle.')
+      }
+      const body = await json()
+      const keep = Number.isInteger(body.keep) && body.keep > 0 ? body.keep : undefined
+      const r = await maybeSummarize(
+        session.id,
+        settingsOf(body, session.id),
+        AbortSignal.timeout(Number(k.config?.timeoutMs) || 300000),
+        { force: true, keep },
+      )
+      sendJson(res, 200, r)
+    })
+
+    // GET -> rough size of what the model sees, by part: {system, tools, summary, history, messages}
+    // (characters / 4, an estimate; the stats line shows the provider's real total)
+    k.http.route('GET', '/sessions/:id/context', (req, res, { params }) => {
+      const session = ensure(params.id)
+      const events = k.log.readAll(session.id)
+      const est = (x) => Math.ceil(JSON.stringify(x ?? '').length / 4)
+      const msgs = render(events, { blobs: k.log.blobs })
+      const tools = events.findLast((e) => e.kind === 'tools')?.payload
+      const summary = events.findLast((e) => e.kind === 'summary')
+      let system = 0
+      let history = 0
+      for (const m of msgs) {
+        if (m.role === 'system') {
+          system += est(m.content)
+        } else {
+          history += est(m)
+        }
+      }
+      sendJson(res, 200, {
+        system,
+        tools: tools ? est(tools) : 0,
+        summary: summary ? est(summary.payload.text) : 0,
+        history,
+        messages: msgs.length,
+        summarizedUpto: summary?.payload.upto ?? null,
+      })
     })
 
     // POST -> cancel the active run
@@ -714,11 +867,33 @@ export default {
 
     k.http.route('GET', '/sessions/:id/status', (req, res, { params }) => {
       ensure(params.id)
-      sendJson(res, 200, { running: agent.running(params.id) })
+      const items = (userQueues.get(params.id) || []).map((q) => ({
+        id: q.id,
+        text: q.payload.text,
+        images: q.payload.images?.length || 0,
+      }))
+      sendJson(res, 200, { running: agent.running(params.id), queued: items })
+    })
+
+    // DELETE -> take a queued (not yet logged) user message back; 404 once it joined the log
+    k.http.route('DELETE', '/sessions/:id/queue/:qid', (req, res, { params }) => {
+      ensure(params.id)
+      const queue = userQueues.get(params.id) || []
+      const i = queue.findIndex((q) => q.id === params.qid)
+      if (i < 0) {
+        return fail(res, 404, 'Not queued (already sent to the agent?)')
+      }
+      const [item] = queue.splice(i, 1)
+      if (!queue.length) {
+        userQueues.delete(params.id)
+      }
+      queueChanged(params.id)
+      sendJson(res, 200, { ok: true, text: item.payload.text })
     })
 
     k.lifecycle.on('session.deleted', (id) => {
       queues.delete(id)
+      userQueues.delete(id)
       agent.stop(id)
     })
   },

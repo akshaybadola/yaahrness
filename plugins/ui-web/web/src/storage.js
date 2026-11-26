@@ -12,6 +12,7 @@ export const KEYS = {
   convs: 'chatui.conversations.v1', // legacy: chats now live on the server; kept only to offer an import
   settings: 'chatui.settings.v1',
   active: 'chatui.active.v1',
+  paneWidth: 'chatui.paneWidth.v1',
 }
 
 /**

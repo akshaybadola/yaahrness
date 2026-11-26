@@ -6,11 +6,14 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 |---|---|---|
 | requires (service) | `llm` | |
 | provides (service) | `agent` | `wake(session, settings)` → `{done}` (409 error if running), `inject(session, payload, settings?)` → `{queued, position, duplicate?}` (queued until idle), `queued(session)`, `stop(session)`, `running(session)` |
-| routes | `POST /api/agent-loop/sessions/:id/message` | token. `{text, images:[dataURL], settings}` → appends `user` event (settings recorded on it), 202; 409 if running |
+| routes | `POST /api/agent-loop/sessions/:id/message` | token. `{text, images:[dataURL \| {blob, mime}], meta?, settings, queue?}` → appends `user` event (settings and `meta`, provenance from UI plugins, ≤ 20 items / 16 KB, recorded on it; not rendered), 202 `{seq}`. While a run is active: 409, or with `queue:true` 202 `{queued, id, position}`; queued messages join the run after its current tool step (`steer: true` on the event) or start the next run (in memory only) |
 | | `POST /api/agent-loop/sessions/:id/wake` | token. `{settings?}`: run without a new message (after a fork / resume) |
 | | `POST /api/agent-loop/sessions/:id/inject` | token. `{source, event?, run_id?, text?, data?, settings?}` → 202 `{queued, position, duplicate?}`: queues an `inject` event; logged and run when the session is idle (never between a tool call and its result); identical waiting events (source+event+run_id) are dropped |
+| | `POST /api/agent-loop/sessions/:id/compact` | token. `{settings?, keep?}` → `{upto}` or `{skipped}`: summarize the older part of the context now (ignores `summarize.enabled`/`triggerMessages`; keeps the last `keep` messages, default `summarize.keepMessages`). 409 while running |
+| | `GET /api/agent-loop/sessions/:id/context` | rough size of what the model sees (characters / 4): `{system, tools, summary, history, messages, summarizedUpto}` |
 | | `POST /api/agent-loop/sessions/:id/stop` | token. aborts the run (tools get an AbortSignal; the sandbox container is killed) |
-| | `GET /api/agent-loop/sessions/:id/status` | `{running}` |
+| | `GET /api/agent-loop/sessions/:id/status` | `{running, queued: [{id, text, images}]}` |
+| | `DELETE /api/agent-loop/sessions/:id/queue/:qid` | token. takes back a queued message → `{ok, text}`; 404 once it was logged |
 | | `GET /api/agent-loop/sessions/:id/replay?seq=N` | dry replay: `{seq, sha256, request}`, the request logged at `seq` rebuilt from the log alone |
 | | `POST /api/agent-loop/sessions/:id/replay` | token. `{seq, settings?, title?}` → 202 `{id, from}`: live replay. Forks just before the request at `seq` and runs the agent there, e.g. with another model |
 | | `GET /api/agent-loop/diff?a=&b=` | branch diff: `{common, a, b}`, the last shared seq and each branch's events after it (`seq, kind, actor, summary`) |
@@ -18,7 +21,7 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 | context | – | **collects** fragments with `k.context.collect` and records the result as a `system` event whenever it changes |
 | tools | – | lists `k.tools.list()` for the model; dispatches via `k.tools.dispatch` |
 | events logged | `system`, `tools`, `request`, `user`, `assistant`, `meta` (title from first message), `tool_call`/`tool_result` (via dispatcher), `error`, `summary` and `llm_call` (rolling summaries) | |
-| ephemeral emitted | `run` (`started`/`finished`), `delta` | |
+| ephemeral emitted | `run` (`started`/`finished`), `delta`, `queue` (`{items}` after every queue change) | |
 | lifecycle | `session.deleted` | stops a running agent |
 | settings (per message) | `provider, model, effort, temperature, tools: off\|ask\|auto, systemPrompt, maxSteps` | layers: plugin config < latest message < `agent-loop.settings` < this request; recorded on the `user` event; `approvals` reads `tools` |
 | files | – | |

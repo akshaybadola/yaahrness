@@ -14,6 +14,8 @@ The human-in-the-loop policy. `READ` tools always run, `ACT` tools need a click 
 ```
 tools = "ask"  -> run_code pauses: the log gets an approval_request
 POST /api/approvals/<call_id>  {"session":"<id>","granted":true,"remember":true}   -> runs now, and from now on in this chat
+POST /api/approvals/<call_id>  {"session":"<id>","granted":true,"args":{"language":"python","code":"print(2)"}}
+                                -> runs with the edited arguments (validated; every policy checks them again)
 ```
 
 ## Settings

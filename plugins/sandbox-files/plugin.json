@@ -97,6 +97,10 @@
       ]
     },
     "policy": true,
-    "context": true
+    "context": true,
+    "contribute": [
+      "ui.toolcard"
+    ],
+    "assets": true
   }
 }
