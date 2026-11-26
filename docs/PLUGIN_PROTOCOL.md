@@ -55,6 +55,6 @@ Any function inside params or results travels as `{"$fn": "<id>"}` (ids are opaq
 function). The receiver calls it with `fn.call {id, args}` and gets its return value. Example: register a notify sender from
 Python with `service.call {"name":"notify","method":"addSender","args":[{"$fn":"py:1"}]}`; the kernel later sends
 `fn.call {"id":"py:1","args":[{"level":"warn","title":"…"}]}`. Policies, tool `run`, HTTP handlers and context `system`
-passed through `k.call` receive plain data only (no kernel objects); HTTP handlers return `{status, headers, body}`.
+passed through `k.call` receive plain data only (no kernel objects); HTTP handlers receive `{method, url, headers, params, query, body}` and return `{status, headers, body}` (JSON, or a string), or `{status, headers, bodyBase64}` for binary content.
 
 Errors: reply `{"jsonrpc":"2.0","id":N,"error":{"message":"…"}}`. If the process exits, its tools return errors until the kernel restarts (no auto-restart in v1).

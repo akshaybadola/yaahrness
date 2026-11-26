@@ -18,7 +18,7 @@ import { REPO } from './helpers.mjs'
 
 const Parser = acorn.Parser.extend(jsx())
 const ROOTS = ['kernel', 'plugins', 'tests', 'sandbox', 'examples']
-const SKIP = new Set(['node_modules', 'dist', 'harness-data'])
+const SKIP = new Set(['node_modules', 'dist', 'harness-data', 'vendor'])
 
 /** Recursively list source files (js, mjs, jsx) under a directory. */
 function listSources(dir) {

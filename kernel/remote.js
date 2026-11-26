@@ -119,7 +119,9 @@ function adapt(path, args, peer, pluginId) {
             query: Object.fromEntries(ctx.query),
             body: hasBody ? await readJson(req) : null,
           })) || {}
-        const body = out.body
+        // bodyBase64: binary answers (e.g. a PDF) from plugins that only speak JSON
+        const body =
+          typeof out.bodyBase64 === 'string' ? Buffer.from(out.bodyBase64, 'base64') : out.body
         if (Buffer.isBuffer(body) || typeof body === 'string') {
           res.writeHead(out.status || 200, out.headers || {})
           return res.end(body)

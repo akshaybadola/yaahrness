@@ -130,6 +130,7 @@ export async function loadPlugins(kernel) {
         .filter(Boolean)
     : cfg.enabled
   const found = discover(kernel.pluginDirs)
+  kernel.log.info(`Loaded plugins \n\t${[...found.keys()].join(",\n\t")}`)
 
   const todo = new Map()
   for (const [key, m] of found) {
