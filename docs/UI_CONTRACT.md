@@ -23,7 +23,7 @@ Modules are plain ES modules (no framework, no build step). The UI loads every c
 | `ui.renderer` | `{kind, module, also?}` | one chat block per event of `kind`. Kinds in `also` attach to an existing block whose module `foldKey(event)` returns the same key (e.g. `notify.answer` onto its `notify.question`) | `{event, related, session, api}` |
 | `ui.panel` | `{id, title, icon?, module}` | a tab in the side pane, opened by `api.openPanel(id, props)` or a tool's `ui.open` event; stays mounted while other tabs are shown | `{session, props, api}` |
 | `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
-| `ui.toolbar` | `{id, title, icon?, panel?, module?}` | a button in the composer bar: opens `panel`, or calls the module's `run(ctx)` | `{api}` |
+| `ui.toolbar` | `{id, title, label?, icon?, panel?, module?}` | a button in the composer bar showing `icon` + `label` (default `title`; the text always shows, since emoji need an emoji font): opens `panel`, or calls the module's `run(ctx)` | `{api}` |
 | `ui.link` | `{title, href}` | a link in the sidebar (`/…` or `http(s):`) | – |
 
 Every module but a toolbar one exports

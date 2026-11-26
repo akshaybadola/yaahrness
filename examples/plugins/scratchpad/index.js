@@ -22,6 +22,7 @@ export default {
     k.contribute('ui.toolbar', {
       id: 'scratchpad',
       title: 'Open the scratchpad',
+      label: 'Notes',
       icon: '📝',
       panel: 'scratchpad',
     })

@@ -1256,3 +1256,16 @@ aside .links a {
   color: var(--muted);
   background: var(--panel);
 }
+
+/* composer toolbar buttons from plugins (ui.toolbar): icon + label */
+.composer .bar .tb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.composer .bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
