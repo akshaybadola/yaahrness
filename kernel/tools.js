@@ -273,7 +273,14 @@ export class Tools {
     if (approve) {
       s.append(
         'approval_request',
-        { call_id: call.id, tool: spec.name, args: call.args, tier: spec.tier, reason: approve },
+        {
+          call_id: call.id,
+          tool: spec.name,
+          owner: spec.owner,
+          args: call.args,
+          tier: spec.tier,
+          reason: approve,
+        },
         { actor: 'system' },
       )
       const decision = await new Promise((resolve) => {

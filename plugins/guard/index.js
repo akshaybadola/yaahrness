@@ -192,6 +192,53 @@ export default {
       covers: (spec, kernel) => spec.tier === 'ACT' && modeOf(spec.owner, kernel) !== null,
     })
 
+    const grants = new Map() // session -> {tools, plugins} remembered in `approval` events
+
+    /**
+     * Record one remembered approval (same rule as the approvals plugin).
+     *
+     * @param {{tools: Set<string>, plugins: Set<string>}} g
+     * @param {object} p  approval payload
+     */
+    const addGrant = (g, p) => {
+      if (p.granted && p.remember) {
+        if (p.plugin) {
+          g.plugins.add(p.plugin)
+        } else if (p.tool) {
+          g.tools.add(p.tool)
+        }
+      }
+    }
+
+    /**
+     * Why the user's per-session "always allow" (one tool or a whole plugin) covers a tool, or null.
+     *
+     * @param {string} session
+     * @param {{name: string, owner?: string}} spec
+     * @returns {string | null}
+     */
+    function grantReason(session, spec) {
+      let g = grants.get(session)
+      if (!g) {
+        g = { tools: new Set(), plugins: new Set() }
+        for (const e of k.log.readAll(session)) {
+          if (e.kind === 'approval') {
+            addGrant(g, e.payload)
+          }
+        }
+        grants.set(session, g)
+      }
+      if (spec.owner && g.plugins.has(spec.owner)) {
+        return `all "${spec.owner}" tools are allowed in this session`
+      }
+      return g.tools.has(spec.name) ? `"${spec.name}" is always allowed in this session` : null
+    }
+    k.events.on('approval', (e) => {
+      if (grants.has(e.session)) {
+        addGrant(grants.get(e.session), e.payload)
+      }
+    })
+
     const calls = new Map() // tool name -> timestamps (ms) of calls this policy let through
 
     /**
@@ -227,7 +274,7 @@ export default {
        *
        * @returns {undefined | {deny: string} | {allow: string} | {approve: string}}
        */
-      check({ spec, kernel }) {
+      check({ session, spec, kernel }) {
         const s = status()
         for (const [r, v] of Object.entries(s.resources)) {
           const list = cfg.deny[r]
@@ -250,6 +297,13 @@ export default {
           return undefined
         }
         const mode = modeOf(spec.owner, kernel)
+        if (mode === 'always_ask') {
+          // the user's per-session "always allow" (tool or whole plugin) wins over always_ask
+          const granted = grantReason(session, spec)
+          if (granted) {
+            return { allow: granted }
+          }
+        }
         if (mode === 'allow_all') {
           return { allow: `${spec.owner}: approvals=allow_all` }
         }

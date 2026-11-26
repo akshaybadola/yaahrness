@@ -1290,7 +1290,8 @@ export default function App() {
       api
         .decide(activeId, callId, {
           granted: decision !== 'deny',
-          remember: decision === 'always',
+          remember: decision === 'always' || decision === 'plugin',
+          ...(decision === 'plugin' ? { scope: 'plugin' } : {}),
           ...(args ? { args } : {}),
         })
         .catch((e) => setNotice(e.message))

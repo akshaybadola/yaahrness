@@ -7,7 +7,7 @@
  * card through `ui.toolcard` (e.g. sandbox-files' diff).
  *
  * Example:
- *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always', args?) => ...} />
+ *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always' | 'plugin', args?) => ...} />
  */
 import { memo, useContext, useMemo, useState } from 'react'
 import Markdown from '../Markdown.jsx'
@@ -273,6 +273,15 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
               title={`Allow ${m.name} for the rest of this chat without asking`}
             >
               Always allow
+            </button>
+          )}
+          {m.tier !== 'APPROVE' && m.owner && m.owner !== 'kernel' && (
+            <button
+              className="ghost"
+              onClick={() => onDecide(m.toolCallId, 'plugin')}
+              title={`Allow every ${m.owner} tool for the rest of this chat (APPROVE-tier tools still ask)`}
+            >
+              Allow all {m.owner}
             </button>
           )}
         </div>

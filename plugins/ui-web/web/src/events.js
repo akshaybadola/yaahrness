@@ -106,6 +106,7 @@ export function fold(events, live = {}, ext = new Set()) {
         if (m) {
           m.status = 'pending'
           m.approvalReason = p.reason
+          m.owner = p.owner // plugin that registered the tool ("Allow all <owner>")
         }
         break
       }

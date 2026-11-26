@@ -312,6 +312,10 @@ export function coreRoutes(k) {
           reason: String(b.reason || '').slice(0, 500),
           remember: !!b.remember,
           tool: req_?.payload.tool,
+          // "allow all from this plugin": the grant covers every ACT tool its owner registered
+          ...(b.remember && b.scope === 'plugin'
+            ? { plugin: k.tools.specs.get(req_?.payload.tool)?.owner }
+            : {}),
           ...(args ? { args } : {}),
         },
         { actor: 'user' },

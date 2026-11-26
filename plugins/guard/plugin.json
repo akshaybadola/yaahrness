@@ -75,7 +75,8 @@
     "events": {
       "subscribe": [
         "assistant",
-        "llm_call"
+        "llm_call",
+        "approval"
       ]
     },
     "tools": {
@@ -86,6 +87,9 @@
     "policy": true,
     "http": {
       "routes": true
-    }
+    },
+    "sessions": [
+      "read"
+    ]
   }
 }

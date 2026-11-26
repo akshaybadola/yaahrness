@@ -257,3 +257,39 @@ test('agent: injects queue behind a running turn, land after its tool results, a
     await b.close()
   }
 })
+
+test('agent: "allow all <plugin>" in ask mode covers every ACT tool of that plugin', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    for (const name of ['p_a', 'p_b']) {
+      b.kernel.tools.register({ name, description: 'd', tier: 'ACT', run: () => name }, 'pluginx')
+    }
+    b.kernel.tools.register(
+      { name: 'q_a', description: 'd', tier: 'ACT', run: () => 'q' },
+      'pluginy',
+    )
+    const s = newSession(b)
+    globalThis.__llm.script.push(tc('g1', 'p_a', {}), { content: 'ok' })
+    await send(b, s, 'go', { tools: 'ask' })
+    await until(() => events(b, s, 'approval_request').length, 3000, 'approval_request')
+    await b.api('POST', '/approvals/g1', {
+      session: s,
+      granted: true,
+      remember: true,
+      scope: 'plugin',
+    })
+    await finished(b, s)
+    globalThis.__llm.script.push(tc('g2', 'p_b', {}), tc('g3', 'q_a', {}), { content: 'x' })
+    await send(b, s, 'more', { tools: 'ask' })
+    await until(() => events(b, s, 'approval_request').length === 2, 3000, 'q_a asks')
+    assert.equal(events(b, s, 'approval_request').at(-1).payload.tool, 'q_a')
+    await b.api('POST', '/approvals/g3', { session: s, granted: false })
+    await finished(b, s)
+    assert.deepEqual(
+      events(b, s, 'tool_result').map((e) => e.payload.content),
+      ['p_a', 'p_b', 'The user denied this tool call.'],
+    )
+  } finally {
+    await b.close()
+  }
+})

@@ -168,6 +168,11 @@ def always_allow(chat):
     chat.tools.select_option("ask")
     chat.send("use the shell please")
     page.wait_for_selector(".tool.pending")
+    check(
+        "approval card offers 'Allow all code-exec' for the bash tool's plugin",
+        page.locator('button:has-text("Allow all code-exec")').count() == 1,
+    )
+    page.screenshot(path=os.path.join(SHOTS, "allow-all-plugin.png"))
     page.click('button:has-text("Always allow")')
     chat.done_cards(5)
     chat.send("use the shell please")

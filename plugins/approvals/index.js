@@ -21,32 +21,65 @@ export default {
    */
   setup(k) {
     k.settings.effective(() => ({ alwaysAllow: [], ...k.config }))
-    const always = new Map() // session -> Set(tool names), rebuilt lazily from the log
+    const always = new Map() // session -> {tools: Set, plugins: Set}, rebuilt lazily from the log
 
     /**
-     * Tools the user chose to always allow in a session (rebuilt lazily from the log).
+     * Record one remembered approval in a session's grant sets.
+     *
+     * @param {{tools: Set<string>, plugins: Set<string>}} g
+     * @param {object} p  approval payload
+     */
+    const addGrant = (g, p) => {
+      if (!p.granted || !p.remember) {
+        return
+      }
+      if (p.plugin) {
+        g.plugins.add(p.plugin)
+      } else if (p.tool) {
+        g.tools.add(p.tool)
+      }
+    }
+
+    /**
+     * Tools and plugins the user chose to always allow in a session (rebuilt lazily from the log).
      *
      * @param {string} session
-     * @returns {Set<string>}
+     * @returns {{tools: Set<string>, plugins: Set<string>}}
      */
-    const allowed = (session) => {
-      let set = always.get(session)
-      if (!set) {
-        set = new Set()
+    const grants = (session) => {
+      let g = always.get(session)
+      if (!g) {
+        g = { tools: new Set(), plugins: new Set() }
         for (const e of k.log.readAll(session)) {
-          if (e.kind === 'approval' && e.payload.granted && e.payload.remember && e.payload.tool) {
-            set.add(e.payload.tool)
+          if (e.kind === 'approval') {
+            addGrant(g, e.payload)
           }
         }
-        always.set(session, set)
+        always.set(session, g)
       }
-      return set
+      return g
     }
-    k.events.on('approval', (e) => {
-      if (e.payload.granted && e.payload.remember && e.payload.tool) {
-        allowed(e.session).add(e.payload.tool)
+    k.events.on('approval', (e) => addGrant(grants(e.session), e.payload))
+
+    /**
+     * Why an ACT tool is allowed in a session by a remembered grant, or null.
+     *
+     * @param {string} session
+     * @param {{name: string, owner?: string}} spec
+     * @returns {string | null}
+     */
+    const grantReason = (session, spec) => {
+      const g = grants(session)
+      if (spec.owner && g.plugins.has(spec.owner)) {
+        return `all "${spec.owner}" tools are allowed in this session`
       }
-    })
+      if (g.tools.has(spec.name)) {
+        return `"${spec.name}" is always allowed in this session`
+      }
+      return null
+    }
+    // guard reads the same `approval` events for the plugins it covers (kept in sync by hand:
+    // a service here would make approvals and guard depend on each other)
 
     k.policy.add({
       id: 'approvals',
@@ -70,8 +103,9 @@ export default {
         if ((k.config?.alwaysAllow || []).includes(spec.name)) {
           return { allow: `"${spec.name}" is always allowed (approvals config)` }
         }
-        if (allowed(session).has(spec.name)) {
-          return { allow: `"${spec.name}" is always allowed in this session` }
+        const granted = grantReason(session, spec)
+        if (granted) {
+          return { allow: granted }
         }
         return { approve: `"${spec.name}" runs code in the sandbox` }
       },

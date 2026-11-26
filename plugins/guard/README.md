@@ -37,7 +37,7 @@ Both apply in every approval mode.
 For an ACT tool, the mode comes from `approvals[owner]` in this plugin's config, else from the `approvals` key of the owning plugin's effective config.
 
 - `allow_all` → allow.
-- `always_ask` → ask.
+- `always_ask` → ask, unless the user chose **Always allow** (that tool) or **Allow all <plugin>** (that plugin) earlier in the session.
 - No mode → abstain.
 
 The approvals plugin abstains for tools that `approval-modes` covers, so the session's tools mode doesn't override a plugin's setting.

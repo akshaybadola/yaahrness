@@ -208,3 +208,74 @@ test('ask_user waits for a UI answer; times out without one', async () => {
     await b.close()
   }
 })
+
+test('session grants: "allow all <plugin>" beats always_ask for that plugin only; APPROVE still asks', async () => {
+  const { b, ran } = await bootGuard({}, 'always_ask')
+  try {
+    b.kernel.tools.register(
+      { name: 'other_act', description: 'd', tier: 'ACT', run: () => 'other ok' },
+      'other-plugin',
+    )
+    b.kernel.effective.set('other-plugin', () => ({ approvals: 'always_ask' }))
+    const s = newSession(b)
+    const asked = () => events(b, s, 'approval_request').length
+    const first = b.kernel.tools.dispatch(s, { id: 'c1', name: 'trainer_train', args: {} })
+    await until(() => asked() === 1, 3000, 'first approval')
+    assert.equal(events(b, s, 'approval_request')[0].payload.owner, OWNER)
+    await b.api('POST', '/approvals/c1', {
+      session: s,
+      granted: true,
+      remember: true,
+      scope: 'plugin',
+    })
+    assert.equal((await first).ok, true)
+    assert.equal(events(b, s, 'approval').at(-1).payload.plugin, OWNER)
+    // every ACT tool of the owner now runs without asking, in this session
+    assert.equal(
+      (await b.kernel.tools.dispatch(s, { id: 'c2', name: 'trainer_vm_start', args: {} })).ok,
+      true,
+    )
+    assert.equal(asked(), 1)
+    // another plugin still asks
+    const other = b.kernel.tools.dispatch(s, { id: 'c3', name: 'other_act', args: {} })
+    await until(() => asked() === 2, 3000, 'other plugin asks')
+    await b.api('POST', '/approvals/c3', { session: s, granted: false })
+    assert.equal((await other).ok, false)
+    // APPROVE tier of the granted plugin still asks
+    const dep = b.kernel.tools.dispatch(s, { id: 'c4', name: 'trainer_deploy', args: {} })
+    await until(() => asked() === 3, 3000, 'deploy asks')
+    await b.api('POST', '/approvals/c4', { session: s, granted: false })
+    assert.equal((await dep).ok, false)
+    // a new session starts without the grant
+    const s2 = newSession(b)
+    const again = b.kernel.tools.dispatch(s2, { id: 'c5', name: 'trainer_train', args: {} })
+    await until(() => events(b, s2, 'approval_request').length === 1, 3000, 'new session asks')
+    await b.api('POST', '/approvals/c5', { session: s2, granted: false })
+    await again
+    assert.deepEqual(ran, ['trainer_train', 'trainer_vm_start'])
+  } finally {
+    await b.close()
+  }
+})
+
+test('session grants: per-tool "always allow" also beats always_ask', async () => {
+  const { b, ran } = await bootGuard({}, 'always_ask')
+  try {
+    const s = newSession(b)
+    const p = b.kernel.tools.dispatch(s, { id: 'c1', name: 'trainer_train', args: {} })
+    await until(() => events(b, s, 'approval_request').length === 1, 3000, 'approval')
+    await b.api('POST', '/approvals/c1', { session: s, granted: true, remember: true })
+    await p
+    assert.equal(
+      (await b.kernel.tools.dispatch(s, { id: 'c2', name: 'trainer_train', args: {} })).ok,
+      true,
+    )
+    const vm = b.kernel.tools.dispatch(s, { id: 'c3', name: 'trainer_vm_start', args: {} })
+    await until(() => events(b, s, 'approval_request').length === 2, 3000, 'other tool asks')
+    await b.api('POST', '/approvals/c3', { session: s, granted: false })
+    await vm
+    assert.deepEqual(ran, ['trainer_train', 'trainer_train'])
+  } finally {
+    await b.close()
+  }
+})
