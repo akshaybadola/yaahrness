@@ -2,10 +2,13 @@
  * The kernel's logger: levelled, timestamped lines with a scope (kernel, a plugin id, host:<group>),
  * optional key=value fields and full error descriptions (kernel/errors.js). Lines go to stderr, to
  * `<home>/logs/harness.log` (rotated at 10 MB, 3 kept) and to an in-memory ring served by
- * `GET /api/logs`.
+ * `GET /api/logs`, all at the normal level. Every record at the detail level (default `debug`) also
+ * goes to `<home>/logs/kernel.log` only: start-up, plugin loading, registrations, configs, spawned
+ * commands. Detail lines never reach stderr or harness.log unless the normal level allows them.
  *
  * Level: env `HARNESS_LOG_LEVEL` or kernel config `log.level` (`debug` | `info` | `warn` | `error`,
- * default `info`). `log.file: false` turns the file off.
+ * default `info`). `log.file: false` turns harness.log off. Detail: env `HARNESS_KERNEL_LOG_LEVEL`
+ * or `log.kernelLevel` (default `debug`); `log.kernelFile: false` turns kernel.log off.
  *
  * Example:
  *   const log = createLogger({ level: 'debug', dir: '/tmp/logs' })
@@ -13,6 +16,7 @@
  *   l.info('request', { provider: 'azure', model: 'gpt-x', messages: 3 })
  *   l.error('request failed', err)       // error with its cause chain and hint
  *   l('plain line')                      // same as l.info
+ *   l.debug('config', redact(cfg))       // kernel.log only (at the default levels)
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -37,28 +41,43 @@ function render(a) {
   return typeof a === 'string' ? a : util.inspect(a, { depth: 3, breakLength: Infinity })
 }
 
+const SECRET = /(key|token|secret|password|passwd|credential|auth)/i
+
 /**
- * Create a logger.
+ * Copy a config-like value with secret-looking keys masked, for logging.
  *
- * @param {{level?: string, dir?: string|null, stderr?: boolean}} [opts]
- * @returns {{scope: (name: string) => Function, ring: object[], level: string, setLevel: Function, file: string|null}}
+ * @param {any} v
+ * @param {number} [depth]
+ * @returns {any}
  */
-export function createLogger({ level = 'info', dir = null, stderr = true } = {}) {
-  const state = { min: LEVELS[level] ?? LEVELS.info, level }
-  const ring = []
-  const file = dir ? path.join(dir, 'harness.log') : null
-  if (dir) {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-    } catch {
-      /* unwritable home: log to stderr only */
-    }
+export function redact(v, depth = 0) {
+  if (depth > 6 || v === null || typeof v !== 'object') {
+    return v
   }
-  /** Append to the log file, rotating when it is large. */
-  const toFile = (line) => {
-    if (!file) {
-      return
-    }
+  if (Array.isArray(v)) {
+    return v.map((x) => redact(x, depth + 1))
+  }
+  return Object.fromEntries(
+    Object.entries(v).map(([k, x]) => [
+      k,
+      SECRET.test(k) && x !== '' && x != null && typeof x !== 'boolean' && typeof x !== 'object'
+        ? '***'
+        : redact(x, depth + 1),
+    ]),
+  )
+}
+
+/**
+ * An appender for one rotating log file (10 MB, 3 kept), or a no-op without a path.
+ *
+ * @param {string|null} file
+ * @returns {(line: string) => void}
+ */
+function appender(file) {
+  if (!file) {
+    return () => {}
+  }
+  return (line) => {
     try {
       if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_BYTES) {
         for (let i = 2; i >= 1; i--) {
@@ -71,14 +90,53 @@ export function createLogger({ level = 'info', dir = null, stderr = true } = {})
       /* best effort */
     }
   }
-  /** Write one record at a level. */
+}
+
+/**
+ * Create a logger.
+ *
+ * @param {{level?: string, dir?: string|null, stderr?: boolean, detailLevel?: string,
+ *   detailFile?: boolean}} [opts]  detail* = kernel.log (in `dir`)
+ * @returns {{scope: (name: string) => Function, ring: object[], level: string, setLevel: Function,
+ *   file: string|null, kernelFile: string|null}}
+ */
+export function createLogger({
+  level = 'info',
+  dir = null,
+  stderr = true,
+  detailLevel = 'debug',
+  detailFile = true,
+} = {}) {
+  const state = { min: LEVELS[level] ?? LEVELS.info, level }
+  const detailMin = LEVELS[detailLevel] ?? LEVELS.debug
+  const ring = []
+  if (dir) {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {
+      /* unwritable home: log to stderr only */
+    }
+  }
+  const file = dir ? path.join(dir, 'harness.log') : null
+  const kernelFile = dir && detailFile ? path.join(dir, 'kernel.log') : null
+  const toFile = appender(file)
+  const toKernel = appender(kernelFile)
+  /** Write one record at a level: normal sinks at the normal level, kernel.log at the detail level. */
   const write = (lvl, scope, args) => {
-    if (LEVELS[lvl] < state.min) {
+    const normal = LEVELS[lvl] >= state.min
+    const detail = kernelFile && LEVELS[lvl] >= detailMin
+    if (!normal && !detail) {
       return
     }
     const ts = new Date().toISOString()
     const text = args.map(render).join(' ').replace(/ \n/g, '\n')
     const line = `${ts} ${lvl.toUpperCase().padEnd(5)} [${scope}] ${text}`
+    if (detail) {
+      toKernel(line)
+    }
+    if (!normal) {
+      return
+    }
     ring.push({ ts, level: lvl, scope, text })
     if (ring.length > RING) {
       ring.shift()
@@ -91,6 +149,7 @@ export function createLogger({ level = 'info', dir = null, stderr = true } = {})
   return {
     ring,
     file,
+    kernelFile,
     /** The current level name. */
     get level() {
       return state.level
@@ -116,7 +175,7 @@ export function createLogger({ level = 'info', dir = null, stderr = true } = {})
       f.warn = (...a) => write('warn', name, a)
       f.error = (...a) => write('error', name, a)
       /** Whether debug lines are written (to skip building expensive messages). */
-      f.isDebug = () => state.min <= LEVELS.debug
+      f.isDebug = () => state.min <= LEVELS.debug || (!!kernelFile && detailMin <= LEVELS.debug)
       return f
     },
   }

@@ -104,6 +104,7 @@ export class PluginHosts {
           .filter((key) => !['PATH', 'HOME', 'LANG'].includes(key))
           .join(',') || '-',
     })
+    kernel.log.debug(`plugin host "${group}" node flags`, { execArgv })
     const child = fork(HOST_MAIN, [], {
       execArgv,
       env,
@@ -143,6 +144,7 @@ export class PluginHosts {
     })
     child.on('error', (e) => peer.close(`plugin host "${group}": ${e.message}`))
     const hostLog = kernel.logger.scope(`host:${group}`)
+    hostLog.debug('host process started', { pid: child.pid })
     lines(
       child.stdout,
       () => {},

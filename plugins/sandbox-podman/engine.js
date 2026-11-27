@@ -175,10 +175,22 @@ export function inWorkdir(workdir, rel) {
  * Create the engine (the "sandbox" service).
  *
  * @param {object} cfg  result of configFrom()
- * @param {{egress?: object}} [services]  optional egress service (allowlist proxy)
+ * @param {{egress?: object, log?: Function}} [services]  optional egress service (allowlist proxy) and
+ *   the plugin's logger (podman commands are logged at debug: kernel.log)
  * @returns {object} exec, writeFile, readFile, listFiles, reset, destroy, fork, health, capabilities, ...
  */
-export function createEngine(cfg, { egress } = {}) {
+export function createEngine(cfg, { egress, log } = {}) {
+  const debug = log?.debug || (() => {})
+  debug('engine config', {
+    podman: cfg.podman,
+    image: cfg.image,
+    workspace: cfg.workspace,
+    workdir: cfg.workdir,
+    baseDir: cfg.baseDir,
+    network: cfg.network,
+    runArgs: cfg.runArgs,
+    egress: !!egress,
+  })
   /**
    * Run one podman command to completion. stdout is kept as a Buffer (file contents).
    *
@@ -187,7 +199,24 @@ export function createEngine(cfg, { egress } = {}) {
    * @returns {Promise<{code: number, out: string, data: Buffer, err: string}>} out = stdout+stderr as text
    */
   const podman = (args, { timeout = 15_000, input, maxBytes = 64 * 1024 * 1024 } = {}) =>
-    new Promise((resolve) => {
+    new Promise((resolve0) => {
+      const t0 = Date.now()
+      debug('podman', { args: args.map((a) => a.replace(/^(--env=[^=]+=).*/s, '$1***')).join(' ') })
+      /** Resolve and log the outcome. */
+      let settled = false
+      const resolve = (r) => {
+        if (settled) {
+          return
+        }
+        settled = true
+        debug('podman done', {
+          cmd: args[0],
+          code: r.code,
+          ms: Date.now() - t0,
+          ...(r.code ? { err: r.err.slice(0, 500) } : {}),
+        })
+        resolve0(r)
+      }
       const chunks = []
       let size = 0
       let err = ''
@@ -733,6 +762,11 @@ export function createEngine(cfg, { egress } = {}) {
         cname(session),
         ...argv,
       ]
+      debug('podman exec', {
+        session,
+        argv: argv.join(' '),
+        env: Object.keys(env).join(',') || '-',
+      })
       const child = spawn(cfg.podman, args, {
         stdio: [stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })

@@ -53,6 +53,7 @@ export async function startNetProxy(kernel) {
   /** Proxy password of a plugin. */
   const tokenFor = (id) => crypto.createHmac('sha256', secret).update(id).digest('hex')
   const allowPrivate = Boolean(kernel.config.capabilities?.netAllowPrivate)
+  const plog = kernel.logger.scope('netproxy')
 
   /** The plugin a request authenticates as, or null. */
   const who = (req) => {
@@ -141,6 +142,7 @@ export async function startNetProxy(kernel) {
     const [host, portText] = req.url.split(':')
     try {
       const address = await admit(req, host)
+      plog.debug('proxy CONNECT', { host, port: portText, address })
       const up = net.connect({ host: address, port: Number(portText) || 443 }, () => {
         sock.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head?.length) {
@@ -152,6 +154,7 @@ export async function startNetProxy(kernel) {
       up.on('error', () => sock.destroy())
       sock.on('error', () => up.destroy())
     } catch (e) {
+      plog.debug('proxy CONNECT refused', { host, status: e.status || 502, reason: e.message })
       sock.end(`HTTP/1.1 ${e.status || 502} ${e.message}\r\n\r\n`)
     }
   })

@@ -19,7 +19,7 @@ import { loadPlugins } from './plugins.js'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
 import { Capabilities } from './caps.js'
-import { createLogger } from './logger.js'
+import { createLogger, redact } from './logger.js'
 import { describeError } from './errors.js'
 import { startNetProxy } from './netproxy.js'
 import { PluginHosts } from './hosts.js'
@@ -109,8 +109,21 @@ class Kernel {
       level: env('HARNESS_LOG_LEVEL') || config.log?.level || 'info',
       dir: config.log?.file === false ? null : path.join(home, 'logs'),
       stderr: config.log?.stderr !== false,
+      detailLevel: env('HARNESS_KERNEL_LOG_LEVEL') || config.log?.kernelLevel || 'debug',
+      detailFile: config.log?.kernelFile !== false,
     })
     this.log = this.logger.scope('kernel')
+    this.log.debug('kernel starting', {
+      version: KERNEL_VERSION,
+      node: process.version,
+      pid: process.pid,
+      root,
+      home,
+      logs: this.logger.file,
+      kernelLog: this.logger.kernelFile,
+    })
+    this.log.debug('plugin dirs', { dirs: this.pluginDirs })
+    this.log.debug('config', redact(config))
     this.caps = new Capabilities(config.capabilities || {}, (line) => this.log.warn(line))
     for (const r of coreRoutes(this)) {
       this.routes.push(r)
@@ -119,16 +132,30 @@ class Kernel {
 
   /** Recover interrupted sessions, start event dispatch and load the plugins. */
   async start() {
+    const t0 = Date.now()
+    this.log.debug('sessions loaded', { count: this.store.sessions.size })
     this.recover()
     this.store.on('event', (ev) => this._dispatchEvent(ev))
     this.netproxy = await startNetProxy(this)
+    this.log.debug('net proxy started', {
+      port: this.netproxy.port,
+      allowPrivate: !!this.config.capabilities?.netAllowPrivate,
+    })
     this.stoppers.unshift(() => this.netproxy.close())
     this.hosts = new PluginHosts(this)
     await loadPlugins(this)
+    this.log.debug('kernel started', {
+      ms: Date.now() - t0,
+      tools: this.tools.list().length,
+      services: [...this.services.keys()],
+      routes: this.routes.length,
+      contributions: this.contributions.length,
+    })
   }
 
   /** Run every registered stop callback (newest first); errors are logged, not thrown. */
   async stop() {
+    this.log.debug('kernel stopping', { stoppers: this.stoppers.length })
     for (const fn of this.stoppers.reverse()) {
       try {
         await fn()
@@ -152,6 +179,9 @@ class Kernel {
         if (e.kind === 'tool_result') {
           open.delete(e.payload.call_id)
         }
+      }
+      if (open.size) {
+        this.log.debug('closing interrupted tool calls', { session: s.id, calls: [...open.keys()] })
       }
       for (const id of open.keys()) {
         s.append('tool_result', {
@@ -272,6 +302,13 @@ class Kernel {
         list.push(v)
       }
     }
+    const plog = kernel.logger.scope(pluginId)
+    /** Log one registration (kernel.log; debug). */
+    const reg = (what, fields) =>
+      plog.debug(
+        `registers ${what}`,
+        Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+      )
     return Object.freeze({
       id: pluginId,
       kernelVersion: KERNEL_VERSION,
@@ -343,6 +380,7 @@ class Kernel {
         on(kind, fn) {
           gate('events.subscribe', kind)
           note(rec.subscribes, kind)
+          reg('subscription', { kind })
           const sub = { kind, fn, plugin: pluginId }
           kernel.subs.push(sub)
           return () => {
@@ -363,6 +401,7 @@ class Kernel {
         acceptUser: (kind, opts = {}) => {
           gate('events.user', kind)
           kernel.acceptUserKind(pluginId, kind, opts.validate)
+          reg('user event kind', { kind })
           note(rec.userEvents, kind)
         },
         /** Listen to every ephemeral event. Returns an unsubscribe function. */
@@ -376,6 +415,7 @@ class Kernel {
         register: (spec) => {
           gate('tools.register', spec.name)
           note(rec.tools, spec.name)
+          reg('tool', { name: spec.name, tier: spec.tier })
           return kernel.tools.register(spec, pluginId)
         },
         /** List all registered tools. */
@@ -391,6 +431,7 @@ class Kernel {
         add: (p) => {
           gate('policy')
           note(rec.policies, p.id)
+          reg('policy', { id: p.id })
           kernel.tools.addPolicy(p, pluginId)
         },
       },
@@ -402,6 +443,7 @@ class Kernel {
           }
           gate('context')
           note(rec.context, c.id)
+          reg('context block', { id: c.id, order: c.order })
           kernel.contexts.push({ ...c, plugin: pluginId })
         },
         /** Collect all context blocks for a session. */
@@ -417,6 +459,7 @@ class Kernel {
           }
           gate('services.provide', name)
           note(rec.provides, name)
+          reg('service', { name })
           kernel.services.set(name, { impl, plugin: pluginId })
         },
         /** Get a service or throw when it is not available. */
@@ -456,12 +499,14 @@ class Kernel {
           gate('http.routes')
           const full = `/${pluginId}${p}`
           note(rec.routes, `${method.toUpperCase()} /api${full}`)
+          reg('route', { route: `${method.toUpperCase()} /api${full}`, auth: auth || 'default' })
           kernel.routes.push(compileRoute(method, full, handler, auth, pluginId))
         },
         /** Serve the web app itself at "/" (standalone server only); needs permission http:root. */
         mountRoot: (handler) => {
           gate('http.root')
           note(rec.routes, 'ROOT /')
+          reg('root handler', {})
           kernel.rootHandlers.push(handler)
         },
       },
@@ -471,11 +516,17 @@ class Kernel {
         const abs = path.resolve(manifest.dir || '.', relDir)
         kernel.assetDirs.set(pluginId, abs)
         note(rec.contributes, `assets:${relDir}`)
+        reg('assets', { dir: abs })
       },
       /** Declare an extension-point contribution (e.g. 'ui.renderer'), listed by GET /contributions. */
       contribute: (point, data) => {
         gate('contribute', point)
         note(rec.contributes, point)
+        reg('contribution', {
+          point,
+          ...(data?.id ? { id: data.id } : {}),
+          ...(data?.kind ? { kind: data.kind } : {}),
+        })
         kernel.contributions.push({ plugin: pluginId, point, data })
       },
       lifecycle: {
@@ -483,6 +534,7 @@ class Kernel {
         on: (name, fn) => {
           gate('lifecycle', name)
           note(rec.lifecycle, name)
+          reg('lifecycle hook', { name })
           const l = kernel.lifecycle.get(name) || []
           l.push({ plugin: pluginId, fn })
           kernel.lifecycle.set(name, l)

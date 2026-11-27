@@ -119,6 +119,7 @@ export function coreRoutes(k) {
         sendJson(res, 200, {
           level: k.logger.level,
           file: k.logger.file,
+          kernelFile: k.logger.kernelFile,
           lines: lines.slice(-limit),
         })
       },

@@ -35,7 +35,13 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
     PYTHONPATH: PY_SDK,
     HARNESS_PLUGIN_ID: manifest.id,
   })
+  kernel.log.debug(`starting process plugin "${manifest.id}"`, {
+    command: manifest.command,
+    cwd: manifest.dir,
+    env: Object.keys(env).join(','),
+  })
   const child = spawn(cmd, args, { cwd: manifest.dir, stdio: ['pipe', 'pipe', 'pipe'], env })
+  kernel.log.debug(`process plugin "${manifest.id}" spawned`, { pid: child.pid })
   const peer = new Peer({
     name: 'kernel',
     /** Send one JSON-lines message to the plugin (ignored once its stdin is closed). */

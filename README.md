@@ -17,6 +17,10 @@ The `trajectory` plugin shows any session as a timeline at `/api/trajectory/`.
 **Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stderr,
 `harness-data/logs/harness.log` and `GET /api/logs?level=warn&scope=llm`. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
+Every debug line (start-up, plugin discovery and loading, each plugin's config and effective config, registrations,
+host/process spawns, podman commands, net proxy, policy decisions) always goes to `harness-data/logs/kernel.log`
+only, whatever the normal level (`log.kernelLevel` / `HARNESS_KERNEL_LOG_LEVEL`, `log.kernelFile: false` to turn it
+off). Secret-looking config keys are masked.
 Each plugin has a README with an "Interfaces" table of everything it uses or registers (a test keeps them honest).
 
     docs/PLUGIN_CONTRACT.md    the k.* API for in-process (Node) plugins

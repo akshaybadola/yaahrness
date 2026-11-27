@@ -32,7 +32,7 @@ export default {
       const { baseDir, envFile, nft, nsenter, podman, ...shown } = cfg
       return shown
     })
-    const engine = createEngine(cfg, { egress })
+    const engine = createEngine(cfg, { egress, log: k.logger })
     k.services.provide('sandbox', engine)
     k.lifecycle.on('session.deleted', (id) => engine.destroy(id))
     // a fork continues from the parent's CURRENT workspace (a copy, not the state at the fork point)

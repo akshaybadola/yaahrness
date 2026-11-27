@@ -30,6 +30,7 @@ import { env } from './util.js'
 import { depGraph, serviceNames } from './deps.js'
 import { mergeCaps } from './caps.js'
 import { describeError } from './errors.js'
+import { redact } from './logger.js'
 
 /** The kernel's own version (package.json), matched against manifests' `engines.harness`. */
 export const KERNEL_VERSION = JSON.parse(
@@ -45,18 +46,25 @@ const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
  * @param {string[]} dirs
  * @returns {Map<string, object>} id -> manifest (with runtime, entry and dir filled in)
  */
-export function discover(dirs) {
+export function discover(dirs, log = null) {
   const found = new Map()
   for (const dir of dirs) {
     let ents = []
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
+    } catch (e) {
+      log?.debug('plugin dir unreadable, skipped', { dir, error: e.code || e.message })
       continue
     }
+    log?.debug('scanning plugin dir', { dir, entries: ents.length })
     for (const e of ents) {
       const mf = path.join(dir, e.name, 'plugin.json')
       if (!e.isDirectory() || !fs.existsSync(mf)) {
+        if (e.isDirectory() || e.isSymbolicLink()) {
+          log?.debug('not a plugin (no plugin.json, or a symlink)', {
+            path: path.join(dir, e.name),
+          })
+        }
         continue
       }
       try {
@@ -76,7 +84,14 @@ export function discover(dirs) {
           entry: m.entry || 'index.js',
           dir: path.join(dir, e.name),
         })
+        log?.debug('found plugin', {
+          id: m.id,
+          version: m.version,
+          runtime: m.runtime || 'node',
+          dir: path.join(dir, e.name),
+        })
       } catch (err) {
+        log?.debug('broken plugin manifest', { path: mf, error: err.message })
         found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${err.message}` })
       }
     }
@@ -129,8 +144,17 @@ export async function loadPlugins(kernel) {
         .map((s) => s.trim())
         .filter(Boolean)
     : cfg.enabled
-  const found = discover(kernel.pluginDirs)
-  kernel.log.info(`Loaded plugins \n\t${[...found.keys()].join(",\n\t")}`)
+  const log = kernel.log
+  const found = discover(kernel.pluginDirs, log)
+  log.debug(`discovered plugins \n\t${[...found.keys()].join(',\n\t')}`)
+  log.debug('enabled list', {
+    from: enabledEnv
+      ? 'HARNESS_PLUGINS'
+      : cfg.enabled
+        ? 'config plugins.enabled'
+        : 'manifest defaults',
+    enabled: enabledList || null,
+  })
 
   const todo = new Map()
   for (const [key, m] of found) {
@@ -145,6 +169,7 @@ export async function loadPlugins(kernel) {
     }
     const on = enabledList ? enabledList.includes(m.id) : m.default !== false
     if (!on) {
+      log.debug('plugin disabled', { id: m.id })
       kernel.plugins.set(m.id, { manifest: m, status: 'disabled', rec: newRecord() })
       continue
     }
@@ -162,23 +187,31 @@ export async function loadPlugins(kernel) {
       // operator grants extend the declaration explicitly (shown in GET /plugins/:id/capabilities)
       m.capabilities = mergeCaps(m.capabilities, grant)
       m.grants = grant
+      log.debug('operator grant applied', { id: m.id, grant })
     }
     try {
       m.mode = runtimeOf(kernel, m)
     } catch (e) {
       m.mode = 'invalid'
       m.modeError = e.message
+      log.debug('invalid runtime', { id: m.id, error: e.message })
       continue
     }
+    log.debug('plugin runtime', { id: m.id, mode: m.mode, capabilities: m.capabilities })
     if (m.mode.startsWith('host:')) {
       const g = m.mode.slice(5)
       plan.set(g, [...(plan.get(g) || []), m])
     }
   }
+  log.debug(
+    'plugin host groups',
+    Object.fromEntries([...plan].map(([g, ms]) => [g, ms.map((m) => m.id)])),
+  )
   kernel.hosts?.plan(plan)
   for (const m of [...todo.values()]) {
     const problems = graph.check(m.id, enabledSet)
     if (problems.length) {
+      log.debug('dependency check failed', { id: m.id, problems })
       todo.delete(m.id)
       kernel.plugins.set(m.id, {
         manifest: m,
@@ -208,6 +241,7 @@ export async function loadPlugins(kernel) {
       )
       const missing = needs.filter((s) => !providers.has(s))
       if (missing.length) {
+        log.debug('missing required service', { id: m.id, missing })
         todo.delete(m.id)
         progress = true
         kernel.plugins.set(m.id, {
@@ -223,6 +257,12 @@ export async function loadPlugins(kernel) {
       }
       todo.delete(m.id)
       progress = true
+      log.debug('loading plugin', {
+        id: m.id,
+        requires: names.requires,
+        optional: names.optional,
+        provides: names.provides,
+      })
       await loadOne(kernel, m, cfg.config?.[m.id] || {})
       const loaded = kernel.plugins.get(m.id).status === 'loaded'
       for (const service of names.provides) {
@@ -235,6 +275,7 @@ export async function loadPlugins(kernel) {
     }
   }
   for (const m of todo.values()) {
+    log.debug('never loaded (cycle or failed dependency)', { id: m.id })
     kernel.plugins.set(m.id, {
       manifest: m,
       status: 'failed',
@@ -258,6 +299,10 @@ async function loadOne(kernel, m, config) {
   const k = kernel.api(m.id, { manifest: m, rec, config })
   const entry = { manifest: m, status: 'loading', rec, mode: m.mode || 'inproc' }
   kernel.plugins.set(m.id, entry)
+  const t0 = Date.now()
+  if (config && Object.keys(config).length) {
+    kernel.log.debug(`plugin "${m.id}" config`, redact(config))
+  }
   try {
     if (m.mode === 'invalid') {
       throw new Error(m.modeError)
@@ -289,7 +334,22 @@ async function loadOne(kernel, m, config) {
       }
     }
     entry.status = 'loaded'
-    kernel.log.debug(`plugin "${m.id}" loaded`, { mode: entry.mode, version: m.version })
+    kernel.log.debug(`plugin "${m.id}" loaded`, {
+      mode: entry.mode,
+      version: m.version,
+      ms: Date.now() - t0,
+    })
+    const eff = kernel.effective.get(m.id)
+    if (eff) {
+      try {
+        kernel.log.debug(
+          `plugin "${m.id}" effective config`,
+          redact(await (typeof eff === 'function' ? eff() : eff)),
+        )
+      } catch (e) {
+        kernel.log.debug(`plugin "${m.id}" effective config unavailable`, { error: e.message })
+      }
+    }
   } catch (e) {
     entry.status = 'failed'
     entry.error = describeError(e).message

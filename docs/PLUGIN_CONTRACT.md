@@ -34,7 +34,8 @@ k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logge
 
 `k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
 errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
-`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`.
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Debug lines always also go to
+`<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
 `k.config` is `plugins.config[<id>]` from `harness.config.json`.

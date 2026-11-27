@@ -252,6 +252,13 @@ export class Tools {
           denied: true,
         })
       }
+      if (d) {
+        k.log.debug(`policy "${p.id}" on ${call.name}`, {
+          session: sessionId,
+          call: call.id,
+          decision: d,
+        })
+      }
       if (d && d.deny) {
         return finish({
           isError: true,
@@ -270,6 +277,14 @@ export class Tools {
       approve = `"${spec.name}" is an ACT tool and no policy allowed it`
     }
 
+    k.log.debug(`tool ${call.name} gate`, {
+      session: sessionId,
+      call: call.id,
+      actor,
+      tier: spec.tier,
+      allowed,
+      approve: approve || null,
+    })
     if (approve) {
       s.append(
         'approval_request',
