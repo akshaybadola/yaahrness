@@ -51,6 +51,8 @@ A module that throws shows a one-line error in its place.
 
 Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
 
+**Icons** (`icon` of `ui.panel` / `ui.toolbar`): inline SVG markup, e.g. `'<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>'`. Unless the markup sets them, it gets 16×16, `fill="none"`, `stroke="currentColor"`, stroke width 2, round caps, so it follows the theme. Scripts, `on*` handlers, `foreignObject` and non-`#` links are stripped (`web/src/Icon.jsx`). A short text or emoji still works but needs a font that has it.
+
 The side pane folds to a strip of tab icons (state remembered in the browser); for each chat the active tab, last props and saved state of each panel survive a reload. The chat list on the left folds to a rail the same way.
 
 Examples: `plugins/notify/ui/question.js` (renderer with `foldKey`), `plugins/sandbox-files/ui/diff.js`

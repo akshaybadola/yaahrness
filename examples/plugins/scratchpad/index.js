@@ -5,6 +5,10 @@
  * Example:
  *   enable "scratchpad" -> a 📝 button above the message box opens the Scratchpad tab
  */
+/** Inline SVG icon (drawn in currentColor; emoji need an emoji font). */
+const NOTE_ICON =
+  '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>'
+
 export default {
   /**
    * Plugin entry point.
@@ -16,14 +20,14 @@ export default {
     k.contribute('ui.panel', {
       id: 'scratchpad',
       title: 'Scratchpad',
-      icon: '📝',
+      icon: NOTE_ICON,
       module: 'panel.js',
     })
     k.contribute('ui.toolbar', {
       id: 'scratchpad',
       title: 'Open the scratchpad',
       label: 'Notes',
-      icon: '📝',
+      icon: NOTE_ICON,
       panel: 'scratchpad',
     })
   },

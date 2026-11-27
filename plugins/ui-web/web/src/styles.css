@@ -1369,3 +1369,21 @@ aside .item:hover .rename,
 aside .item.active .rename {
   visibility: visible;
 }
+
+/* plugin icons (Icon.jsx): inline SVG in currentColor, or text */
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.icon svg {
+  display: block;
+}
+.pane-tab .tab-icon {
+  margin-right: 4px;
+}
+.pane-tab > span {
+  display: inline-flex;
+  align-items: center;
+}

@@ -155,6 +155,7 @@ function StatsBar({ stats, session, running, onNotice }) {
 import ToolCard from './tools/ToolCard.jsx'
 import PluginEvent from './PluginEvent.jsx'
 import Mount from './Mount.jsx'
+import Icon from './Icon.jsx'
 import { ExtContext, loadExtensions, makeApi } from './extensions.js'
 import { MAX_IMAGES, fileToDataUrl } from './images.js'
 import { exportJson, exportMarkdown, parseImport } from './exportImport.js'
@@ -526,7 +527,7 @@ function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, ses
             title={t.title || t.id}
             onClick={() => onSelect(t.id)}
           >
-            {t.icon || (t.title || t.id).slice(0, 1)}
+            <Icon icon={t.icon} fallback={(t.title || t.id).slice(0, 1)} />
           </button>
         ))}
       </nav>
@@ -561,7 +562,7 @@ function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, ses
               onClick={() => onSelect(t.id)}
             >
               <span>
-                {t.icon ? `${t.icon} ` : ''}
+                {t.icon && <Icon icon={t.icon} className="icon tab-icon" />}
                 {t.title || t.id}
               </span>
             </div>
@@ -771,8 +772,8 @@ function Composer({
               title={t.title}
               onClick={() => onToolbar(t)}
             >
-              {/* label text always shows: emoji icons are invisible without an emoji font */}
-              {t.icon && <span className="tb-icon">{t.icon}</span>}
+              {/* label text always shows; prefer SVG icons: emoji need an emoji font */}
+              {t.icon && <Icon icon={t.icon} className="icon tb-icon" />}
               {t.label || t.title}
             </button>
           ))}
@@ -1731,7 +1732,7 @@ export default function App() {
                 title="Show the side panel"
                 onClick={() => selectPanel(activePanel)}
               >
-                {ext.panels[activePanel]?.icon || '▤'}
+                <Icon icon={ext.panels[activePanel]?.icon} fallback="▤" />
               </button>
             )}
             {active && (
