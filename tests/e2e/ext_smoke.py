@@ -130,8 +130,22 @@ def main():
             users[-1]["payload"].get("meta", [{}])[0].get("kind") == "scratchpad",
         )
         page.screenshot(path=f"{SHOTS}/ext-panel.png")
-        page.locator(".pane-tab button[title='Close']").click()
-        check("panel closed", page.locator(".pane").count() == 0)
+        page.locator(".pane .pane-fold").click()
+        check("panel collapsed", page.locator(".pane.collapsed").count() == 1)
+        check("rail shown", page.locator(".pane-rail:not(.hidden) button").count() >= 1)
+        page.reload()
+        page.wait_for_selector(".pane-rail:not(.hidden)", timeout=5000)
+        check("collapse remembered", page.locator(".pane.collapsed").count() == 1)
+        page.locator(".pane-rail button[title='Scratchpad']").click()
+        page.wait_for_selector(".pane:not(.collapsed) .scratch-text", timeout=5000)
+        check("rail reopens the tab", "Scratchpad" in page.inner_text(".pane-tab.active"))
+        page.locator(".pane .pane-fold").click()
+
+        # ---- chat list folds to a rail
+        page.locator("aside .side-fold").click()
+        check("chat list folded", page.locator(".app.side-collapsed .side-rail").count() == 1)
+        page.locator(".side-rail button[title='Show chats']").click()
+        check("chat list back", page.locator(".app.side-collapsed").count() == 0)
 
         # ---- rename the chat inline: header title, then the sidebar ✎
         page.locator("header .chat-title").click()

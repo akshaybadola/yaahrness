@@ -21,7 +21,7 @@ Modules are plain ES modules (no framework, no build step). The UI loads every c
 | point | data | where it shows | module ctx |
 |---|---|---|---|
 | `ui.renderer` | `{kind, module, also?}` | one chat block per event of `kind`. Kinds in `also` attach to an existing block whose module `foldKey(event)` returns the same key (e.g. `notify.answer` onto its `notify.question`) | `{event, related, session, api}` |
-| `ui.panel` | `{id, title, icon?, module}` | a tab in the side pane, opened by `api.openPanel(id, props)` or a tool's `ui.open` event; stays mounted while other tabs are shown | `{session, props, api}` |
+| `ui.panel` | `{id, title, icon?, order?, module}` | a tab in the side pane. Every registered panel always has a tab (sorted by `order`, then registration). Mounted the first time its tab is shown, then kept mounted (also while the pane is collapsed); remounted per chat. **Must handle `props = {}`** (nothing opened yet). Props must be JSON. | `{session, props, api}` |
 | `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
 | `ui.toolbar` | `{id, title, label?, icon?, panel?, module?}` | a button in the composer bar showing `icon` + `label` (default `title`; the text always shows, since emoji need an emoji font): opens `panel`, or calls the module's `run(ctx)` | `{api}` |
 | `ui.link` | `{title, href}` | a link in the sidebar (`/…` or `http(s):`) | – |
@@ -43,11 +43,15 @@ A module that throws shows a one-line error in its place.
 | `postEvent(kind, payload)` | append a user event of a kind some plugin accepts (`POST /sessions/:id/events`) |
 | `fetch(path, init?)` | `fetch` with the API token header |
 | `url(path)` | the path with `?token=` added, for `<img>`, `<iframe>`, pdf.js (no custom headers) |
-| `openPanel(id, props?)`, `closePanel(id)` | side-pane panels; opening an open panel calls its `update` with the new props |
+| `openPanel(id, props?)` | show that tab, expanding the pane; a mounted panel gets `update` with the new props. Clears what the panel saved |
+| `closePanel(id?)` | collapse the pane if that panel (default: the caller) is the tab on screen |
+| `savePanelState(state)` | panels only: remember JSON state for this chat. Not passed to `update`; the next mount (page reload, switching back to the chat) gets `{...lastOpenProps, ...state}` as props |
 | `composer.attach({text?, images?, meta?})`, `composer.focus()` | add to the message box: text after what is typed, images as data URLs, `meta` = provenance chips sent with the message and recorded on the `user` event (never shown to the model) |
 | `theme(name)` | a CSS variable of the app theme, e.g. `theme('muted')` |
 
 Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
+
+The side pane folds to a strip of tab icons (state remembered in the browser); for each chat the active tab, last props and saved state of each panel survive a reload. The chat list on the left folds to a rail the same way.
 
 Examples: `plugins/notify/ui/question.js` (renderer with `foldKey`), `plugins/sandbox-files/ui/diff.js`
 (tool card), `plugins/sandbox-egress/ui/egress-event.js` (simplest renderer).

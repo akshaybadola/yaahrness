@@ -35,6 +35,10 @@ const fmtTok = (n) =>
         : `${n}`
 
 /** No UI contributions loaded (yet). */
+/** True on phone-sized screens, where panes overlay the chat instead of sitting beside it. */
+const isNarrow = () =>
+  typeof window !== 'undefined' && window.matchMedia?.('(max-width: 720px)').matches
+
 const EMPTY_EXT = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolbar: [], links: [] }
 
 /** Seconds with one decimal. */
@@ -420,10 +424,12 @@ const Message = memo(function Message({
 /** Options of the reasoning-effort picker: [value, label]. */
 const EFFORT_OPTIONS = [
   ['', 'Reasoning: default'],
+  ['off', 'Reasoning: off'],
   ['minimal', 'Reasoning: minimal'],
   ['low', 'Reasoning: low'],
   ['medium', 'Reasoning: medium'],
   ['high', 'Reasoning: high'],
+  ['max', 'Reasoning: max'],
 ]
 
 /**
@@ -508,80 +514,95 @@ function EditableTitle({
  * @param {{panels: {id: string, props: object}[], active: string|null, onSelect: Function,
  *   onClose: Function, session: string|null}} props
  */
-function PanelPane({ panels, active, onSelect, onClose, session }) {
+function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, session, state }) {
   const [width, setWidth] = useState(() => load(KEYS.paneWidth, 480))
   return (
-    <section className="pane" style={{ width }}>
-      <div
-        className="pane-resize"
-        onPointerDown={(e) => {
-          e.preventDefault()
-          const x0 = e.clientX
-          const w0 = width
-          let w = w0
-          /** Follow the pointer while dragging. */
-          const move = (ev) => {
-            w = Math.max(280, Math.min(window.innerWidth - 360, w0 + x0 - ev.clientX))
-            setWidth(w)
-          }
-          /** Drop: stop following and remember the width. */
-          const up = () => {
-            window.removeEventListener('pointermove', move)
-            window.removeEventListener('pointerup', up)
-            save(KEYS.paneWidth, w)
-          }
-          window.addEventListener('pointermove', move)
-          window.addEventListener('pointerup', up)
-        }}
-      />
-      <div className="pane-tabs">
-        {panels.map((p) => (
-          <PaneTab
-            key={p.id}
-            id={p.id}
-            active={p.id === active}
-            onSelect={onSelect}
-            onClose={onClose}
-          />
+    <>
+      <nav className={`pane-rail ${collapsed ? '' : 'hidden'}`} aria-label="Side panels">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            className="ghost"
+            title={t.title || t.id}
+            onClick={() => onSelect(t.id)}
+          >
+            {t.icon || (t.title || t.id).slice(0, 1)}
+          </button>
         ))}
-      </div>
-      {panels.map((p) => (
-        <PanelBody key={p.id} panel={p} hidden={p.id !== active} session={session} />
-      ))}
-    </section>
+      </nav>
+      <section className={`pane ${collapsed ? 'collapsed' : ''}`} style={{ width }}>
+        <div
+          className="pane-resize"
+          onPointerDown={(e) => {
+            e.preventDefault()
+            const x0 = e.clientX
+            const w0 = width
+            let w = w0
+            /** Follow the pointer while dragging. */
+            const move = (ev) => {
+              w = Math.max(280, Math.min(window.innerWidth - 360, w0 + x0 - ev.clientX))
+              setWidth(w)
+            }
+            /** Drop: stop following and remember the width. */
+            const up = () => {
+              window.removeEventListener('pointermove', move)
+              window.removeEventListener('pointerup', up)
+              save(KEYS.paneWidth, w)
+            }
+            window.addEventListener('pointermove', move)
+            window.addEventListener('pointerup', up)
+          }}
+        />
+        <div className="pane-tabs">
+          {tabs.map((t) => (
+            <div
+              key={t.id}
+              className={`pane-tab ${t.id === active ? 'active' : ''}`}
+              onClick={() => onSelect(t.id)}
+            >
+              <span>
+                {t.icon ? `${t.icon} ` : ''}
+                {t.title || t.id}
+              </span>
+            </div>
+          ))}
+          <button className="ghost pane-fold" title="Collapse the panel" onClick={onCollapse}>
+            »
+          </button>
+        </div>
+        {tabs
+          .filter((t) => mounted.has(t.id))
+          .map((t) => (
+            <PanelBody
+              key={`${session}:${t.id}`}
+              id={t.id}
+              props={state.props?.[t.id]}
+              saved={state.saved?.[t.id]}
+              hidden={t.id !== active}
+              session={session}
+            />
+          ))}
+      </section>
+    </>
   )
 }
 
-/** One tab of the side pane. */
-function PaneTab({ id, active, onSelect, onClose }) {
+/**
+ * The mounted module of one panel: ctx = {session, props, api}. The first mount gets the props the
+ * panel last opened with, merged with what it saved (api.savePanelState); later updates get only
+ * props from openPanel, so saving never feeds back into update().
+ */
+function PanelBody({ id, props, saved, hidden, session }) {
   const ext = useContext(ExtContext)
-  const def = ext.panels[id] || {}
-  return (
-    <div className={`pane-tab ${active ? 'active' : ''}`} onClick={() => onSelect(id)}>
-      <span>
-        {def.icon ? `${def.icon} ` : ''}
-        {def.title || id}
-      </span>
-      <button
-        className="ghost"
-        title="Close"
-        onClick={(e) => {
-          e.stopPropagation()
-          onClose(id)
-        }}
-      >
-        ✕
-      </button>
-    </div>
-  )
-}
-
-/** The mounted module of one panel: ctx = {session, props, api}. */
-function PanelBody({ panel, hidden, session }) {
-  const ext = useContext(ExtContext)
-  const mod = ext.panels[panel.id]?.mod
-  const api = useMemo(() => ext.makeApi(session), [ext, session])
-  const ctx = useMemo(() => ({ session, props: panel.props, api }), [session, panel.props, api])
+  const mod = ext.panels[id]?.mod
+  const api = useMemo(() => ext.makeApi(session, id), [ext, session, id])
+  const first = useRef(true)
+  const ctx = useMemo(() => {
+    const p = first.current ? { ...(props || {}), ...(saved || {}) } : props || {}
+    first.current = false
+    return { session, props: p, api }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `saved` only seeds the first mount
+  }, [session, props, api])
   return (
     <div className="pane-body" hidden={hidden}>
       {mod && <Mount mod={mod} ctx={ctx} className="pane-mount" />}
@@ -967,14 +988,21 @@ export default function App() {
   const [pending, setPending] = useState({}) // session -> settings posted but not yet echoed
   const fileRef = useRef(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [sidebar, setSidebar] = useState(false)
+  const [sidebar, setSidebar] = useState(false) // mobile: chat list slid in
+  const [sideCollapsed, setSideCollapsed] = useState(() => load(KEYS.sideCollapsed, false))
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState('')
   const [sandbox, setSandbox] = useState(null)
   const [ext, setExt] = useState(EMPTY_EXT) // UI contributions of other plugins (extensions.js)
-  const [panels, setPanels] = useState([]) // open side-pane panels: [{id, props}]
+  // side pane: every ui.panel is a tab; per chat we keep the active tab, the props each panel was
+  // last opened with and the state it saved; `paneTick` re-renders after changes to the ref
+  const paneRef = useRef(load(KEYS.paneState, {}))
+  const [, setPaneTick] = useState(0)
+  const [paneCollapsed, setPaneCollapsed] = useState(
+    () => load(KEYS.paneCollapsed, false) || isNarrow(),
+  )
+  const mountedRef = useRef(new Map()) // session -> Set of panel ids mounted (lazily, on first show)
   const [renaming, setRenaming] = useState(null) // session id whose sidebar title is being edited
-  const [activePanel, setActivePanel] = useState(null)
   const [oldChats, setOldChats] = useState(() =>
     load(KEYS.convs, []).filter((c) => c.messages?.length),
   )
@@ -985,25 +1013,78 @@ export default function App() {
   // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
   const extRef = useRef(ext)
   extRef.current = ext
-  const openPanel = useCallback((id, props = {}) => {
-    if (!extRef.current.panels[id]) {
-      setNotice(`No plugin provides the panel "${id}"`)
-      return
+  /** The pane state of a chat (created on demand), most recently touched last. */
+  const paneOf = (session) => {
+    const all = paneRef.current
+    const st = all[session] || { active: null, props: {}, saved: {} }
+    delete all[session]
+    all[session] = st
+    const keys = Object.keys(all)
+    for (const k of keys.slice(0, Math.max(0, keys.length - 100))) {
+      delete all[k] // keep the last 100 chats
     }
-    setPanels((list) =>
-      list.some((p) => p.id === id)
-        ? list.map((p) => (p.id === id ? { id, props } : p))
-        : [...list, { id, props }],
-    )
-    setActivePanel(id)
+    return st
+  }
+  /** Persist the pane state; `render` also re-renders. */
+  const paneChanged = useCallback((render = true) => {
+    save(KEYS.paneState, paneRef.current)
+    if (render) {
+      setPaneTick((t) => t + 1)
+    }
   }, [])
-  const closePanel = useCallback((id) => {
-    setPanels((list) => {
-      const rest = list.filter((p) => p.id !== id)
-      setActivePanel((cur) => (cur === id ? (rest.at(-1)?.id ?? null) : cur))
-      return rest
-    })
+  const foldPane = useCallback((v) => {
+    setPaneCollapsed(v)
+    if (!isNarrow()) {
+      save(KEYS.paneCollapsed, v)
+    }
   }, [])
+  /** Show a tab (expanding the pane) without changing its props. */
+  const selectPanel = useCallback(
+    (id, session = activeIdRef.current) => {
+      paneOf(session).active = id
+      foldPane(false)
+      paneChanged()
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [foldPane, paneChanged],
+  )
+  const openPanel = useCallback(
+    (id, props = {}, session = activeIdRef.current) => {
+      if (!extRef.current.panels[id]) {
+        setNotice(`No plugin provides the panel "${id}"`)
+        return
+      }
+      const st = paneOf(session)
+      st.props = { ...st.props, [id]: props }
+      st.saved = { ...st.saved }
+      delete st.saved[id] // new props win over what the panel saved for the old ones
+      st.active = id
+      foldPane(false)
+      paneChanged()
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [foldPane, paneChanged],
+  )
+  /** Collapse the pane if `id` is the tab on screen (tabs themselves are fixed). */
+  const closePanel = useCallback(
+    (id, session = activeIdRef.current) => {
+      const st = paneRef.current[session]
+      if (!st || !st.active || st.active === id) {
+        foldPane(true)
+      }
+    },
+    [foldPane],
+  )
+  /** A panel stores its live state (JSON) so a reload or chat switch restores it. */
+  const savePanelState = useCallback(
+    (id, state, session = activeIdRef.current) => {
+      const st = paneOf(session)
+      st.saved = { ...st.saved, [id]: state }
+      paneChanged(false)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [paneChanged],
+  )
   const composer = useMemo(
     () => ({
       /** Add text (after what is typed), images (data URLs) and provenance to the message box. */
@@ -1016,9 +1097,10 @@ export default function App() {
   const extValue = useMemo(
     () => ({
       ...ext,
-      makeApi: (session) => makeApi({ session, openPanel, closePanel, composer }),
+      makeApi: (session, panel) =>
+        makeApi({ session, panel, openPanel, closePanel, savePanelState, composer }),
     }),
-    [ext, openPanel, closePanel, composer],
+    [ext, openPanel, closePanel, savePanelState, composer],
   )
   /**
    * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
@@ -1475,13 +1557,55 @@ export default function App() {
       ? `Missing environment variables for ${settings.provider === 'azure' ? 'Azure OpenAI' : 'OpenAI-compatible'}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
       : '')
 
+  // side pane: tabs are all registered panels; mount each lazily, keep it mounted per chat
+  const tabs = Object.values(ext.panels).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  const paneState = paneRef.current[activeId] || { props: {}, saved: {} }
+  const activePanel = tabs.some((t) => t.id === paneState.active) ? paneState.active : tabs[0]?.id
+  let mounted = mountedRef.current.get(activeId)
+  if (!mounted) {
+    mounted = new Set()
+    mountedRef.current.set(activeId, mounted)
+  }
+  if (activePanel && !paneCollapsed) {
+    mounted.add(activePanel)
+  }
+  /** ☰: slide the chat list in on phones, fold it to a rail on desktop. */
+  const toggleSide = () => {
+    if (isNarrow()) {
+      setSidebar((v) => !v)
+    } else {
+      setSideCollapsed((v) => {
+        save(KEYS.sideCollapsed, !v)
+        return !v
+      })
+    }
+  }
+
   return (
     <ExtContext.Provider value={extValue}>
-      <div className={`app ${panels.length ? 'with-pane' : ''}`}>
-        <aside className={sidebar ? 'open' : ''}>
-          <button className="primary wide" onClick={addChat}>
-            + New chat
+      <div
+        className={`app ${tabs.length && !paneCollapsed ? 'with-pane' : ''} ${sideCollapsed ? 'side-collapsed' : ''}`}
+      >
+        <nav className="side-rail" aria-label="Chats">
+          <button className="ghost" title="Show chats" onClick={toggleSide}>
+            »
           </button>
+          <button className="ghost" title="New chat" onClick={addChat}>
+            +
+          </button>
+          <button className="ghost" title="Settings" onClick={() => setShowSettings(true)}>
+            ⚙
+          </button>
+        </nav>
+        <aside className={sidebar ? 'open' : ''}>
+          <div className="side-top">
+            <button className="primary wide" onClick={addChat}>
+              + New chat
+            </button>
+            <button className="ghost side-fold" title="Hide chats" onClick={toggleSide}>
+              «
+            </button>
+          </div>
           <input
             className="search"
             type="search"
@@ -1598,9 +1722,18 @@ export default function App() {
 
         <main>
           <header>
-            <button className="ghost menu" onClick={() => setSidebar((s) => !s)}>
+            <button className="ghost menu" title="Chats" onClick={toggleSide}>
               ☰
             </button>
+            {tabs.length > 0 && paneCollapsed && (
+              <button
+                className="ghost pane-toggle"
+                title="Show the side panel"
+                onClick={() => selectPanel(activePanel)}
+              >
+                {ext.panels[activePanel]?.icon || '▤'}
+              </button>
+            )}
             {active && (
               <EditableTitle
                 className="chat-title"
@@ -1759,13 +1892,16 @@ export default function App() {
           />
         </main>
 
-        {panels.length > 0 && (
+        {tabs.length > 0 && (
           <PanelPane
-            panels={panels}
+            tabs={tabs}
             active={activePanel}
-            onSelect={setActivePanel}
-            onClose={closePanel}
+            mounted={mounted}
+            collapsed={paneCollapsed}
+            onSelect={(id) => selectPanel(id)}
+            onCollapse={() => foldPane(true)}
             session={activeId}
+            state={paneState}
           />
         )}
 

@@ -147,8 +147,55 @@ header .model {
   color: var(--muted);
   font-size: 13px;
 }
-.menu {
+.menu,
+.pane-toggle {
   display: none;
+}
+.app.side-collapsed .menu {
+  display: inline-block;
+}
+
+/* ---- chat list: folds to a rail on desktop */
+.side-top {
+  display: flex;
+  gap: 4px;
+}
+.side-top .wide {
+  flex: 1;
+}
+.side-rail,
+.pane-rail {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px;
+  width: 40px;
+  flex: none;
+  background: var(--panel);
+}
+.side-rail {
+  border-right: 1px solid var(--border);
+}
+.pane-rail {
+  display: flex;
+  border-left: 1px solid var(--border);
+  order: 10;
+}
+.pane-rail.hidden {
+  display: none;
+}
+.side-rail button,
+.pane-rail button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.app.side-collapsed aside {
+  display: none;
+}
+.app.side-collapsed .side-rail {
+  display: flex;
 }
 
 .messages {
@@ -392,8 +439,17 @@ header .model {
   aside.open {
     transform: none;
   }
-  .menu {
+  .menu,
+  .pane-toggle {
     display: inline-block;
+  }
+  .side-fold,
+  .app.side-collapsed .side-rail,
+  .pane-rail {
+    display: none !important;
+  }
+  .app.side-collapsed aside {
+    display: flex;
   }
 }
 
@@ -1102,7 +1158,10 @@ aside .search {
   padding: 6px 6px 0;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+  flex: none;
   overflow-x: auto;
+  overflow-y: hidden; /* overflow-x alone makes y auto; the active tab's -1px margin then shows a scrollbar */
+  scrollbar-width: thin;
 }
 .pane-tab {
   display: flex;
@@ -1120,8 +1179,13 @@ aside .search {
   border-bottom-color: var(--bg);
   margin-bottom: -1px;
 }
-.pane-tab button {
-  padding: 0 4px;
+.pane.collapsed {
+  display: none; /* panels stay mounted: an open PDF survives folding */
+}
+.pane-fold {
+  margin-left: auto;
+  padding: 0 8px;
+  align-self: center;
 }
 .pane-body {
   flex: 1;

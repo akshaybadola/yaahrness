@@ -5,7 +5,8 @@
  * Points:
  *   ui.renderer {kind, module, also?}  draws events of `kind` in the chat; `also` lists kinds that
  *                                      attach to an existing block (module exports `foldKey`)
- *   ui.panel    {id, title, icon?, module}  a tab in the side pane (opened with api.openPanel)
+ *   ui.panel    {id, title, icon?, order?, module}  a tab in the side pane, always shown; mounted
+ *                                      the first time it is shown (props may be {})
  *   ui.toolcard {tools: [...], module}      drawn inside the tool cards of those tools
  *   ui.toolbar  {id, title, icon?, panel?}  a button above the composer; opens `panel` or calls
  *                                           the module's `run(ctx)`
@@ -103,10 +104,11 @@ export function tokenUrl(path) {
 /**
  * Host API handed to plugin modules as `ctx.api`.
  *
- * @param {{session: string|null, openPanel: Function, closePanel: Function, composer: object}} host
+ * @param {{session: string|null, panel?: string, openPanel: Function, closePanel: Function,
+ *   savePanelState: Function, composer: object}} host
  * @returns {object}
  */
-export function makeApi({ session, openPanel, closePanel, composer }) {
+export function makeApi({ session, panel, openPanel, closePanel, savePanelState, composer }) {
   return {
     session,
     /** Append a user event of a kind some plugin accepts (validated server-side). */
@@ -123,9 +125,15 @@ export function makeApi({ session, openPanel, closePanel, composer }) {
         headers: { ...(init.headers || {}), 'x-harness-token': getToken() },
       }),
     url: tokenUrl,
-    /** Open (or update) a side-pane panel: openPanel('discovery.pdf', {paper_id}). */
-    openPanel,
-    closePanel,
+    /** Show (and update) a side-pane panel, expanding the pane: openPanel('discovery.pdf', {paper_id}). */
+    openPanel: (id, props) => openPanel(id, props, session),
+    /** Collapse the pane if that panel is the tab on screen (tabs are fixed). */
+    closePanel: (id) => closePanel(id ?? panel, session),
+    /**
+     * Panels only: remember live state (JSON) for this chat; the next mount (reload, chat switch)
+     * gets it merged into props. Does not call update(). Cleared when openPanel sends new props.
+     */
+    savePanelState: (state) => (panel ? savePanelState(panel, state, session) : undefined),
     /** The message box: attach({text, images, meta}) adds to it, focus() focuses it. */
     composer,
     /** A theme CSS variable, e.g. theme('muted'). */

@@ -13,6 +13,9 @@ export const KEYS = {
   settings: 'chatui.settings.v1',
   active: 'chatui.active.v1',
   paneWidth: 'chatui.paneWidth.v1',
+  paneCollapsed: 'chatui.paneCollapsed.v1', // right side pane folded to its icon rail
+  paneState: 'chatui.paneState.v1', // per chat: {active, props: {id: props}, saved: {id: state}}
+  sideCollapsed: 'chatui.sideCollapsed.v1', // left chat list folded to its rail (desktop)
 }
 
 /**
