@@ -1387,3 +1387,11 @@ aside .item.active .rename {
   display: inline-flex;
   align-items: center;
 }
+
+/* composer: files uploaded into the sandbox */
+.meta-chips .chip.upload.uploading {
+  opacity: 0.6;
+}
+.meta-chips .chip.upload.error {
+  color: #d6453d;
+}

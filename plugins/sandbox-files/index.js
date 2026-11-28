@@ -30,6 +30,55 @@ const DEFAULTS = {
   maxListEntries: 1000,
   maxSearchResults: 200,
   searchExclude: ['.git', 'node_modules', '__pycache__', '.venv'],
+  maxUploadBytes: 100 * 1024 * 1024, // user uploads (POST /sessions/:id/upload)
+  uploadDir: 'uploads',
+}
+
+/**
+ * Read a raw request body into a Buffer, refusing more than `limit` bytes.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} limit
+ * @returns {Promise<Buffer>}
+ */
+function readBody(req, limit) {
+  const declared = Number(req.headers['content-length'] || 0)
+  if (declared > limit) {
+    return Promise.reject(
+      Object.assign(new Error(`file larger than ${limit} bytes`), { status: 413 }),
+    )
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) {
+        req.destroy()
+        reject(Object.assign(new Error(`file larger than ${limit} bytes`), { status: 413 }))
+      } else {
+        chunks.push(c)
+      }
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+/**
+ * A safe file name for an upload: the last path part, no control characters, not "." or "..".
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function uploadName(name) {
+  const base = String(name || '')
+    .split(/[\\/]/)
+    .pop()
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f]/g, '')
+    .trim()
+  return !base || base === '.' || base === '..' ? 'upload.bin' : base.slice(0, 200)
 }
 
 /** A tool error result. */
@@ -53,6 +102,32 @@ export default {
       module: 'diff.js',
     })
     k.settings.effective(() => ({ ...cfg, ...base.toJSON() }))
+
+    // the user's own files (the composer's attach button / drop): raw body, ?name=<file name>.
+    // The container is started first (`true`), then the file is written as the container's user.
+    // Not subject to the agent's access rules: the user is putting the file there.
+    k.http.route(
+      'POST',
+      '/sessions/:id/upload',
+      async (req, res, { params, query }) => {
+        if (!k.log.open(params.id)) {
+          throw Object.assign(new Error(`no such session "${params.id}"`), { status: 404 })
+        }
+        const name = uploadName(query.get('name'))
+        const dir = String(cfg.uploadDir || 'uploads').replace(/^\/+|\/+$/g, '')
+        const data = await readBody(req, cfg.maxUploadBytes)
+        const warm = await sandbox.exec({ session: params.id, argv: ['true'], timeoutMs: 120_000 })
+        if (warm.exitCode !== 0) {
+          throw new Error(`the sandbox did not start: ${(warm.stderr || warm.stdout || '').trim()}`)
+        }
+        const path = dir ? `${dir}/${name}` : name
+        await sandbox.writeFile(params.id, path, data)
+        k.logger.info('upload', { session: params.id, path, bytes: data.length })
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ path, size: data.length, workdir: workdir() }))
+      },
+      'token',
+    )
 
     /** The sandbox workdir (absolute paths under it are accepted). */
     const workdir = () => sandbox.capabilities?.().workdir || '/work'

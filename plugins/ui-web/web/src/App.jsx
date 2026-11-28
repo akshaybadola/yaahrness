@@ -35,6 +35,14 @@ const fmtTok = (n) =>
         : `${n}`
 
 /** No UI contributions loaded (yet). */
+/** "2.3 MB" */
+const fmtBytes = (n) =>
+  n >= 1048576
+    ? `${(n / 1048576).toFixed(1)} MB`
+    : n >= 1024
+      ? `${Math.round(n / 1024)} kB`
+      : `${n} B`
+
 /** True on phone-sized screens, where panes overlay the chat instead of sitting beside it. */
 const isNarrow = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(max-width: 720px)').matches
@@ -632,10 +640,12 @@ function Composer({
   toolsAvailable,
   toolbar = [],
   onToolbar,
+  onUpload,
 }) {
   const [input, setInput] = useState('')
   const [images, setImages] = useState([])
   const [meta, setMeta] = useState([]) // provenance attached by plugins (e.g. a PDF selection)
+  const [uploads, setUploads] = useState([]) // files sent to the sandbox: {key, name, size, status, path?, error?}
   const [drag, setDrag] = useState(false)
   const ref = useRef(null)
   const fileRef = useRef(null)
@@ -663,9 +673,16 @@ function Composer({
     }
   }, [prefill])
 
-  /** Convert dropped, pasted or picked image files into data URLs (max MAX_IMAGES). */
+  /**
+   * Dropped, pasted or picked files: images become data URLs (max MAX_IMAGES) sent to the model;
+   * anything else is uploaded into the sandbox workspace and noted in the message.
+   */
   async function addFiles(fileList) {
-    const files = [...fileList].filter((f) => f.type.startsWith('image/')) // copy before any await
+    const all = [...fileList] // copy before any await
+    const files = all.filter((f) => f.type.startsWith('image/'))
+    for (const f of all.filter((x) => !x.type.startsWith('image/'))) {
+      upload(f)
+    }
     for (const f of files) {
       try {
         const url = await fileToDataUrl(f)
@@ -676,19 +693,52 @@ function Composer({
     }
   }
 
+  /** Upload one file into the sandbox; its chip shows progress, then the workspace path. */
+  async function upload(f) {
+    const key = `${Date.now()}:${Math.random()}`
+    setUploads((a) => [...a, { key, name: f.name, size: f.size, status: 'uploading' }])
+    const set = (patch) => setUploads((a) => a.map((u) => (u.key === key ? { ...u, ...patch } : u)))
+    if (!onUpload) {
+      set({ status: 'error', error: 'uploads are not available' })
+      return
+    }
+    try {
+      const r = await onUpload(f)
+      set({ status: 'done', path: r.path, size: r.size, workdir: r.workdir })
+    } catch (e) {
+      set({ status: 'error', error: e.message })
+    }
+  }
+  const uploading = uploads.some((u) => u.status === 'uploading')
+  const uploaded = uploads.filter((u) => u.status === 'done')
+
   /**
    * Send the typed text and attached images, then clear the box. While the agent runs the message
    * is queued. A failed send hands the text back through `prefill`, so nothing has to be retyped.
    */
   const submit = () => {
-    const text = input.trim()
-    if (!text && !images.length) {
+    if (uploading) {
+      return // wait until every file is in the sandbox
+    }
+    const typed = input.trim()
+    if (!typed && !images.length && !uploaded.length) {
       return
     }
-    onSend(text, images, meta)
+    const note = uploaded
+      .map((u) => `[uploaded to the sandbox: ${u.path} (${fmtBytes(u.size)}, under ${u.workdir})]`)
+      .join('\n')
+    const text = [note, typed].filter(Boolean).join('\n')
+    const upMeta = uploaded.map((u) => ({
+      kind: 'upload',
+      cite: u.path,
+      path: u.path,
+      size: u.size,
+    }))
+    onSend(text, images, [...meta, ...upMeta])
     setInput('')
     setImages([])
     setMeta([])
+    setUploads((a) => a.filter((u) => u.status === 'uploading'))
     if (ref.current) {
       ref.current.style.height = 'auto'
     }
@@ -731,7 +781,7 @@ function Composer({
           placeholder={
             streaming
               ? 'Add a message… (the agent reads it after its current step)'
-              : 'Message…  (Enter to send, Shift+Enter for newline; paste or drop images)'
+              : 'Message…  (Enter to send, Shift+Enter for newline; paste or drop images and files)'
           }
           onChange={(e) => {
             setInput(e.target.value)
@@ -739,7 +789,7 @@ function Composer({
             e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px'
           }}
           onPaste={(e) => {
-            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
+            const files = [...e.clipboardData.files]
             if (files.length) {
               e.preventDefault()
               addFiles(files)
@@ -752,6 +802,26 @@ function Composer({
             }
           }}
         />
+        {uploads.length > 0 && (
+          <div className="meta-chips uploads">
+            {uploads.map((u) => (
+              <span
+                className={`chip upload ${u.status}`}
+                key={u.key}
+                title={u.error || (u.path ? `${u.workdir}/${u.path}` : 'uploading…')}
+              >
+                {u.status === 'uploading' ? '… ' : u.status === 'error' ? '! ' : ''}
+                {u.path || u.name} ({fmtBytes(u.size)}){u.status === 'error' ? `: ${u.error}` : ''}
+                <button
+                  onClick={() => setUploads((a) => a.filter((x) => x.key !== u.key))}
+                  title="Leave out of the message (the file stays in the sandbox)"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {meta.length > 0 && (
           <div className="meta-chips">
             {meta.map((x, i) => (
@@ -779,7 +849,7 @@ function Composer({
           ))}
           <button
             className="ghost"
-            title={`Attach images (max ${MAX_IMAGES})`}
+            title={`Attach images (max ${MAX_IMAGES}) or files (uploaded to the sandbox)`}
             onClick={() => fileRef.current?.click()}
           >
             <svg
@@ -799,7 +869,6 @@ function Composer({
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
             multiple
             hidden
             onChange={(e) => {
@@ -861,7 +930,7 @@ function Composer({
             <button
               className="primary"
               onClick={submit}
-              disabled={!input.trim() && !images.length}
+              disabled={uploading || (!input.trim() && !images.length && !uploaded.length)}
               title={streaming ? 'The agent reads it after its current step' : undefined}
             >
               {streaming ? 'Queue' : 'Send'}
@@ -1890,6 +1959,7 @@ export default function App() {
             tools={settings.tools}
             onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
             toolsAvailable={toolsAvailable}
+            onUpload={async (file) => api.uploadFile(await ensureSession(), file)}
           />
         </main>
 

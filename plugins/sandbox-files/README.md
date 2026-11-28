@@ -24,6 +24,7 @@ for `grep` and `rm`), so it works with any backend.
 | policy | `sandbox-files` | `deny` when a rule forbids the access; `approve` for writes to paths with `approve: true` (asks even in auto mode) |
 | contributes | `ui.toolcard` | `{tools: [fs_write, fs_edit, fs_patch, fs_delete, fs_move, fs_undo], module: 'diff.js'}`: a unified diff per changed file in the tool card, from the call's `sandbox-files.change` blobs; `assets:ui` serves `ui/*` |
 | user events | `sandbox-files.rules` | a UI appends per-session rules: `{rules: [...], default?}`, checked by a validator. The model cannot post it |
+| route | `POST /api/sandbox-files/sessions/:id/upload?name=<file>` | the user's file (raw body, ≤ `maxUploadBytes`, default 100 MB) written to `<uploadDir>/<name>` (default `uploads/`) after starting the container with `true`; returns `{path, size, workdir}`. Used by the composer's attach button for non-image files; not checked against access rules |
 | context | `sandbox-files` | how to use the tools, plus the session's restricted paths |
 | log kinds | `sandbox-files.change` `sandbox-files.undo` | `{path, before, after, call_id}` (blob shas, null = absent) and `{change_seq, path, call_id}` |
 

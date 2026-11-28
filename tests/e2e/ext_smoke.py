@@ -141,6 +141,37 @@ def main():
         check("rail reopens the tab", "Scratchpad" in page.inner_text(".pane-tab.active"))
         page.locator(".pane .pane-fold").click()
 
+        # ---- non-image attachment: uploaded into the sandbox (container started with `true` first)
+        import io, json as _json, zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("hello.txt", "hi")
+        page.locator(".composer input[type=file]").set_input_files(
+            files=[{"name": "proj.zip", "mimeType": "application/zip", "buffer": buf.getvalue()}]
+        )
+        page.wait_for_selector(".chip.upload.done", timeout=15000)
+        check("upload chip shows path", "uploads/proj.zip" in page.inner_text(".chip.upload"))
+        page.locator(".composer textarea").fill("unzip it")
+        page.locator(".composer textarea").press("Enter")
+        page.wait_for_timeout(1500)
+        sid = page.evaluate("() => JSON.parse(localStorage.getItem('chatui.active.v1'))")
+        users = [e for e in get(f"/api/sessions/{sid}/events")["events"] if e["kind"] == "user"]
+        check(
+            "upload noted in the message",
+            "[uploaded to the sandbox: uploads/proj.zip" in users[-1]["payload"]["text"],
+        )
+        calls = [
+            _json.loads(l)
+            for l in open(os.path.join(os.environ["STUB_DIR"], "argv.log")).read().splitlines()
+        ]
+        execs = [c for c in calls if c and c[0] == "exec"]
+        i_true = next((i for i, c in enumerate(execs) if c[-1] == "true"), -1)
+        i_write = next(
+            (i for i, c in enumerate(execs) if c[-1].endswith("uploads/proj.zip")), -1
+        )
+        check("container warmed before the write", 0 <= i_true < i_write)
+
         # ---- chat list folds to a rail
         page.locator("aside .side-fold").click()
         check("chat list folded", page.locator(".app.side-collapsed .side-rail").count() == 1)

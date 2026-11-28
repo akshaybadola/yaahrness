@@ -183,3 +183,17 @@ export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
 
 /** Restart the kernel in-process (the token changes: reload the page afterwards). */
 export const restartKernel = () => post('/api/config/restart', {})
+
+/**
+ * Upload a file into the session's sandbox workspace (sandbox-files; starts the container first).
+ *
+ * @param {string} id  session id
+ * @param {File} file
+ * @returns {Promise<{path: string, size: number, workdir: string}>}
+ */
+export const uploadFile = (id, file) =>
+  fetch(`/api/sandbox-files/sessions/${id}/upload?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'x-harness-token': token },
+    body: file,
+  }).then(json)

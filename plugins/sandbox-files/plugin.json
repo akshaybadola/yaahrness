@@ -91,6 +91,9 @@
     "sessions": [
       "read"
     ],
+    "http": {
+      "routes": true
+    },
     "tools": {
       "register": [
         "fs_*"
