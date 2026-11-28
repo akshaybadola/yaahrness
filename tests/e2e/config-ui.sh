@@ -12,7 +12,7 @@ export CONFIG_ROOT="$TMP/root" UI_PORT="${UI_PORT:-4183}" SHOTS="${SHOTS:-$TMP}"
 mkdir -p "$CONFIG_ROOT"
 cat >"$CONFIG_ROOT/harness.config.json" <<JSON
 { "pluginDirs": ["$ROOT/plugins", "$ROOT/tests/fixtures/plugins"],
-  "plugins": { "enabled": ["ui-web", "user-kinds"], "config": { "settings-demo": { "keep": "me" } } } }
+  "plugins": { "trusted": ["$ROOT/plugins"], "enabled": ["ui-web", "user-kinds"], "config": { "settings-demo": { "keep": "me" } } } }
 JSON
 npx vite build >/dev/null
 (cd "$CONFIG_ROOT" && PORT="$UI_PORT" exec node "$ROOT/kernel/serve.js" >"$TMP/serve.log" 2>&1) & SERVE=$!

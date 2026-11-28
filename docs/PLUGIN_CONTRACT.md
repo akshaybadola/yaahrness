@@ -34,7 +34,7 @@ k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logge
 
 `k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
 errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
-`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Debug lines always also go to
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared in its `settings.env` (`{key, type, group?, help, placeholder?}`): the web UI's Environment tab lists them, and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
 `<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
@@ -115,7 +115,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `policy`, `context`, `assets` | booleans |
 | `http.routes`, `http.root` | booleans |
 | `contribute`, `lifecycle` | extension points / hook names |
-| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables |
+| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included |
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins). A private address only when named literally (`"127.0.0.1"`) |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root) a plugin host may read / write besides its own folder and data dir |
 | `llm` | `llm.complete` for out-of-process plugins |

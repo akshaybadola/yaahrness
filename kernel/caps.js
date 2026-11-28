@@ -98,6 +98,14 @@ export function declared(manifest, cap) {
   if (cap === 'http.root' && perms.includes('http:root')) {
     return true
   }
+  if (cap === 'secrets') {
+    // a plugin may always read the variables it asks the user to set (settings.env)
+    const own = (manifest.settings?.env || []).map((f) => f.key)
+    if (!c) {
+      return own.length ? own : null
+    }
+    return [...new Set([...(c.secrets || []), ...own])]
+  }
   if (!c) {
     return null
   }

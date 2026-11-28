@@ -145,6 +145,12 @@ def main():
         check("Enable all wrote both", "agent-loop" in en and "llm" in en, str(en))
 
         page.click('.tabs button:has-text("Environment")')
+        legends = page.locator("fieldset.envgroup legend").all_inner_texts()
+        check("kernel variables listed", any(t.startswith("kernel") for t in legends), str(legends))
+        check(
+            "HARNESS_LOG_LEVEL has help text",
+            "terminal" in page.locator(".field", has_text="HARNESS_LOG_LEVEL").inner_text(),
+        )
         g = page.locator("fieldset", has_text="settings-demo · Demo")
         g.locator(".field", has_text="DEMO_MODEL").locator("input").fill("model-from-ui")
         g.locator(".field", has_text="DEMO_API_KEY").locator("input").fill("sk-secret-123456")

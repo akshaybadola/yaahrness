@@ -17,6 +17,10 @@ The `trajectory` plugin shows any session as a timeline at `/api/trajectory/`.
 **Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stderr,
 `harness-data/logs/harness.log` and `GET /api/logs?level=warn&scope=llm`. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
+Every environment variable the harness reads (kernel, server and plugins: `PORT`, `HOST`, `ALLOWED_HOSTS`,
+`HARNESS_*`, `SANDBOX_*`, `SANDBOX_EGRESS_*`, the LLM provider variables) is listed with help text under
+Settings → Environment and saved to `harness-data/harness.env`; `npm run sandbox:build` reads that file too.
+Kernel ones are declared in `kernel/settings.js` (`KERNEL_ENV`), plugin ones in each `plugin.json` (`settings.env`).
 Every debug line (start-up, plugin discovery and loading, each plugin's config and effective config, registrations,
 host/process spawns, podman commands, net proxy, policy decisions) always goes to `harness-data/logs/kernel.log`
 only, whatever the normal level (`log.kernelLevel` / `HARNESS_KERNEL_LOG_LEVEL`, `log.kernelFile: false` to turn it

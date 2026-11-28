@@ -228,6 +228,65 @@ function writeAtomic(file, text, mode) {
   fs.renameSync(tmp, file)
 }
 
+/**
+ * Environment variables the kernel and server read (shown in the Environment tab with the plugins'
+ * `settings.env`). Internal variables the harness sets for its own child processes are not listed
+ * (see tests/env-declared.test.mjs).
+ */
+export const KERNEL_ENV = [
+  {
+    key: 'PORT',
+    type: 'integer',
+    min: 1,
+    max: 65535,
+    group: 'Server',
+    placeholder: '8787',
+    help: 'Port the web UI and API listen on. Needs a full server restart (npm start), not a kernel reload.',
+  },
+  {
+    key: 'HOST',
+    type: 'string',
+    group: 'Server',
+    placeholder: '127.0.0.1',
+    help: 'Address to bind. Anything but localhost exposes an API that runs code: use with ALLOWED_HOSTS and a firewall. Needs a full server restart.',
+  },
+  {
+    key: 'ALLOWED_HOSTS',
+    type: 'csv',
+    group: 'Server',
+    placeholder: 'myhost:8787',
+    help: 'Extra Host header values accepted besides localhost (comma-separated host:port), e.g. when reached through a proxy or another name.',
+  },
+  {
+    key: 'HARNESS_PLUGINS',
+    type: 'csv',
+    group: 'Kernel',
+    placeholder: 'llm,agent-loop,ui-web',
+    help: 'Plugins to enable, overriding the Plugins tab (comma-separated ids). Empty: the config file / manifest defaults.',
+  },
+  {
+    key: 'HARNESS_LOG_LEVEL',
+    type: 'enum',
+    values: ['debug', 'info', 'warn', 'error'],
+    group: 'Kernel',
+    help: 'Level for the terminal and logs/harness.log (default info; config log.level).',
+  },
+  {
+    key: 'HARNESS_KERNEL_LOG_LEVEL',
+    type: 'enum',
+    values: ['debug', 'info', 'warn', 'error'],
+    group: 'Kernel',
+    help: 'Level for logs/kernel.log, the detailed file-only log (default debug; config log.kernelLevel).',
+  },
+  {
+    key: 'HARNESS_HOME',
+    type: 'string',
+    group: 'Kernel',
+    placeholder: '<repo>/harness-data',
+    help: 'Data folder (sessions, logs, this env file). Read from the shell only: the env file lives inside it.',
+  },
+]
+
 /** Path of the harness env file inside the data folder. */
 export const envFilePath = (home) => path.join(home, 'harness.env')
 

@@ -58,24 +58,28 @@
         "key": "AZURE_API_ENDPOINT",
         "type": "string",
         "group": "Azure OpenAI",
-        "placeholder": "https://<resource>.openai.azure.com"
+        "placeholder": "https://<resource>.openai.azure.com",
+        "help": "Azure OpenAI resource endpoint."
       },
       {
         "key": "AZURE_API_KEY",
         "type": "secret",
-        "group": "Azure OpenAI"
+        "group": "Azure OpenAI",
+        "help": "Azure OpenAI key (also used for Claude on Azure)."
       },
       {
         "key": "AZURE_API_VERSION",
         "type": "string",
         "group": "Azure OpenAI",
-        "placeholder": "2024-10-21"
+        "placeholder": "2024-10-21",
+        "help": "Azure OpenAI API version (api-version query parameter)."
       },
       {
         "key": "AZURE_API_MODEL",
         "type": "string",
         "group": "Azure OpenAI",
-        "label": "Default deployment"
+        "label": "Default deployment",
+        "help": "Default model / deployment name."
       },
       {
         "key": "AZURE_API_MODELS",
@@ -85,27 +89,101 @@
         "help": "Extra choices for the model picker"
       },
       {
+        "key": "AZURE_API_STYLE",
+        "type": "enum",
+        "group": "Azure OpenAI",
+        "help": "API flavour: chat (Chat Completions, default) or responses (Responses API).",
+        "values": [
+          "chat",
+          "responses"
+        ]
+      },
+      {
+        "key": "AZURE_RESPONSES_MODELS",
+        "type": "csv",
+        "group": "Azure OpenAI",
+        "help": "Models that always use the Responses API, whatever the API style (comma-separated)."
+      },
+      {
+        "key": "AZURE_REASONING_SUMMARY",
+        "type": "enum",
+        "group": "Azure OpenAI",
+        "help": "Reasoning summaries for reasoning models: auto (default), detailed, concise or none.",
+        "values": [
+          "auto",
+          "detailed",
+          "concise",
+          "none"
+        ]
+      },
+      {
+        "key": "AZURE_MAX_OUTPUT_TOKENS",
+        "type": "integer",
+        "group": "Azure OpenAI",
+        "help": "Cap on output tokens per response. Empty: the API default.",
+        "min": 1
+      },
+      {
         "key": "OPENAI_API_ENDPOINT",
         "type": "string",
         "group": "OpenAI-compatible",
-        "placeholder": "http://127.0.0.1:8000/v1"
+        "placeholder": "http://127.0.0.1:8000/v1",
+        "help": "Base URL of an OpenAI-compatible API (OpenAI, llama.cpp, vLLM…). A trailing /v1 is fine."
       },
       {
         "key": "OPENAI_API_KEY",
         "type": "secret",
-        "group": "OpenAI-compatible"
+        "group": "OpenAI-compatible",
+        "help": "API key (any value for servers that ignore it)."
       },
       {
         "key": "OPENAI_API_MODEL",
         "type": "string",
         "group": "OpenAI-compatible",
-        "label": "Default model"
+        "label": "Default model",
+        "help": "Default model."
       },
       {
         "key": "OPENAI_API_MODELS",
         "type": "csv",
         "group": "OpenAI-compatible",
-        "label": "More models"
+        "label": "More models",
+        "help": "Other models offered in the model picker (comma-separated)."
+      },
+      {
+        "key": "OPENAI_API_STYLE",
+        "type": "enum",
+        "group": "OpenAI-compatible",
+        "help": "API flavour: chat (Chat Completions, default) or responses (Responses API).",
+        "values": [
+          "chat",
+          "responses"
+        ]
+      },
+      {
+        "key": "OPENAI_RESPONSES_MODELS",
+        "type": "csv",
+        "group": "OpenAI-compatible",
+        "help": "Models that always use the Responses API, whatever the API style (comma-separated)."
+      },
+      {
+        "key": "OPENAI_REASONING_SUMMARY",
+        "type": "enum",
+        "group": "OpenAI-compatible",
+        "help": "Reasoning summaries for reasoning models: auto (default), detailed, concise or none.",
+        "values": [
+          "auto",
+          "detailed",
+          "concise",
+          "none"
+        ]
+      },
+      {
+        "key": "OPENAI_MAX_OUTPUT_TOKENS",
+        "type": "integer",
+        "group": "OpenAI-compatible",
+        "help": "Cap on output tokens per response. Empty: the API default.",
+        "min": 1
       },
       {
         "key": "AZURE_ANTHROPIC_ENDPOINT",
@@ -123,13 +201,15 @@
         "key": "AZURE_ANTHROPIC_MAX_TOKENS",
         "type": "integer",
         "group": "Claude on Azure",
-        "placeholder": "16000"
+        "placeholder": "16000",
+        "help": "max_tokens per Claude response (default 16000)."
       },
       {
         "key": "AZURE_ANTHROPIC_VERSION",
         "type": "string",
         "group": "Claude on Azure",
-        "placeholder": "2023-06-01"
+        "placeholder": "2023-06-01",
+        "help": "anthropic-version header."
       },
       {
         "key": "AZURE_ANTHROPIC_THINKING_DISPLAY",
@@ -138,7 +218,35 @@
           "summarized",
           "omitted"
         ],
-        "group": "Claude on Azure"
+        "group": "Claude on Azure",
+        "help": "Thinking shown as summaries (default) or omitted."
+      },
+      {
+        "key": "AZURE_ANTHROPIC_CACHE",
+        "type": "enum",
+        "group": "Claude on Azure",
+        "help": "Prompt caching: on (default) or off.",
+        "values": [
+          "on",
+          "off"
+        ]
+      },
+      {
+        "key": "AZURE_ANTHROPIC_CACHE_TTL",
+        "type": "enum",
+        "group": "Claude on Azure",
+        "help": "Cache lifetime: 5m (API default) or 1h.",
+        "values": [
+          "5m",
+          "1h"
+        ]
+      },
+      {
+        "key": "HTTPS_PROXY",
+        "type": "string",
+        "group": "Network",
+        "help": "Proxy for the server's outgoing requests (LLM APIs), e.g. http://proxy:3128.",
+        "placeholder": ""
       }
     ]
   },

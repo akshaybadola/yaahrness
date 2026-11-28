@@ -23,6 +23,7 @@ import {
   validEnvKey,
   writeEnvFile,
   writeJsonAtomic,
+  KERNEL_ENV,
 } from './settings.js'
 
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
@@ -602,7 +603,7 @@ function writeConfigFile(k, data) {
 function configView(k) {
   const file = k.configPath ? readJsonFile(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
-  const envFields = []
+  const envFields = KERNEL_ENV.map((f) => ({ ...f, plugin: 'kernel' }))
   const graph = graphOf(k)
   const enabledNow = new Set(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {

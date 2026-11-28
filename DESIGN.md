@@ -1,0 +1,260 @@
+# Harness: Design and Status
+
+Nov 29, 2026 · Joe
+
+The harness is a small general-purpose agent platform: a Node kernel plus plugins. Applications are plugins built on it and live outside this repo; training ops, the first one, is documented in the trainer repo (`docs/OPS_PLAN.md`). This file describes the harness as it is in the code, at the level of goals, design and status. The contracts are the reference for details:
+
+- `docs/PLUGIN_CONTRACT.md`: the `k` API for Node plugins
+- `docs/PLUGIN_PROTOCOL.md`: process plugins (JSON-RPC over stdio)
+- `docs/SANDBOX_CONTRACT.md`: the sandbox service
+- `docs/EVENTS.md`: event kinds and payloads
+
+## Goal and principles
+
+The harness gives any agent application a log, tools with permission tiers, an agent loop, LLM access, a sandbox and a UI. It knows nothing about any one application. It replaces DeepSeek Harness for our use: the same core ideas, with a small kernel and plugins instead of a large monorepo.
+
+- **The log is the only durable state.** One append-only JSONL file per session. Context, replay, forking, audit and every UI are reads of it.
+- **Model-visible means logged.** The model's context is rebuilt from the log alone (system prompt, injects, tool results). A property test checks every request sent.
+- **Safety lives in code, not prompts.** Tiers, approvals and policies are enforced in the dispatcher. A plugin cannot lower a tool's tier or skip the dispatcher.
+- **Everything except the kernel is a plugin**, including the agent loop, the LLM access, the sandbox and the UI. A plugin touches the system only through the kernel API object `k` or the process protocol.
+- **Plugins depend on services, not on each other.** Services are versioned like packages.
+- **Small dependencies.** Node stdlib for the kernel (plus `semver`), stdlib Python for process plugins, and only what each plugin needs.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Clients["UIs (HTTP/SSE API)"]
+    web[ui-web]
+    emacs[Emacs client]
+    traj[trajectory viewer]
+  end
+  subgraph Kernel["Kernel (kernel/)"]
+    log[(Session log<br/>JSONL + blobs)]
+    bus[Event bus]
+    disp[Tool dispatcher<br/>tiers, policies, approvals]
+    loader[Plugin loader]
+    api[HTTP/SSE API<br/>guard + token]
+  end
+  subgraph Inproc["Node plugins: in-process / plugin hosts (k API)"]
+    llm[llm]
+    loop[agent-loop]
+    pol[approvals, guard]
+    notify[notify]
+    sbx[sandbox-podman<br/>sandbox-egress]
+  end
+  subgraph Proc["Process plugins (JSON-RPC over stdio)"]
+    app[application plugins<br/>e.g. trainer]
+  end
+  Clients <--> api
+  api --- log
+  disp --> log
+  bus --> Inproc
+  Inproc <--> disp
+  Proc <--> disp
+  loader --> Inproc
+  loader --> Proc
+  sbx --> pod[(Podman container<br/>per session)]
+  app --> ext[(external service<br/>e.g. training VM)]
+  llm --> prov[(LLM providers)]
+```
+
+The kernel is the only fixed part. Node plugins reach it through `k`, process plugins through JSON lines, and every UI through the same HTTP/SSE API. Sandboxes and application backends (for example the training VM) sit behind plugins: the kernel never touches either directly.
+
+## Kernel
+
+The kernel is 3,333 lines of Node in `kernel/`. It does five things and nothing else:
+
+1. **Session log:** append-only JSONL plus a content-addressed blob store.
+2. **Event bus:** persisted events go to subscribers after the fsync; ephemeral events go to SSE clients only.
+3. **Tool dispatcher:** the single choke point for every tool call, from an agent or a plugin.
+4. **Plugin loader:** discovery, dependency resolution, load order, rollback on failure.
+5. **HTTP/SSE API:** behind a localhost guard and a per-process token.
+
+| Module | Lines | Role |
+| --- | --- | --- |
+| `routes.js` | 609 | Core HTTP routes: sessions, events, stream, approvals, blobs, contributions, config |
+| `index.js` | 490 | Kernel object, the `k` API given to plugins, start/stop, crash recovery |
+| `log.js` | 381 | `SessionStore` (sessions, forks, append with fsync), `Blobs` |
+| `settings.js` | 354 | Settings field schemas, validation, `harness.env`, atomic config writes |
+| `tools.js` | 303 | Tool registry and dispatcher: validation, policy chain, approvals, truncation into blobs |
+| `plugins.js` | 265 | Discovery, ordering and loading of Node and process plugins |
+| `procplugin.js` | 257 | JSON-lines bridge for process plugins |
+| `deps.js` | 244 | Versioned service dependencies (semver), enable/disable plans |
+| `util.js` | 151 | Env access, JSON over HTTP, path checks, a small argument validator |
+| `host.js` | 93 | Owns the running kernel; restarts it in-process after config changes |
+| `guard.js` | 78 | Host, Origin and Sec-Fetch-Site checks; token comparison |
+| `router.js` | 57 | Route compilation and the per-plugin contributions record |
+| `serve.js` | 51 | Standalone server: `/api` plus any root handler a plugin mounted |
+
+On start the kernel recovers interrupted sessions: every `tool_call` left without a result gets an `interrupted` `tool_result`.
+
+## Plugins and dependencies
+
+A plugin is a folder with `plugin.json` and an entry point. The kernel never imports a plugin's internals. Two runtimes:
+
+|  | Node, `inproc` | Node, `host:<group>` | Process plugin |
+| --- | --- | --- | --- |
+| Runs | In the kernel process, full privileges | A plugin host: a separate Node process shared by its group | Child process, any language |
+| Default for | Node plugins in the harness's own `plugins/` folder (`plugins.trusted`) | Node plugins anywhere else (`host:<id>`) | `runtime: "process"` manifests |
+| Talks through | The `k` object passed to `setup(k)` | The same `k` shape, every call an RPC over the Node IPC channel (async) | JSON-RPC lines over stdio (protocol v2: named methods, generic `k.call`, `service.call`, function handles); Python helper `sdk/python/harness_plugin.py` |
+| Can register | Tools, policies, services, HTTP routes, context, subscriptions, UI contributions, lifecycle hooks, settings | Same, with plain-data callbacks (buffered HTTP, no streaming, no `onEphemeral`/`mountRoot`) | Same through `k.call` |
+| Limits | Capability checks only (accountability, not security) | Env limited to declared secrets; Node `--permission` (read plugin folders and `node_modules`, write data dirs, no child processes unless `exec`); HTTP through the egress proxy | Env limited to declared secrets; HTTP through the egress proxy |
+| Cannot | Lower a tool's tier, skip the dispatcher, rewrite past log lines | Same | Same |
+
+**Dependencies.** Plugins depend on services, not on each other, and services are versioned like packages:
+
+- `provides: {"sandbox": "1.0.0"}`: the service's contract version, independent of the plugin's own version.
+- `requires: {"llm": "^1.0.0"}`: must be provided by another enabled plugin, in range, or this plugin fails to load.
+- `optional: {"egress": "^1.0.0"}`: loaded first if present; out of range fails.
+- `engines: {"harness": ">=0.1.0"}`: matched against the kernel version.
+
+Load order is a topological sort over these. Two enabled plugins providing one service is an error. A failing plugin is rolled back (its tools, routes, policies and subscriptions removed) and reported with its error, and its dependents fail with it. The config editor plans cascades: enabling a plugin offers its providers, disabling one offers its dependents (`GET /config/plan`).
+
+**Capabilities.** Each `plugin.json` declares what the plugin uses: event kinds it appends, subscribes to, emits or accepts from UIs; session read/create/fork; tools it registers or dispatches; policy, context, HTTP routes, assets, contributions, lifecycle hooks; `secrets` (env names), `net` (hosts), `fs` (extra folders), `llm`, `exec`. Services stay in `requires`/`optional`/`provides`. Every `k` call is checked against the declaration and counted per plugin; `GET /api/plugins/:id/capabilities` shows declared, used, denied and unused. Undeclared use throws (`capabilities.mode: "enforce"`, default) or is only recorded (`"warn"`); plugins without a declaration are allowed and reported (`undeclared: "warn"`) unless set to `"deny"`. Operators extend a declaration without editing the plugin through `plugins.grants.<id>`. All core plugins, `trainer` and `train-ops` declare theirs.
+
+**Where a plugin runs** is the operator's explicit choice (`plugins.runtime`, `plugins.trusted`). Out-of-process plugins reach the network through a kernel egress proxy that admits only declared hosts (private addresses only when named literally, e.g. an SSM port-forward on `127.0.0.1`); standard clients honour it, but without a network namespace it is not a sandbox. `npm run bundle` lints Node plugins for undeclared environment, process or network access and bundles the in-process ones into one module.
+
+**Accountability.** Besides the capability report, everything a plugin registers is shown in `GET /hello` (`plugins[].contributions`, `mode`). Every plugin README lists its interfaces, and the docs test fails when a plugin registers something its README does not mention.
+
+Contracts in the repo: `docs/PLUGIN_CONTRACT.md` (the `k` API), `docs/PLUGIN_PROTOCOL.md` (process plugins), `docs/SANDBOX_CONTRACT.md` (the `sandbox` service).
+
+## Event log and trajectories
+
+One session is one file, `harness-data/sessions/<id>.jsonl`, and that file is the trajectory. Each line is `{seq, ts, session, kind, payload, parent, actor, v}`. Writes are single lines with flush and fsync and are never rewritten; a torn last line after a crash is ignored.
+
+- **Kinds are open** (`^[a-z][\w.:-]*$`). Core kinds: `session`, `meta`, `system`, `tools`, `request`, `user`, `assistant`, `tool_call`, `approval_request`, `approval`, `tool_result`, `llm_call`, `inject`, `notify`, `note`, `error`. Plugins namespace their own (`x.egress`, `trainer.event`).
+- **Reproducible requests.** Every model call is preceded by a `request` event, and a `tools` event whenever the tool definitions change. `rebuildRequest(log, seq)` returns exactly the messages, tools and parameters sent; a property test checks this for every request.
+- **Large outputs** go to `blobs/<sha256>`. Tool results keep 16,000 characters inline plus a `full_ref`.
+- **Forks.** `fork(session, atSeq)` writes a new file whose header names the parent and the seq; nothing is copied. The sandbox workspace is copied at fork time.
+- **Ephemeral events** (`delta`, `progress`, `run`, plugin-defined) reach SSE clients only and never enter the model's context.
+- **UI-posted events.** A plugin can accept a kind `<plugin>.<name>` (`k.events.acceptUser`), which UIs then append with `POST /sessions/:id/events` as actor `user`.
+
+The event list and payloads are in `docs/EVENTS.md`.
+
+## Tool dispatch, tiers and policies
+
+Every tool call, from the agent loop or from a plugin (`k.tools.dispatch`), takes the same logged path:
+
+1. `tool_call` is logged.
+2. Arguments are validated against the tool's JSON schema.
+3. The policy chain runs. Each policy returns nothing, `{allow}`, `{deny}` or `{approve}`; any deny wins, then any approve; a throwing policy denies.
+4. Approval, if needed: `approval_request` is logged, a human answers with `POST /approvals/:callId`, `approval` is logged.
+5. The tool runs; its result is logged as exactly one `tool_result`.
+
+Tier rules are enforced in the dispatcher, and no plugin can opt out:
+
+| Tier | Runs when |
+| --- | --- |
+| READ | No policy denies |
+| ACT | Some policy allows and none denies or asks. With no allowing policy it waits for approval (fails closed). |
+| APPROVE | Always after a human approves, whatever the policies say |
+
+Shipped policies: `approvals` (per-session tools mode: off, ask, auto, plus per-session "always allow" for one tool or "allow all" for every ACT tool of one plugin, kept as approval events) and `guard` (daily budgets and per-plugin approval modes; approvals abstains for tools guard covers; guard reads the same per-session grants, so they beat always\_ask). APPROVE tools always ask.
+
+## UIs are clients
+
+The kernel exposes an HTTP/SSE API, and any UI renders it. The web UI (`ui-web`) is just one plugin that uses this API. It has no private access to the kernel, so disabling it leaves the API working. An Emacs client already posts events, and a terminal UI, a mobile app or a chat bot could replace the web UI by making the same calls (`docs/UI_CONTRACT.md`):
+
+1. `GET /hello` for the token and the plugin and tool lists; `GET /sessions`.
+2. `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<seq>` (SSE, resumable with `Last-Event-ID`); fold events into messages.
+3. Send with `POST /agent-loop/sessions/:id/message`, stop with `.../stop`, answer approvals with `POST /approvals/:callId`.
+4. UI settings (provider, model, effort, tools mode) travel with each message and are recorded on the `user` event.
+
+Plugins extend a UI without changing it: `k.contribute('ui.renderer', {kind, module})` plus `k.assets(dir)` serves a plain ES module that draws events of that kind (`sandbox-egress` draws `x.egress`).
+
+**API security.** Reads are open to same-origin GETs. Writes need the per-process token from `GET /hello` (header `x-harness-token`). Every request first passes the guard: the `Host` header must be local (or listed in `ALLOWED_HOSTS`), `Origin` must match it, and `Sec-Fetch-Site: cross-site` is refused. The full route list is in `docs/KERNEL_HTTP_API.md`.
+
+## Configuration
+
+Every plugin is configurable from any UI through a typed `settings` schema in its manifest (field types: string, text, secret, integer, number, boolean, enum, csv, list, object, json). A new plugin needs nothing else to get a settings form.
+
+- **Where values live.** Behaviour goes in `harness.config.json` (`pluginDirs`, `plugins.enabled`, `plugins.config.<id>`). Credentials and endpoints go in `harness-data/harness.env` (mode 0600; the file wins over the shell). One source per key.
+- **Effective config.** Plugins report the values they run with (`k.settings.effective`, or `effectiveConfig` from a process plugin). UIs show them as placeholders. Other plugins can read them too: guard reads a plugin's `approvals` mode this way.
+- **Writes and restarts.** `PUT /config/plugins/:id` validates against the schema and writes atomically. `kernel/host.js` restarts the kernel in-process (`POST /config/restart`); requests during a restart wait.
+- **Three layers:** server default (plugin settings) → per-session override (a session event, e.g. `sandbox-files.rules`) → per call, within limits. Session settings (provider, model, effort, temperature, tools mode, system prompt) are per session; maxSteps is not yet.
+
+## Shipped plugins
+
+The harness repo ships only core plugins (platform, client, example). Application plugins are additional: they live in their own repos and load through `pluginDirs`. Training ops (`trainer`, `train-ops`, `sandbox-console`) is in the trainer repo's `harness/plugins`, documented in its `docs/OPS_PLAN.md`. The `telegram` and `gmail` plugins are in a separate messaging repo.
+
+| Plugin | Layer | Runtime | Provides | Requires (optional) | Role | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| `llm` | platform | node | `llm` |  | Azure OpenAI, OpenAI-compatible endpoints, Claude on Azure Foundry | done; real Azure verified, non-Azure providers unverified |
+| `agent-loop` | platform | node | `agent` | `llm` | Server-side tool-calling loop (12 steps default), message/wake/stop/inject routes, inject queue | done |
+| `approvals` | platform | node |  | (`approval-modes`) | Per-session tools mode policy | done |
+| `sandbox-podman` | platform | node | `sandbox` | (`egress`) | One rootless Podman container per session | done; verified on real Podman |
+| `sandbox-egress` | platform | node | `egress` |  | Host allowlist proxy, nftables lockdown, `egress_allow` (APPROVE) | done; egress verified on real Podman |
+| `code-exec` | platform | node |  | `sandbox` (`egress`) | `run_code`, `bash` | done |
+| `sandbox-files` | platform | node |  | `sandbox` | File tools with access rules enforced in code | done |
+| `notify` | platform | node | `notify` |  | Notifications: log, live event, pluggable senders | done (off by default); channels: telegram, gmail (messaging repo); answer() lets a channel answer ask\_user |
+| `guard` | platform | node | `budget`, `approval-modes` | (`notify`) | Daily budgets per resource, per-plugin approval modes | done (off by default) |
+| `ui-web` | client | node |  |  | Web UI; serves itself at `/` (permission `http:root`) | done |
+| `echo-py` | example | process |  |  | Reference process plugin (`examples/plugins`) | done |
+| trajectory | client | node | – | – | Trajectory viewer at /api/trajectory/: timeline of model calls, tool calls, approvals, wakes, plugin model calls and summaries with totals, filters, dry replay of any request, diff of two sessions | done |
+
+## Security and testing
+
+**Security model**
+
+- **API:** localhost only (the guard above) plus a per-process token for writes. Sandbox files are served with a CSP sandbox.
+- **Sandbox:** rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace in a named volume at `/work`. The host never writes into the sandbox: code goes in with `writeFile`, results come out with `readFile`.
+- **Network:** none by default. With `sandbox-egress`, the container reaches only a host allowlist proxy; nftables rules enforce it, and the container is killed if they cannot be applied. New domains need `egress_allow`, which always asks.
+- **Plugins:** in-process Node plugins run with full privileges, so only trusted folders run in-process by default. Plugin hosts and process plugins get only their declared secrets, the egress proxy, and (hosts) Node's permission model; the kernel makes LLM calls on their behalf. Mail, chat and other external text reaches the model fenced as untrusted content (inject events with untrusted: true, untrusted() in the Python helper).
+- **Secrets** never enter the model's context: credentials live in `harness.env`, and out-of-process plugins see only the ones they declare.
+
+**Testing**
+
+- `npm test`: 107 unit and integration tests pass (real-Podman tests are skipped without Podman), including capability checks, the same plugin run in-process and in a host, the egress proxy, and the style test. Podman is replaced by a stub; LLMs by a scripted fake.
+- Property test: every model request equals `rebuildRequest(log, seq)`.
+- Docs-vs-runtime test: each plugin's README lists everything it registers.
+- `REAL_PODMAN=1 npm run test:podman`: the same boundaries against real rootless Podman.
+- `tests/e2e/run-ui.sh`: browser end-to-end checks (Playwright, mock LLM).
+- Style: prettier for JS, black (`-l 100`) for Python, one statement per line, braces always, a doc comment on every named function, a header with an `Example:` in every module.
+
+## Harness: remaining work
+
+- [x] Sandbox and egress plugins on real Podman: verified 2026-11-28 (egress works).
+- [x] Real Azure calls: verified 2026-11-28.
+- [x] Replay: dry (recorded tool results, byte-identical context) and live, from any seq.
+- [x] Branch diff of two forks in the UI (trajectory viewer).
+- [x] Rolling summaries and "last K turns plus summary" context control in `agent-loop`.
+- [x] Per-session overrides: provider, model, effort, temperature, tools mode and system prompt are kept per session.
+- [x] `README.md` no longer gives a kernel line count.
+- [x] Plugin capabilities with per-plugin use reports, operator grants, explicit runtimes (`inproc`, `host:<group>`, `process`), plugin hosts with Node's permission model, egress proxy, Python SDK.
+- [x] Trajectory viewer plugin.
+- [x] `npm run bundle`: capability lint and a bundled server for in-process plugins.
+- [x] Per-session "Allow all \<plugin>" on the approval card (for example "Allow all code-exec", "Allow all trainer"); it and "Always allow" also beat a plugin's `always_ask` mode in guard.
+- [ ] `maxSteps` per session (the other session settings are done).
+- [ ] Verify Claude and other non-Azure providers against the real APIs.
+- [ ] Sandbox plugin hosts and process plugins (network namespace or bubblewrap) so the egress proxy and file limits cannot be bypassed.
+- [ ] Verify telegram and gmail against the real APIs (tested against fake servers only); optional Gmail inbound polling.
+- [ ] Optional: a pattern allowlist for `bash` (for example `pytest *`), since grants match whole tools.
+- [ ] Style enforcement: deferred; `tests/style.test` stays outside `npm test` until then.
+- [ ] Browser e2e (`tests/e2e/run-ui.sh`) stops after the first scenario: the second `Send` click finds a hidden button. Pre-existing; the approval-card scenario passes on its own (`E2E_ONLY=always_allow`).
+
+## Open questions
+
+- [ ] Whether raw model thinking should be logged.
+- [ ] Default egress allowlist beyond pypi.org, files.pythonhosted.org and registry.npmjs.org (for example huggingface.co).
+- [ ] Notification channel to enable by default: Telegram, email or both (`notify` takes a sender; the channels live in the messaging repo).
+
+## Decided
+
+| Question | Decision |
+| --- | --- |
+| Policies | Only Node plugins (in-process or plugin hosts) can add policies; process plugins contribute tools, context and events |
+
+## Changelog
+
+| Date | Area | Change |
+| --- | --- | --- |
+| 2026-11-29 | Plan | Split from the combined plan: this file is the harness part; training ops moved to the trainer repo (`docs/OPS_PLAN.md`). Architecture diagram redrawn in Mermaid. Application plugin rows dropped from Shipped plugins. |
+| 2026-11-26 | Harness | Approval card gets "Allow all \<plugin>" (per session, every ACT tool of the plugin; APPROVE still asks). approval\_request carries owner; POST /approvals accepts scope: "plugin" and logs plugin. Guard honours per-session grants (tool or plugin) over always\_ask. Tests added (unit + UI scenario). Remaining-work and phase status updated; real Podman with egress and Azure verified by hand; discovery removed from this doc (own doc now). |
+| 2026-11-22 | Harness | Plugin capabilities (declared in plugin.json, checked on every k call, reported per plugin, operator grants). Explicit runtimes: inproc, host:\<group> (plugin host process with Node's permission model and only declared secrets) and process; egress proxy for out-of-process plugins; process protocol v2 with function handles and a Python SDK; untrusted content fenced for the model. New core plugin trajectory (viewer). npm run bundle (capability lint + bundled server). train-ops made async-safe and runs in its own host by default. New messaging repo with telegram and gmail plugins (tools, notify senders, Telegram replies answer ask\_user). Style test enabled and passing. |
+| 2026-11-22 | Plan | Plan doc restructured into the harness and training ops parts. The `ops` plugin split into `notify` and `guard` (platform) and `train-ops` (application). |
+| 2026-11-21 | Harness | UI-posted plugin events, `llm.complete` for process plugins (logged as `llm_call`), in-process restart host, versioned plugin dependencies; new plugins `discovery` and `sandbox-files`. |
+| 2026-11-19 | Harness | ACT fails closed; every model call logged as `request` (plus `tools` on change) and rebuildable; `agent.inject()` and `POST /sessions/:id/inject` queue watchdog wakes until the session is idle. |
+| 2026-11-18 | Harness | Sandbox contract made backend-agnostic: the host never writes into the sandbox; egress via a host allowlist proxy plus nftables. Readability pass: one statement per line, doc comments everywhere. |
+| 2026-11-15 | Harness | Plugin kernel done; existing features ported as plugins; sandbox plugins built (Podman tested through a stub only). |
+| 2026-11-14 | Plan | First version of the plan. |

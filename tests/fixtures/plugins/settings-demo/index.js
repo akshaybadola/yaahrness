@@ -12,7 +12,7 @@ export default {
     k.settings.effective(() => ({ count: 1, mode: 'a', limits: { max: 5 }, ...k.config }))
     k.http.route('GET', '/state', (req, res) => {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ config: k.config, model: process.env.DEMO_MODEL || null }))
+      res.end(JSON.stringify({ config: k.config, model: k.env('DEMO_MODEL') || null }))
     })
   },
 }

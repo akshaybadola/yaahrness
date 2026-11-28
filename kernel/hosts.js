@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.js'
 import { kernelMethods } from './remote.js'
+import { declared } from './caps.js'
 import { pluginEnv } from './sandboxenv.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -178,7 +179,7 @@ export class PluginHosts {
     const g = this.groups.get(group) || this.spawn(group)
     g.members.set(m.id, { id: m.id, k, manifest: m, config })
     const secrets = {}
-    for (const name of m.capabilities?.secrets || []) {
+    for (const name of declared(m, 'secrets') || []) {
       if (!name.includes('*') && process.env[name] !== undefined) {
         secrets[name] = process.env[name]
       }

@@ -115,6 +115,236 @@
         "label": "Container environment",
         "help": "{\"KEY\": \"value\"}"
       }
+    ],
+    "env": [
+      {
+        "key": "SANDBOX_IMAGE",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "Image the sandbox runs (build it with npm run sandbox:build). A value in this plugin's config tab wins over it.",
+        "placeholder": "localhost/chat-sandbox:latest"
+      },
+      {
+        "key": "SANDBOX_PODMAN",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "podman executable.",
+        "placeholder": "podman"
+      },
+      {
+        "key": "SANDBOX_WORKDIR",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "Absolute working folder inside the container. A value in this plugin's config tab wins over it.",
+        "placeholder": "/work"
+      },
+      {
+        "key": "SANDBOX_USER",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "podman --user. Empty: the image's USER. A value in this plugin's config tab wins over it.",
+        "placeholder": ""
+      },
+      {
+        "key": "SANDBOX_USERNS",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "podman --userns. Empty: podman's default (keep-id breaks the nft lockdown).",
+        "placeholder": ""
+      },
+      {
+        "key": "SANDBOX_INIT",
+        "type": "enum",
+        "group": "Sandbox: container",
+        "help": "PID 1: tini (in the image), podman (podman --init) or none. A value in this plugin's config tab wins over it.",
+        "values": [
+          "tini",
+          "podman",
+          "none"
+        ]
+      },
+      {
+        "key": "SANDBOX_READ_ONLY",
+        "type": "enum",
+        "group": "Sandbox: container",
+        "help": "1 = read-only root filesystem (default), 0 = writable.",
+        "values": [
+          "1",
+          "0"
+        ]
+      },
+      {
+        "key": "SANDBOX_TMPFS",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "tmpfs mount spec; empty disables it. A value in this plugin's config tab wins over it.",
+        "placeholder": "/tmp:rw,size=256m"
+      },
+      {
+        "key": "SANDBOX_RUN_ARGS",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "Extra podman run arguments (shell-style words). A value in this plugin's config tab wins over it.",
+        "placeholder": "--security-opt=no-new-privileges"
+      },
+      {
+        "key": "SANDBOX_ENV_FILE",
+        "type": "string",
+        "group": "Sandbox: container",
+        "help": "podman --env-file for the container (KEY=value lines). Default: <home>/sandbox.env when present.",
+        "placeholder": "/path/sandbox.env"
+      },
+      {
+        "key": "SANDBOX_WORKSPACE",
+        "type": "enum",
+        "group": "Sandbox: workspace",
+        "help": "Where the workdir lives: a named volume (default), a host folder (bind) or only the container (image). A value in this plugin's config tab wins over it.",
+        "values": [
+          "volume",
+          "bind",
+          "image"
+        ]
+      },
+      {
+        "key": "SANDBOX_DIR",
+        "type": "string",
+        "group": "Sandbox: workspace",
+        "help": "Host folder for bind workspaces (one subfolder per chat).",
+        "placeholder": "<home>/workspaces"
+      },
+      {
+        "key": "SANDBOX_VOLUME_OPTS",
+        "type": "string",
+        "group": "Sandbox: workspace",
+        "help": "Volume mount options, e.g. U (chown to --user) or Z (SELinux, bind).",
+        "placeholder": ""
+      },
+      {
+        "key": "SANDBOX_MAX_DIR_MB",
+        "type": "integer",
+        "group": "Sandbox: workspace",
+        "help": "Workspace size limit (MB).",
+        "placeholder": "500",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_TRACK_FILES",
+        "type": "enum",
+        "group": "Sandbox: workspace",
+        "help": "1 = list files changed by each run (download links in tool cards), 0 = off.",
+        "values": [
+          "1",
+          "0"
+        ]
+      },
+      {
+        "key": "SANDBOX_MEMORY",
+        "type": "string",
+        "group": "Sandbox: limits",
+        "help": "podman --memory. A value in this plugin's config tab wins over it.",
+        "placeholder": "2g"
+      },
+      {
+        "key": "SANDBOX_CPUS",
+        "type": "string",
+        "group": "Sandbox: limits",
+        "help": "podman --cpus. A value in this plugin's config tab wins over it.",
+        "placeholder": "2"
+      },
+      {
+        "key": "SANDBOX_PIDS",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "podman --pids-limit. A value in this plugin's config tab wins over it.",
+        "placeholder": "512",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_TIMEOUT_MS",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "Default time limit of one command (ms). A value in this plugin's config tab wins over it.",
+        "placeholder": "60000",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_MAX_TIMEOUT_MS",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "Largest time limit a tool call may ask for (ms). A value in this plugin's config tab wins over it.",
+        "placeholder": "600000",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_MAX_OUTPUT",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "Bytes of stdout and of stderr kept per command.",
+        "placeholder": "65536",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_MAX_READ_MB",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "Largest file read from the sandbox (MB).",
+        "placeholder": "20",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_IDLE_MIN",
+        "type": "integer",
+        "group": "Sandbox: limits",
+        "help": "Idle containers are stopped after this many minutes (files are kept).",
+        "placeholder": "30",
+        "min": 1
+      },
+      {
+        "key": "SANDBOX_NETWORK",
+        "type": "enum",
+        "group": "Sandbox: network",
+        "help": "auto (egress when sandbox-egress is on, else none), none, or egress (allowlist proxy). Never open. A value in this plugin's config tab wins over it.",
+        "values": [
+          "auto",
+          "none",
+          "egress"
+        ]
+      },
+      {
+        "key": "SANDBOX_EGRESS_NETWORK",
+        "type": "string",
+        "group": "Sandbox: network",
+        "help": "podman --network used when egress is on.",
+        "placeholder": "pasta"
+      },
+      {
+        "key": "SANDBOX_NSENTER",
+        "type": "string",
+        "group": "Sandbox: network",
+        "help": "nsenter executable (locks the container network down to the proxy).",
+        "placeholder": "nsenter"
+      },
+      {
+        "key": "SANDBOX_NFT",
+        "type": "string",
+        "group": "Sandbox: network",
+        "help": "nft executable used for that lockdown.",
+        "placeholder": "/usr/sbin/nft"
+      },
+      {
+        "key": "SANDBOX_BASE_IMAGE",
+        "type": "string",
+        "group": "Sandbox: image build",
+        "help": "npm run sandbox:build only: base image. A local image is used as-is.",
+        "placeholder": "docker.io/library/node:22-bookworm-slim"
+      },
+      {
+        "key": "SANDBOX_INSTALL",
+        "type": "string",
+        "group": "Sandbox: image build",
+        "help": "npm run sandbox:build only: all, none, or a comma list of apt,pip,npm.",
+        "placeholder": "all"
+      }
     ]
   },
   "engines": {
