@@ -7,6 +7,7 @@
  *   // [ { id: 'e1', seq: 1, role: 'user', content: 'hi' } ]
  */
 import { blobUrl } from './api.js'
+import { costOf } from './pricing.js'
 
 /**
  * Status of a tool message once its result arrived.
@@ -214,7 +215,7 @@ export function fold(events, live = {}, ext = new Set()) {
  *
  * @param {object[]} events  session log events
  * @returns {{last: object|null, totalIn: number, totalOut: number, totalCached: number,
- *   replies: number}}
+ *   replies: number, cost: number, unpriced: number}}
  */
 export function usageStats(events) {
   let last = null
@@ -222,8 +223,16 @@ export function usageStats(events) {
   let totalOut = 0
   let replies = 0
   let totalCached = 0
+  let cost = 0
+  let unpriced = 0 // replies whose model has no price (cost is then a lower bound)
   for (const e of events) {
     const p = e.payload
+    // side calls (summaries, plugins' llm.complete) cost money too, but are not "replies"
+    if (e.kind === 'llm_call' && p?.response?.usage) {
+      const c = costOf(p.request?.model, p.response.usage)
+      c == null ? unpriced++ : (cost += c)
+      continue
+    }
     if (e.kind !== 'assistant' || !p?.usage) {
       continue
     }
@@ -234,6 +243,8 @@ export function usageStats(events) {
     totalOut += out
     totalCached += u.prompt_tokens_details?.cached_tokens || 0
     replies++
+    const c = costOf(p.model, u)
+    c == null ? unpriced++ : (cost += c)
     const t = p.timing || {}
     const gen = t.server?.predicted_per_second
     last = {
@@ -250,5 +261,5 @@ export function usageStats(events) {
       window: p.context_window || null,
     }
   }
-  return { last, totalIn, totalOut, totalCached, replies }
+  return { last, totalIn, totalOut, totalCached, replies, cost, unpriced }
 }

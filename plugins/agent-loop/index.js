@@ -19,7 +19,7 @@ import { describeError } from '../../kernel/errors.js'
 
 /** Maximum model/tool round trips per run (a safety net against endless loops). */
 /** Default limit of tool steps per run (config `maxSteps`). */
-const MAX_STEPS = 12
+const MAX_STEPS = 50
 
 /**
  * Random id that ties streamed deltas to the assistant event logged afterwards.
@@ -629,9 +629,9 @@ export default {
      *   systemPrompt: string}}
      */
     function settingsOf(body, session) {
-      const last = k.log.latest(session, 'user')?.payload.settings || {}
       // layers: server defaults (plugin config) < latest message settings < per-session override
       // (an `agent-loop.settings` event) < this request
+      const { maxSteps: _stale, ...last } = k.log.latest(session, 'user')?.payload.settings || {}
       const override = k.log.latest(session, 'agent-loop.settings')?.payload || {}
       const d = k.config || {}
       const s = { ...last, ...override, ...(body.settings || {}) }

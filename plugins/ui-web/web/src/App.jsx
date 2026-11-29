@@ -52,6 +52,9 @@ const EMPTY_EXT = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolba
 /** Seconds with one decimal. */
 const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
 
+/** USD with precision that suits the amount: $0.0042, $0.37, $12.40. */
+const fmtUsd = (x) => `$${x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2)}`
+
 /**
  * One muted line above the input: last reply's tokens and timings, session totals, context use.
  *
@@ -93,6 +96,10 @@ function StatsLine({ stats }) {
       ? `context ${fmtTok(l.ctx)} / ${fmtTok(l.window)} (${Math.round((100 * l.ctx) / l.window)}%)`
       : `context ${fmtTok(l.ctx)}`,
   )
+  if (stats.cost || stats.unpriced) {
+    // "+" marks a lower bound: some calls used a model with no entry in pricing.js
+    parts.unshift(`cost ${fmtUsd(stats.cost)}${stats.unpriced ? '+' : ''}`)
+  }
   return <span>{parts.join(' · ')}</span>
 }
 
