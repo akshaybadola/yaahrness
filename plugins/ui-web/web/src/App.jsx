@@ -290,6 +290,83 @@ function Reasoning({ m, streaming }) {
  *
  * @param {object} props  `m` is the folded message (see events.js)
  */
+/**
+ * Per-session plugin switches in the sidebar: one checkbox per plugin that adds tools or system
+ * prompt blocks. Unchecked plugins are left out of the model's context from the next model call
+ * (stored as an `agent-loop.plugins` event, so it is per session and survives reloads).
+ *
+ * @param {{session: string|null, version: number, running: boolean, onNotice: Function}} props
+ *   version: seq of the session's newest `agent-loop.plugins` event (refetch when it changes)
+ */
+function SessionPlugins({ session, version, running, onNotice }) {
+  const [list, setList] = useState(null)
+  const [open, setOpen] = useState(() => load(KEYS.pluginsOpen, false))
+  useEffect(() => {
+    setList(null)
+    if (!session) {
+      return
+    }
+    let gone = false
+    api
+      .sessionPlugins(session)
+      .then((r) => !gone && setList(r.plugins))
+      .catch(() => !gone && setList([]))
+    return () => {
+      gone = true
+    }
+  }, [session, version])
+  if (!session || !list?.length) {
+    return null
+  }
+  const off = list.filter((p) => !p.enabled).map((p) => p.id)
+
+  /** Flip one plugin and post the new disabled list. */
+  const toggle = (id) => {
+    const next = off.includes(id) ? off.filter((x) => x !== id) : [...off, id]
+    setList((l) => l.map((p) => (p.id === id ? { ...p, enabled: !next.includes(id) } : p)))
+    api.setSessionPlugins(session, next).catch((e) => onNotice(e.message))
+  }
+
+  return (
+    <div className="session-plugins">
+      <button
+        className="ghost head"
+        onClick={() => {
+          setOpen(!open)
+          save(KEYS.pluginsOpen, !open)
+        }}
+        title="Plugins whose tools and instructions the model sees in this chat"
+      >
+        {open ? '▾' : '▸'} Plugins
+        <span className="muted">
+          {' '}
+          {list.length - off.length}/{list.length}
+        </span>
+      </button>
+      {open && (
+        <div className="rows">
+          {list.map((p) => (
+            <label
+              key={p.id}
+              title={[
+                p.tools.length ? `tools: ${p.tools.join(', ')}` : '',
+                p.context.length ? `context: ${p.context.join(', ')}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n')}
+            >
+              <input type="checkbox" checked={p.enabled} onChange={() => toggle(p.id)} />
+              <span className="name">{p.id}</span>
+              <span className="muted count">{p.tools.length || ''}</span>
+            </label>
+          ))}
+          {running && <div className="muted note">Applies from the next model call</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 const Message = memo(function Message({
   m,
   isLast,
@@ -1299,6 +1376,10 @@ export default function App() {
   } = useSession(known ? activeId : null)
   const messages = useMemo(() => fold(events, live, ext), [events, live, ext])
   const stats = useMemo(() => usageStats(events), [events])
+  const pluginsVersion = useMemo(
+    () => events.findLast((e) => e.kind === 'agent-loop.plugins')?.seq ?? 0,
+    [events],
+  )
 
   // per-session settings: the session's own (log, or a just-posted change) over browser defaults
   const stored = useMemo(() => sessionSettingsOf(events), [events])
@@ -1767,33 +1848,48 @@ export default function App() {
               </div>
             ))}
           </div>
-          {ext.links.length > 0 && (
-            <div className="links">
-              {ext.links.map((l) => (
-                <a key={l.href} href={l.href} target="_blank" rel="noreferrer">
-                  {l.title}
-                </a>
-              ))}
-            </div>
-          )}
           <div className="foot">
+            <SessionPlugins
+              session={known ? activeId : null}
+              version={pluginsVersion}
+              running={running}
+              onNotice={setNotice}
+            />
             <button className="ghost" onClick={() => setShowSettings(true)}>
               ⚙ Settings
             </button>
-            <button
-              className="ghost"
-              onClick={() => fileRef.current?.click()}
-              title="Import chats from a JSON export"
-            >
-              ⬆ Import
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="application/json,.json"
-              hidden
-              onChange={onImport}
-            />
+            {ext.links.length > 0 && (
+              <div className="links">
+                {ext.links.map((l) => (
+                  <button
+                    key={l.href}
+                    type="button"
+                    class="ghost"
+                    onClick={() => window.open(l.href, '_blank', 'noopener,noreferrer')}
+                  >
+                    {l.title}
+                  </button>
+                  /* <a key={l.href} href={l.href} target="_blank" rel="noreferrer"> */
+                  /*   {l.title} */
+                  /* </a> */
+                ))}
+              </div>
+            )}
+            {/* NOTE: This should be in settings somewhere /*}
+            {/* <button */}
+            {/*   className="ghost" */}
+            {/*   onClick={() => fileRef.current?.click()} */}
+            {/*   title="Import chats from a JSON export" */}
+            {/* > */}
+            {/*   ⬆ Import */}
+            {/* </button> */}
+            {/* <input */}
+            {/*   ref={fileRef} */}
+            {/*   type="file" */}
+            {/*   accept="application/json,.json" */}
+            {/*   hidden */}
+            {/*   onChange={onImport} */}
+            {/* /> */}
           </div>
         </aside>
 

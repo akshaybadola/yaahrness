@@ -246,7 +246,7 @@ class Kernel {
    *
    * @param {string} session
    * @param {{tools?: boolean}} [opts]  false omits blocks that only make sense with tools
-   * @returns {{id: string, text: string}[]}
+   * @returns {{id: string, plugin: string, text: string}[]}
    */
   async collectContext(session, { tools = true } = {}) {
     const list = this.contexts
@@ -255,10 +255,10 @@ class Kernel {
     return Promise.all(
       list.map(async (c) => {
         try {
-          return { id: c.id, text: await c.system(session) }
+          return { id: c.id, plugin: c.plugin, text: await c.system(session) }
         } catch (e) {
           this.log.error(`context block "${c.id}" of "${c.plugin}" failed; it is left out`, e)
-          return { id: c.id, text: '' }
+          return { id: c.id, plugin: c.plugin, text: '' }
         }
       }),
     )
@@ -448,6 +448,14 @@ class Kernel {
         },
         /** Collect all context blocks for a session. */
         collect: (session, opts) => kernel.collectContext(session, opts),
+        /** List the registered context blocks `{id, plugin, order, requiresTools}` (not evaluated). */
+        list: () =>
+          kernel.contexts.map((c) => ({
+            id: c.id,
+            plugin: c.plugin,
+            order: c.order ?? 100,
+            requiresTools: !!c.requiresTools,
+          })),
       },
       services: {
         /** Publish a service under a name (one provider per name). */

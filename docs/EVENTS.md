@@ -25,6 +25,7 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `tool_result` | dispatcher | `{ call_id, ok, content, data?, truncated?, full_ref?, denied?, aborted?, interrupted?, duration_ms }` |
 | `llm_call` | kernel, for a process plugin's `llm.complete` | `{ purpose, request: {provider, model, effort, temperature, messages}, response: {content, usage} }` or `{ purpose, request, error }` — appended **after** the call; not rendered to the agent's model |
 | `<plugin>.<name>` posted by a UI | `POST /sessions/:id/events` (actor `user`) | any JSON object; only kinds a plugin accepted with `k.events.acceptUser` (or `userEvents` in a process plugin's `initialize` reply) |
+| `agent-loop.plugins` | UI (`POST /sessions/:id/events`, actor `user`) | `{ disabled:[plugin ids] }` — plugins switched off for this session (latest wins): their context blocks and tools leave the next `system`/`tools` events; calls to their tools get an error `tool_result` |
 | `summary` | agent-loop (rolling summaries, manual compact) | `{ upto, text, model, manual? }` — render uses `text` in place of every event with seq ≤ `upto` (the system prompt stays) |
 | `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |

@@ -172,7 +172,7 @@ Every plugin is configurable from any UI through a typed `settings` schema in it
 - **Where values live.** Behaviour goes in `harness.config.json` (`pluginDirs`, `plugins.enabled`, `plugins.config.<id>`). Credentials and endpoints go in `harness-data/harness.env` (mode 0600; the file wins over the shell). One source per key.
 - **Effective config.** Plugins report the values they run with (`k.settings.effective`, or `effectiveConfig` from a process plugin). UIs show them as placeholders. Other plugins can read them too: guard reads a plugin's `approvals` mode this way.
 - **Writes and restarts.** `PUT /config/plugins/:id` validates against the schema and writes atomically. `kernel/host.js` restarts the kernel in-process (`POST /config/restart`); requests during a restart wait.
-- **Three layers:** server default (plugin settings) → per-session override (a session event, e.g. `sandbox-files.rules`) → per call, within limits. Session settings (provider, model, effort, temperature, tools mode, system prompt) are per session; maxSteps is not yet.
+- **Three layers:** server default (plugin settings) → per-session override (a session event, e.g. `sandbox-files.rules`) → per call, within limits. Session settings (provider, model, effort, temperature, tools mode, system prompt) are per session; maxSteps is not yet. Enabled plugins can also be switched off per session (`agent-loop.plugins`, checkboxes under the chat list in ui-web): their tools and context blocks leave that session's system prompt and tool definitions.
 
 ## Shipped plugins
 
@@ -225,6 +225,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - [x] Trajectory viewer plugin.
 - [x] `npm run bundle`: capability lint and a bundled server for in-process plugins.
 - [x] Per-session "Allow all \<plugin>" on the approval card (for example "Allow all code-exec", "Allow all trainer"); it and "Always allow" also beat a plugin's `always_ask` mode in guard.
+- [x] Per-session plugin switches: a running session can drop or re-add enabled plugins' tools and system-prompt blocks (`agent-loop.plugins`).
 - [ ] `maxSteps` per session (the other session settings are done).
 - [ ] Verify Claude and other non-Azure providers against the real APIs.
 - [ ] Sandbox plugin hosts and process plugins (network namespace or bubblewrap) so the egress proxy and file limits cannot be bypassed.
@@ -249,6 +250,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-11-30 | Harness | Per-session plugin switches: `agent-loop.plugins` event, `GET /agent-loop/sessions/:id/plugins`, sidebar checkboxes in ui-web. Kernel: `k.context.list()`, `plugin` on collected blocks, dispatcher `unavailable` refusal. Test added. |
 | 2026-11-29 | Plan | Split from the combined plan: this file is the harness part; training ops moved to the trainer repo (`docs/OPS_PLAN.md`). Architecture diagram redrawn in Mermaid. Application plugin rows dropped from Shipped plugins. |
 | 2026-11-26 | Harness | Approval card gets "Allow all \<plugin>" (per session, every ACT tool of the plugin; APPROVE still asks). approval\_request carries owner; POST /approvals accepts scope: "plugin" and logs plugin. Guard honours per-session grants (tool or plugin) over always\_ask. Tests added (unit + UI scenario). Remaining-work and phase status updated; real Podman with egress and Azure verified by hand; discovery removed from this doc (own doc now). |
 | 2026-11-22 | Harness | Plugin capabilities (declared in plugin.json, checked on every k call, reported per plugin, operator grants). Explicit runtimes: inproc, host:\<group> (plugin host process with Node's permission model and only declared secrets) and process; egress proxy for out-of-process plugins; process protocol v2 with function handles and a Python SDK; untrusted content fenced for the model. New core plugin trajectory (viewer). npm run bundle (capability lint + bundled server). train-ops made async-safe and runs in its own host by default. New messaging repo with telegram and gmail plugins (tools, notify senders, Telegram replies answer ask\_user). Style test enabled and passing. |

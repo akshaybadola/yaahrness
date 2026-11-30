@@ -141,7 +141,9 @@ export class Tools {
    * Run one tool call end to end (log, validate, policies, approval, run, log the result).
    *
    * @param {string} sessionId
-   * @param {{id: string, name: string, args?: object, argsError?: string, argsRaw?: string}} call
+   * @param {{id: string, name: string, args?: object, argsError?: string, argsRaw?: string,
+   *   unavailable?: string}} call  `unavailable`: refuse without running (e.g. the tool's plugin is
+   *   off for this session); the reason is the result the model sees
    * @param {{actor?: string, signal?: AbortSignal, meta?: object}} [opts]
    * @returns {Promise<object>} the payload of the logged tool_result event
    */
@@ -219,6 +221,9 @@ export class Tools {
 
     if (call.argsError) {
       return finish({ isError: true, content: `Invalid tool arguments: ${call.argsError}` })
+    }
+    if (call.unavailable) {
+      return finish({ isError: true, content: call.unavailable })
     }
     if (!spec) {
       return finish({ isError: true, content: `Unknown tool "${call.name}"` })

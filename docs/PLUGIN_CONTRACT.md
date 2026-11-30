@@ -70,6 +70,7 @@ k.tools.register({
 k.tools.list()
 await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload
 ```
+A call with `unavailable: reason` is logged and refused with `reason` as the error result, without validation, policies or running (the agent loop uses it for tools of plugins switched off for the session).
 `ctx` = `{ session, callId, signal, actor, emit({stream,text}), kernel }`. `content` is what the **model** sees (truncated at
 16 000 chars; the full text goes to a blob, referenced by `full_ref`); `data` is for the UI/audit only.
 
@@ -85,6 +86,7 @@ triggers the approval flow (`approval_request` event → a human answers via `PO
 
 ### Context — `k.context.add({ id, system(session) → string, requiresTools?, order? })`
 Fragments appended to the system prompt by the agent loop (and logged as a `system` event, so the model's context stays reproducible from the log).
+`k.context.collect(session, {tools})` → `[{id, plugin, text}]`; `k.context.list()` → `[{id, plugin, order, requiresTools}]` without evaluating them. The agent loop leaves out blocks of plugins switched off for the session (`agent-loop.plugins`).
 
 ### Services — `k.services`
 `provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:

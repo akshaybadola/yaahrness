@@ -16,6 +16,7 @@ export const KEYS = {
   paneCollapsed: 'chatui.paneCollapsed.v1', // right side pane folded to its icon rail
   paneState: 'chatui.paneState.v1', // per chat: {active, props: {id: props}, saved: {id: state}}
   sideCollapsed: 'chatui.sideCollapsed.v1', // left chat list folded to its rail (desktop)
+  pluginsOpen: 'chatui.pluginsOpen.v1', // left sidebar: per-session plugin switches expanded
 }
 
 /**

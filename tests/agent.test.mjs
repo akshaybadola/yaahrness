@@ -293,3 +293,72 @@ test('agent: "allow all <plugin>" in ask mode covers every ACT tool of that plug
     await b.close()
   }
 })
+
+test('agent: per-session plugin switches hide context and tools, refuse calls, and stay per session', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    b.kernel.tools.register({ name: 'p_tool', description: 'd', tier: 'READ', run: () => 'P' }, 'p')
+    b.kernel.tools.register({ name: 'q_tool', description: 'd', tier: 'READ', run: () => 'Q' }, 'q')
+    b.kernel.contexts.push({ id: 'p-ctx', plugin: 'p', system: () => 'P-INSTRUCTIONS' })
+    const s = newSession(b)
+    const other = newSession(b)
+    const list = (await b.api('GET', `/agent-loop/sessions/${s}/plugins`)).json.plugins
+    assert.deepEqual(
+      list.find((p) => p.id === 'p'),
+      { id: 'p', enabled: true, tools: ['p_tool'], context: ['p-ctx'] },
+    )
+    assert.equal(
+      (
+        await b.api('POST', `/sessions/${s}/events`, {
+          kind: 'agent-loop.plugins',
+          payload: { disabled: 'p' },
+        })
+      ).status,
+      400,
+    )
+    assert.equal(
+      (
+        await b.api('POST', `/sessions/${s}/events`, {
+          kind: 'agent-loop.plugins',
+          payload: { disabled: ['p'] },
+        })
+      ).status,
+      200,
+    )
+    globalThis.__llm.script.push(tc('c1', 'p_tool', {}), { content: 'done' })
+    await send(b, s, 'go', { tools: 'auto', systemPrompt: 'S' })
+    await finished(b, s)
+    assert.doesNotMatch(events(b, s, 'system').at(-1).payload.text, /P-INSTRUCTIONS/)
+    const names = events(b, s, 'tools')
+      .at(-1)
+      .payload.tools.map((t) => t.function.name)
+    assert.ok(!names.includes('p_tool') && names.includes('q_tool'))
+    const r = events(b, s, 'tool_result').at(-1).payload
+    assert.equal(r.ok, false)
+    assert.match(r.content, /switched off for this session/)
+    assert.equal((await b.api('GET', `/agent-loop/sessions/${s}/plugins`)).json.disabled[0], 'p')
+
+    // another session is unaffected
+    globalThis.__llm.script.push({ content: 'hi' })
+    await send(b, other, 'x', { tools: 'auto', systemPrompt: 'S' })
+    await finished(b, other)
+    assert.match(events(b, other, 'system').at(-1).payload.text, /P-INSTRUCTIONS/)
+
+    // switching back on restores both on the next run
+    await b.api('POST', `/sessions/${s}/events`, {
+      kind: 'agent-loop.plugins',
+      payload: { disabled: [] },
+    })
+    globalThis.__llm.script.push({ content: 'ok' })
+    await send(b, s, 'again', { tools: 'auto', systemPrompt: 'S' })
+    await finished(b, s)
+    assert.match(events(b, s, 'system').at(-1).payload.text, /P-INSTRUCTIONS/)
+    assert.ok(
+      events(b, s, 'tools')
+        .at(-1)
+        .payload.tools.some((t) => t.function.name === 'p_tool'),
+    )
+  } finally {
+    await b.close()
+  }
+})

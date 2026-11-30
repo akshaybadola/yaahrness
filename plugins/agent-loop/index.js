@@ -89,16 +89,41 @@ export default {
     const status = (session, state, extra) => k.events.emit(session, 'run', { state, ...extra })
 
     /**
-     * Make sure the log holds the current system prompt (user prompt + plugin context blocks).
-     * A new `system` event is appended only when the text changed.
+     * Plugins switched off for one session: the newest `agent-loop.plugins` event (latest wins).
+     * Their context blocks and tools are left out of the model's context; a call to one of their
+     * tools is refused by the dispatcher (still logged).
+     *
+     * @param {string} session
+     * @returns {Set<string>} plugin ids
+     */
+    function disabledPlugins(session) {
+      return new Set(k.log.latest(session, 'agent-loop.plugins')?.payload.disabled || [])
+    }
+
+    /**
+     * Tools the model may use in this session (tools of session-disabled plugins left out).
+     *
+     * @param {string} session
+     * @returns {object[]} specs from `k.tools.list()`
+     */
+    function activeTools(session) {
+      const off = disabledPlugins(session)
+      return k.tools.list().filter((tool) => !off.has(tool.owner))
+    }
+
+    /**
+     * Make sure the log holds the current system prompt (user prompt + plugin context blocks of
+     * the plugins on for this session). A new `system` event is appended only when the text changed.
      *
      * @param {string} session
      * @param {object} settings
      * @returns {Promise<boolean>} whether tools are enabled for this run
      */
     async function ensureSystem(session, settings) {
-      const toolsOn = settings.tools !== 'off' && k.tools.list().length > 0
-      const context = await k.context.collect(session, { tools: toolsOn })
+      const off = disabledPlugins(session)
+      const toolsOn = settings.tools !== 'off' && activeTools(session).length > 0
+      const all = await k.context.collect(session, { tools: toolsOn })
+      const context = all.filter((c) => !off.has(c.plugin))
       const text = [String(settings.systemPrompt || '').trim(), ...context.map((c) => c.text)]
         .filter(Boolean)
         .join('\n\n')
@@ -113,10 +138,11 @@ export default {
     /**
      * Tool definitions in the OpenAI function format.
      *
+     * @param {string} session
      * @returns {object[]}
      */
-    function toolDefinitions() {
-      return k.tools.list().map((tool) => ({
+    function toolDefinitions(session) {
+      return activeTools(session).map((tool) => ({
         type: 'function',
         function: { name: tool.name, description: tool.description, parameters: tool.parameters },
       }))
@@ -124,13 +150,14 @@ export default {
 
     /**
      * Make sure the log holds the tool definitions offered to the model. A `tools` event is
-     * appended only when they changed (a plugin was enabled, upgraded or removed).
+     * appended only when they changed (a plugin was enabled, upgraded, removed, or switched on or
+     * off for this session).
      *
      * @param {string} session
      * @returns {object[]} the definitions
      */
     function ensureTools(session) {
-      const tools = toolDefinitions()
+      const tools = toolDefinitions(session)
       const hash = crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex')
       if (k.log.latest(session, 'tools')?.payload.hash !== hash) {
         k.log.append(session, 'tools', { hash, tools }, { actor: 'system' })
@@ -264,9 +291,18 @@ export default {
      * @param {AbortSignal} signal
      */
     async function runTools(session, parsed, signal) {
+      const off = disabledPlugins(session)
+      const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
       for (const call of parsed) {
         if (!signal.aborted) {
-          await k.tools.dispatch(session, call, { actor: 'agent', signal })
+          const owner = owners.get(call.name)
+          const refused = off.has(owner)
+            ? {
+                ...call,
+                unavailable: `Tool "${call.name}" is not available: plugin "${owner}" is switched off for this session.`,
+              }
+            : call
+          await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
         }
         const args = call.args ?? call.argsRaw
@@ -808,6 +844,48 @@ export default {
           throw new Error('maxSteps must be a positive integer')
         }
       },
+    })
+
+    // per-session plugin switches: {disabled: [plugin ids]} (latest wins), posted by UIs with
+    // POST /api/sessions/:id/events {kind: "agent-loop.plugins", payload}
+    k.events.acceptUser('agent-loop.plugins', {
+      /** Allow only {disabled: string[]}. */
+      validate(p) {
+        for (const key of Object.keys(p)) {
+          if (key !== 'disabled') {
+            throw new Error(`unknown key ${key}`)
+          }
+        }
+        if (!Array.isArray(p.disabled) || !p.disabled.every((x) => typeof x === 'string')) {
+          throw new Error('disabled must be a list of plugin ids')
+        }
+        if (p.disabled.includes(k.id)) {
+          throw new Error(`${k.id} cannot be switched off`)
+        }
+      },
+    })
+
+    // GET -> plugins that add to the model's context (tools or system prompt blocks), and whether
+    // each is on for this session: {plugins: [{id, enabled, tools: [names], context: [ids]}]}
+    k.http.route('GET', '/sessions/:id/plugins', async (req, res, { params }) => {
+      const session = ensure(params.id)
+      const off = disabledPlugins(session.id)
+      const byId = new Map()
+      /** Entry for one plugin id. */
+      const entry = (id) => {
+        if (!byId.has(id)) {
+          byId.set(id, { id, enabled: !off.has(id), tools: [], context: [] })
+        }
+        return byId.get(id)
+      }
+      for (const tool of k.tools.list()) {
+        entry(tool.owner).tools.push(tool.name)
+      }
+      for (const c of await k.context.list()) {
+        entry(c.plugin).context.push(c.id)
+      }
+      const plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+      sendJson(res, 200, { plugins, disabled: [...off] })
     })
 
     // GET ?seq=N -> dry replay: the request logged at seq, rebuilt from the log alone

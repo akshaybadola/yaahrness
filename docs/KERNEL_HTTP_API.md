@@ -36,6 +36,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `POST /agent-loop/sessions/:id/wake` `{settings?}` | token | agent-loop — run without a new user message |
 | `POST /agent-loop/sessions/:id/stop` | token | agent-loop — abort the run (kills the sandbox container) |
 | `GET /agent-loop/sessions/:id/status` | none | agent-loop — `{running}` |
+| `GET /agent-loop/sessions/:id/plugins` | none | agent-loop — plugins adding tools or context and whether each is on for this session `{plugins:[{id,enabled,tools,context}], disabled}`; switch with `POST /sessions/:id/events {kind:"agent-loop.plugins", payload:{disabled:[ids]}}` |
 | `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
 | `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
 | `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |

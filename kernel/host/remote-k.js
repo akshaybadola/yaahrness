@@ -5,7 +5,7 @@
  * run unchanged in either place.
  *
  * Differences from the in-process `k`:
- *   - `services.get/optional/has`, `log.*`, `tools.list/dispatch`, `context.collect` return Promises;
+ *   - `services.get/optional/has`, `log.*`, `tools.list/dispatch`, `context.collect/list` return Promises;
  *     service methods are async.
  *   - tool `run(args, ctx)` gets `ctx = {session, callId, actor, signal, emit}`; policies get
  *     `{session, call, spec, actor}` (no `kernel`).
@@ -114,6 +114,7 @@ export function remoteK(peer, init, state) {
     context: {
       add: (c) => reg('context.add', c),
       collect: (session, opts) => call('context.collect', session, opts),
+      list: () => call('context.list'),
     },
     services: {
       provide: (name, impl) => reg('services.provide', name, impl),

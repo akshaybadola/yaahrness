@@ -100,6 +100,12 @@ export const getEvents = (id, since = 0) =>
 export const postEvent = (id, kind, payload) =>
   post(`/api/sessions/${id}/events`, { kind, payload })
 
+/** Plugins that add tools or context, and whether each is on for a session (agent-loop). */
+export const sessionPlugins = (id) => fetch(`/api/agent-loop/sessions/${id}/plugins`).then(json)
+
+/** Switch plugins off for one session ({disabled: [ids]}; the latest wins). */
+export const setSessionPlugins = (id, disabled) => postEvent(id, 'agent-loop.plugins', { disabled })
+
 /** Fork a session at an event and return the new session id. */
 export const forkSession = (id, at, title) =>
   post(`/api/sessions/${id}/fork`, { at, title }).then((j) => j.id)

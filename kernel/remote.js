@@ -33,6 +33,7 @@ export const REMOTE_PATHS = new Set([
   'policy.add',
   'context.add',
   'context.collect',
+  'context.list',
   'services.provide',
   'services.get',
   'services.optional',

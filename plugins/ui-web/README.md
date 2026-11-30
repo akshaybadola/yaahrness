@@ -8,11 +8,13 @@ The browser UI (React + Vite, sources in `web/`). It is a client of the kernel H
 | routes | `ROOT /` | serves `dist/` (after `npm run build`) in standalone mode; under `npm run dev` Vite serves `web/` directly |
 | | `GET /api/ui-web/search?q=&limit=` | token. sessions whose title or a user/assistant message contains every term → `{results:[{id, title, updated, hits:[{seq, kind, snippet}]}]}` (forks: own events only) |
 | | `POST /api/ui-web/import` | token. `{conversations:[…]}` (old localStorage chats / export files) → sessions; images become blobs |
-| consumes | `GET /api/hello`, `/sessions*`, `/stream`, `/approvals/:id`, `/blobs/:sha`, `/contributions`, `/assets/*`, `/api/agent-loop/sessions/:id/{message,wake,stop,compact,context}`, `/api/code-exec/file`, `/api/llm/config` | |
+| consumes | `GET /api/hello`, `/sessions*`, `/stream`, `/approvals/:id`, `/blobs/:sha`, `/contributions`, `/assets/*`, `/api/agent-loop/sessions/:id/{message,wake,stop,compact,context,plugins}`, `/api/code-exec/file`, `/api/llm/config` | |
 | consumes (extension points) | `ui.renderer`, `ui.panel`, `ui.toolcard`, `ui.toolbar`, `ui.link` | dynamic `import()` of plugin modules (docs/UI_CONTRACT.md): chat blocks for custom event kinds (grouped by `foldKey`), side-pane panels, parts of tool cards, composer buttons, sidebar links. Modules get `ctx.api` (`extensions.js`) |
 | ephemeral (consumed) | `ui.open` | `{panel, props}`: opens a side-pane panel |
 | tools / services / policies / context / events / lifecycle | – | |
 | files | `web/src/*` (sources), `dist/` (build output) | |
+
+Plugins (under the chat list) = per-session checkboxes for plugins that add tools or context; posts `agent-loop.plugins` `{disabled}` and applies from the next model call.
 
 Regenerate = fork at the user message + wake. Stop = `POST …/stop`. Approve/deny/Always allow = `POST /api/approvals/:callId`.
 
