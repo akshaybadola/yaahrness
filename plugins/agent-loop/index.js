@@ -214,6 +214,8 @@ export default {
           messages,
           tools,
           signal,
+          // rate limits / transient errors: the UI shows "retrying in N s" (ephemeral, not logged)
+          onRetry: (info) => k.events.emit(session, 'retry', { stream: reply.streamId, ...info }),
         })
         for await (const delta of stream) {
           if (delta.toolCalls) {
@@ -381,7 +383,12 @@ export default {
       ]
       let text = ''
       let usage
-      for await (const delta of llm.stream({ ...paramsOf(settings), messages: ask, signal })) {
+      for await (const delta of llm.stream({
+        ...paramsOf(settings),
+        messages: ask,
+        signal,
+        onRetry: (info) => k.events.emit(session, 'retry', info),
+      })) {
         if (delta.toolCalls) {
           usage = delta.usage
         } else {
@@ -981,10 +988,13 @@ export default {
       sendJson(res, 200, { ok: true, text: item.payload.text })
     })
 
-    k.lifecycle.on('session.deleted', (id) => {
+    /** Drop a session's queues and stop its run (deleted or archived). */
+    const forget = (id) => {
       queues.delete(id)
       userQueues.delete(id)
       agent.stop(id)
-    })
+    }
+    k.lifecycle.on('session.deleted', forget)
+    k.lifecycle.on('session.archived', forget)
   },
 }

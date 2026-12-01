@@ -198,6 +198,10 @@ header .model {
   display: flex;
 }
 
+.retry-note {
+  font-size: 12px;
+  margin-top: 4px;
+}
 .messages-wrap {
   flex: 1;
   min-height: 0;
@@ -1284,6 +1288,15 @@ aside .session-plugins .name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+aside .session-plugins .archived-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+}
+aside .session-plugins .archived-item button {
+  padding: 0 4px;
 }
 aside .session-plugins .note {
   padding: 2px 8px;

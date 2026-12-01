@@ -71,7 +71,8 @@
       "emit": [
         "run",
         "delta",
-        "queue"
+        "queue",
+        "retry"
       ],
       "user": [
         "agent-loop.settings",
@@ -92,7 +93,8 @@
       "routes": true
     },
     "lifecycle": [
-      "session.deleted"
+      "session.deleted",
+      "session.archived"
     ]
   }
 }

@@ -110,6 +110,8 @@ export default {
       },
     })
     k.lifecycle.on('session.deleted', (id) => engine.destroy(id))
+    // archived: stop the container, keep the workspace for a restore
+    k.lifecycle.on('session.archived', (id) => engine.release(id))
     // a fork continues from the parent's CURRENT workspace (a copy, not the state at the fork point)
     k.lifecycle.on('session.forked', (parent, child) => engine.fork(parent, child))
     engine.cleanupStale().catch(() => {})

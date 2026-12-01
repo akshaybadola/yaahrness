@@ -408,7 +408,8 @@
   "capabilities": {
     "lifecycle": [
       "session.deleted",
-      "session.forked"
+      "session.forked",
+      "session.archived"
     ],
     "exec": true,
     "secrets": [

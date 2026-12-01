@@ -7,6 +7,8 @@
  */
 import test from 'node:test'
 import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
 
@@ -213,6 +215,53 @@ test('ui-web import turns old localStorage chats into sessions (images -> blobs)
     assert.ok(ev.find((e) => e.kind === 'user').payload.images[0].blob)
     assert.equal(ev.find((e) => e.kind === 'assistant').payload.text, 'hi there')
     assert.equal((await b.api('POST', '/ui-web/import', { conversations: 'x' })).status, 400)
+  } finally {
+    await b.close()
+  }
+})
+
+test('archive: move to sessions/archive, list, restore, forks, delete for good', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const hooks = []
+    b.kernel.lifecycle.set('session.archived', [{ plugin: 't', fn: (id) => hooks.push(['a', id]) }])
+    b.kernel.lifecycle.set('session.restored', [{ plugin: 't', fn: (id) => hooks.push(['r', id]) }])
+    b.kernel.lifecycle.set('session.deleted', [{ plugin: 't', fn: (id) => hooks.push(['d', id]) }])
+    const id = (await b.api('POST', '/sessions', { title: 'keep me' })).json.id
+    const e = b.kernel.store.open(id).append('user', { text: 'hi' }, { actor: 'user' })
+    const f = (await b.api('POST', `/sessions/${id}/fork`, { at: e.seq })).json.id
+    const dir = path.join(b.home, 'sessions')
+    assert.equal((await b.api('POST', `/sessions/${id}/archive`)).status, 409) // live fork
+    assert.equal((await b.api('POST', `/sessions/${f}/archive`)).status, 200)
+    assert.equal((await b.api('POST', `/sessions/${id}/archive`)).status, 200)
+    assert.ok(fs.existsSync(path.join(dir, 'archive', `${id}.jsonl`)))
+    assert.ok(!fs.existsSync(path.join(dir, `${id}.jsonl`)))
+    assert.equal((await b.api('GET', `/sessions/${id}`)).status, 404)
+    assert.ok(!(await b.api('GET', '/sessions')).json.sessions.some((s) => s.id === id))
+    const arch = (await b.api('GET', '/archive')).json.sessions
+    assert.deepEqual(arch.map((s) => s.id).sort(), [id, f].sort())
+    assert.equal(arch.find((s) => s.id === id).title, 'keep me')
+    assert.equal(
+      (await b.api('POST', '/archive/x/restore', undefined, { token: 'bad' })).status,
+      403,
+    )
+    assert.equal((await b.api('POST', `/archive/${f}/restore`)).status, 409) // parent archived
+    assert.equal((await b.api('DELETE', `/archive/${id}`)).status, 409) // archived fork needs it
+    assert.equal((await b.api('POST', `/archive/${id}/restore`)).status, 200)
+    assert.equal((await b.api('POST', `/archive/${f}/restore`)).status, 200)
+    assert.equal(b.kernel.store.open(f).readAll().at(-1).payload.text, 'hi') // fork prefix intact
+    assert.equal((await b.api('POST', `/sessions/${f}/archive`)).status, 200)
+    assert.equal((await b.api('DELETE', `/archive/${f}`)).status, 200)
+    assert.equal((await b.api('DELETE', `/archive/${f}`)).status, 404)
+    assert.deepEqual((await b.api('GET', '/archive')).json.sessions, [])
+    assert.deepEqual(hooks, [
+      ['a', f],
+      ['a', id],
+      ['r', id],
+      ['r', f],
+      ['a', f],
+      ['d', f],
+    ])
   } finally {
     await b.close()
   }

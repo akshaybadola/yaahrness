@@ -12,7 +12,14 @@
  */
 import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { anthropicToOpenAI, responsesToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
+import {
+  anthropicToOpenAI,
+  responsesToOpenAI,
+  missing,
+  REQUIRED,
+  status,
+  upstream,
+} from './provider.js'
 // import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
 import { env, sendJson } from '../../kernel/util.js'
 import { describeError, wrapError } from '../../kernel/errors.js'
@@ -148,7 +155,16 @@ async function* stream(args) {
 let cfg = {}
 
 /** Streams raw provider chunks for one LLM call (no retries, no logging). */
-async function* rawStream({ provider, model, effort, temperature, messages, tools, signal }) {
+async function* rawStream({
+  provider,
+  model,
+  effort,
+  temperature,
+  messages,
+  tools,
+  signal,
+  onRetry,
+}) {
   if (!REQUIRED[provider]) {
     throw new Error(`Unknown provider "${provider}"`)
   }
@@ -174,7 +190,13 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
   const { url, headers, body, anthropic, responses } = upstream(provider, input)
   // const { url, headers, body, anthropic } = upstream(provider, input)
   const what = `${provider}${model ? ' ' + model : ''}, ${messages.length} messages${tools?.length ? `, ${tools.length} tools` : ''}`
-  const res = await postWithRetry(url, { headers, body: JSON.stringify(body), signal, what })
+  const res = await postWithRetry(url, {
+    headers,
+    body: JSON.stringify(body),
+    signal,
+    what,
+    onRetry: typeof onRetry === 'function' ? onRetry : undefined,
+  })
   if (!res.ok) {
     let detail = await res.text().catch(() => '')
     try {
@@ -207,10 +229,9 @@ async function* rawStream({ provider, model, effort, temperature, messages, tool
     return
   }
   let readable = Readable.fromWeb(res.body)
-  if (anthropic){
+  if (anthropic) {
     readable = readable.pipe(anthropicToOpenAI())
-  }
-  else if (responses){
+  } else if (responses) {
     readable = readable.pipe(responsesToOpenAI())
   }
   // if (anthropic) {
@@ -270,7 +291,83 @@ export const netSettings = () => ({
   headersTimeoutMs: Number(cfg.headersTimeoutMs) || 300_000,
   bodyTimeoutMs: Number(cfg.bodyTimeoutMs) || 300_000,
   retries: Number.isInteger(cfg.retries) ? cfg.retries : 2,
+  retries429: Number.isInteger(cfg.retries429) ? cfg.retries429 : 6,
+  retryBaseMs: Number(cfg.retryBaseMs) || 1000,
+  retryMaxMs: Number(cfg.retryMaxMs) || 60_000,
 })
+
+/**
+ * Parse a duration header value: plain seconds ("12", "0.5"), Go-style ("1m30s", "6m0s", "250ms").
+ *
+ * @param {string|null} v
+ * @returns {number|null} milliseconds
+ */
+export function parseDuration(v) {
+  if (v === null || v === undefined || v === '') {
+    return null
+  }
+  const s = String(v).trim()
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    return Number(s) * 1000
+  }
+  const m = s.match(
+    /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/,
+  )
+  if (!m || !m.slice(1).some(Boolean)) {
+    return null
+  }
+  const [h, min, sec, ms] = m.slice(1).map((x) => Number(x || 0))
+  return ((h * 60 + min) * 60 + sec) * 1000 + ms
+}
+
+/**
+ * How long the server asks us to wait, from `retry-after-ms`, `Retry-After` (seconds or an HTTP
+ * date) or, failing those, the `x-ratelimit-reset-requests/-tokens` headers (Azure, OpenAI).
+ *
+ * @param {{get: Function}} headers
+ * @param {number} [now]
+ * @returns {number|null} milliseconds (null when the server gave no hint)
+ */
+export function serverWait(headers, now = Date.now()) {
+  const ms = Number(headers.get('retry-after-ms'))
+  if (ms > 0) {
+    return ms
+  }
+  const ra = headers.get('retry-after')
+  if (ra) {
+    const secs = parseDuration(ra)
+    if (secs !== null && secs > 0) {
+      return secs
+    }
+    const date = Date.parse(ra)
+    if (!isNaN(date) && date > now) {
+      return date - now
+    }
+  }
+  const resets = ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens']
+    .map((h) => parseDuration(headers.get(h)))
+    .filter((x) => x > 0)
+  return resets.length ? Math.max(...resets) : null
+}
+
+/**
+ * Delay before retry number `attempt` (1-based): the server's hint plus a little jitter when it gave
+ * one, else "equal jitter" exponential backoff (half of min(max, base·3^(attempt-1)) plus a random
+ * part up to the other half), so parallel calls hitting the same limit spread out. Never above max.
+ *
+ * @param {number} attempt
+ * @param {{retryBaseMs: number, retryMaxMs: number}} n
+ * @param {number|null} hint  server wait (ms)
+ * @param {() => number} [random]
+ * @returns {number} milliseconds
+ */
+export function retryDelay(attempt, n, hint, random = Math.random) {
+  if (hint !== null && hint !== undefined && hint > 0) {
+    return Math.round(Math.min(hint + random() * Math.min(1000, 250 + hint * 0.1), n.retryMaxMs))
+  }
+  const cap = Math.min(n.retryMaxMs, n.retryBaseMs * 3 ** (attempt - 1))
+  return Math.round(cap / 2 + random() * (cap / 2))
+}
 
 /** The HTTP dispatcher: timeouts from config; honours HTTPS_PROXY / NO_PROXY when set. */
 function dispatcher() {
@@ -323,14 +420,22 @@ const sleep = (ms, signal) =>
  * @returns {Promise<Response>}
  * @throws {Error} with the cause chain, the attempts and a hint
  */
-export async function postWithRetry(url, { headers, body, signal, what }) {
+export async function postWithRetry(url, { headers, body, signal, what, onRetry }) {
   const n = netSettings()
   const u = new URL(url)
   const where = `${u.origin}${u.pathname}` // never log query strings (keys can live there)
   let lastErr
-  for (let attempt = 1; attempt <= n.retries + 1; attempt++) {
+  let tries429 = 0 // 429s have their own, larger budget
+  let triesOther = 0
+  /** Tell the caller (UI) we are waiting; never let its errors break the call. */
+  const notify = (info) => {
+    try {
+      onRetry?.(info)
+    } catch {}
+  }
+  for (let attempt = 1; ; attempt++) {
     const t0 = Date.now()
-    log.info(`POST ${where} (${what}) attempt ${attempt}/${n.retries + 1}`, { bytes: body.length })
+    log.info(`POST ${where} (${what}) attempt ${attempt}`, { bytes: body.length })
     try {
       const res = await undiciFetch(url, {
         method: 'POST',
@@ -340,11 +445,22 @@ export async function postWithRetry(url, { headers, body, signal, what }) {
         dispatcher: dispatcher(),
       })
       log.info(`HTTP ${res.status} from ${u.host} after ${Date.now() - t0} ms (${what})`)
-      if (RETRY_STATUS.has(res.status) && attempt <= n.retries) {
-        const after = Number(res.headers.get('retry-after')) * 1000
-        const wait = Math.min(after || 1000 * 3 ** (attempt - 1), 30_000)
+      const is429 = res.status === 429
+      const budget = is429 ? n.retries429 : n.retries
+      const used = is429 ? tries429 : triesOther
+      if (RETRY_STATUS.has(res.status) && used < budget) {
+        if (is429) {
+          tries429++
+        } else {
+          triesOther++
+        }
+        const hint = serverWait(res.headers)
+        const wait = retryDelay(used + 1, n, hint)
         const text = await res.text().catch(() => '')
-        log.warn(`retrying ${what} in ${wait} ms: HTTP ${res.status} ${text.slice(0, 300)}`)
+        log.warn(
+          `retrying ${what} in ${wait} ms (${is429 ? '429' : 'error'} retry ${used + 1}/${budget}${hint ? `, server asked ${hint} ms` : ''}): HTTP ${res.status} ${text.slice(0, 300)}`,
+        )
+        notify({ status: res.status, waitMs: wait, retry: used + 1, of: budget, hinted: !!hint })
         await sleep(wait, signal)
         continue
       }
@@ -355,10 +471,14 @@ export async function postWithRetry(url, { headers, body, signal, what }) {
       }
       lastErr = e
       log.warn(`attempt ${attempt} of ${what} failed after ${Date.now() - t0} ms`, e)
-      if (!RETRY_CODES.has(describeError(e).code) || attempt > n.retries) {
+      const code = describeError(e).code
+      if (!RETRY_CODES.has(code) || triesOther >= n.retries) {
         break
       }
-      await sleep(1000 * 3 ** (attempt - 1), signal)
+      triesOther++
+      const wait = retryDelay(triesOther, n, null)
+      notify({ code, waitMs: wait, retry: triesOther, of: n.retries, hinted: false })
+      await sleep(wait, signal)
     }
   }
   const err = wrapError(lastErr, `POST ${where} (${what}) failed`)

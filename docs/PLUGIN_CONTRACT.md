@@ -102,7 +102,7 @@ All routes sit behind the kernel's Host/Origin/Sec-Fetch-Site guard. `mountRoot(
 `<plugin>/<relDir>/*.{js,mjs,css,json,svg,png}` at `/api/assets/<id>/<file>`. Shipped point: `ui.renderer` (UI_CONTRACT.md).
 
 ### Lifecycle — `k.lifecycle.on(name, fn)`; `k.onStop(fn)`
-Hooks: `session.deleted(sessionId)` (awaited before the log is removed), `session.forked(parentId, childId)`. `onStop` runs at shutdown.
+Hooks: `session.deleted(sessionId)` (awaited before the log is removed; also for archived chats), `session.archived(sessionId)` (awaited before the log moves to `sessions/archive/`: stop work, keep files), `session.restored(sessionId)` (after it is live again), `session.forked(parentId, childId)`. `onStop` runs at shutdown.
 
 ## Capabilities (`capabilities` in plugin.json)
 Everything a plugin does through `k` is checked against its declaration and recorded per plugin:

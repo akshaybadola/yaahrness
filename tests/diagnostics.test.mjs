@@ -150,7 +150,7 @@ test('llm: a reset connection is retried before the first byte; HTTP errors name
     assert.equal(n, 2, 'one retry after the reset')
     const lines = b.kernel.logger.ring.filter((l) => l.scope === 'llm').map((l) => l.text)
     assert.ok(lines.some((t) => /attempt 1 of openai m, 1 messages failed/.test(t)))
-    assert.ok(lines.some((t) => /attempt 2\/3/.test(t)))
+    assert.ok(lines.some((t) => /\(openai m, 1 messages\) attempt 2\b/.test(t)))
   } finally {
     await b.close()
     flaky.close()
@@ -170,5 +170,105 @@ test('llm: a reset connection is retried before the first byte; HTTP errors name
   } finally {
     await c.close()
     bad.close()
+  }
+})
+
+test('llm: backoff — server hints (retry-after-ms, Retry-After, reset headers) and jittered exponential waits', async () => {
+  const { serverWait, retryDelay, parseDuration } = await import('../plugins/llm/index.js')
+  const H = (o) => ({ get: (k) => o[k] ?? null })
+  assert.equal(parseDuration('6m0s'), 360_000)
+  assert.equal(parseDuration('1.5s'), 1500)
+  assert.equal(parseDuration('250ms'), 250)
+  assert.equal(parseDuration('12'), 12_000)
+  assert.equal(parseDuration('soon'), null)
+  assert.equal(serverWait(H({ 'retry-after-ms': '1500', 'retry-after': '9' })), 1500)
+  assert.equal(serverWait(H({ 'retry-after': '7' })), 7000)
+  assert.equal(serverWait(H({ 'retry-after': new Date(10_000).toUTCString() }), 4000), 6000)
+  assert.equal(
+    serverWait(H({ 'x-ratelimit-reset-requests': '2s', 'x-ratelimit-reset-tokens': '20s' })),
+    20_000,
+  )
+  assert.equal(serverWait(H({ 'retry-after': '0' })), null)
+  const n = { retryBaseMs: 1000, retryMaxMs: 60_000 }
+  // equal jitter: between half and all of min(max, base*3^(n-1))
+  assert.equal(
+    retryDelay(1, n, null, () => 0),
+    500,
+  )
+  assert.equal(
+    retryDelay(1, n, null, () => 1),
+    1000,
+  )
+  assert.equal(
+    retryDelay(3, n, null, () => 0.5),
+    6750,
+  )
+  assert.equal(
+    retryDelay(9, n, null, () => 1),
+    60_000,
+  ) // capped
+  // a server hint wins, with a little jitter, capped at max
+  assert.equal(
+    retryDelay(1, n, 5000, () => 0),
+    5000,
+  )
+  assert.ok(retryDelay(1, n, 5000, () => 1) <= 5750)
+  assert.equal(
+    retryDelay(1, n, 600_000, () => 0),
+    60_000,
+  )
+})
+
+test('llm: 429s use their own retry count, follow retry-after-ms, and report each wait via onRetry', async () => {
+  let hits = 0
+  const srv = http.createServer((req, res) => {
+    req.resume()
+    hits++
+    if (hits <= 3) {
+      res.writeHead(429, { 'retry-after-ms': '40', 'content-type': 'application/json' })
+      res.end('{"error":{"message":"rate limited"}}')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  // error retries 0: only the separate 429 budget can carry this call
+  const b = await bootLlm(srv.address().port, { retries: 0, retries429: 3, retryMaxMs: 2000 })
+  try {
+    const llm = b.kernel.services.get('llm').impl
+    const seen = []
+    let text = ''
+    for await (const d of llm.stream({
+      provider: 'openai',
+      model: 'm',
+      messages: [{ role: 'user', content: 'hi' }],
+      onRetry: (i) => seen.push(i),
+    })) {
+      text += d.content || ''
+    }
+    assert.equal(text, 'ok')
+    assert.equal(hits, 4)
+    assert.deepEqual(
+      seen.map((s) => [s.status, s.retry, s.of, s.hinted]),
+      [
+        [429, 1, 3, true],
+        [429, 2, 3, true],
+        [429, 3, 3, true],
+      ],
+    )
+    assert.ok(seen.every((s) => s.waitMs >= 40 && s.waitMs < 1100))
+    // budget exhausted -> the 429 reaches the caller
+    hits = 0
+    const b2 = await bootLlm(srv.address().port, { retries429: 1 })
+    try {
+      assert.match((await callError(b2)).message, /HTTP 429/)
+      assert.equal(hits, 2)
+    } finally {
+      await b2.close()
+    }
+  } finally {
+    await b.close()
+    srv.close()
   }
 })

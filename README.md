@@ -1,11 +1,30 @@
-# chat-ui — a small plugin kernel with an agent, a sandbox and a web UI
+# yaahrness — yet another agent harness
 
-Everything is a plugin. The **kernel** (`kernel/`, ~4k lines of Node) is only: the append-only session log, the event bus,
-the tool dispatcher (tiers + policy + approval), the plugin loader and the HTTP/SSE API. The LLM provider, the agent loop,
-approvals, the Podman sandbox, the egress allowlist, code execution, file tools with access rules (`plugins/sandbox-files`), budgets/approval modes (`plugins/guard`), notifications (`plugins/notify`) and the web UI are plugins in `plugins/`.
-This repo ships core plugins only. Application plugins live in their own repos and are loaded via `pluginDirs`:
-the trainer and train-ops plugins ship in the trainer repo (`harness/plugins/`), and paper discovery in the
-discovery repo (its tests run against this repo: `REPO=<this repo> npm test` there).
+A small plugin kernel with an LLM agent, a Podman sandbox and a web UI. **Everything is a plugin.**
+The **kernel** (`kernel/`, ~5.7k lines of Node) is only: the append-only session log, the event bus, the tool
+dispatcher (tiers + policies + approval), the plugin loader and the HTTP/SSE API.
+
+Core plugins (`plugins/`):
+
+| plugin | what it does |
+|---|---|
+| `llm` | model providers (Azure OpenAI, OpenAI, Azure Anthropic); every call logged as `llm_call` |
+| `agent-loop` | the agent: system prompt from plugin context blocks, tool loop, queued/steering messages, send-now, per-session settings and **per-session plugin switches** |
+| `approvals` | asks before `ACT` tools (Ask / Auto / Always allow), always before `APPROVE` tools |
+| `sandbox-podman` | the `sandbox` service: rootless Podman, one container per chat, persistent workspace, read-only **data folders** per chat |
+| `sandbox-egress` | per-chat domain allowlist proxy (the agent can only *ask* for a domain) |
+| `code-exec` | `bash` / `run_code` in the sandbox |
+| `sandbox-files` | `fs_*` file tools with access rules and undo |
+| `sandbox-git` | git repos in and out of the sandbox: import a branch, export the agent's work as a reviewed bundle/patch, you apply it as a new branch |
+| `guard` | budgets and approval modes |
+| `notify` | notifications and questions to the user |
+| `trajectory` | any session as a timeline at `/api/trajectory/` |
+| `ui-web` | the React web UI (chats, archive, side panels, settings) |
+
+Application plugins live in their own repos and are loaded via `pluginDirs` (e.g. the trainer and train-ops plugins
+in the trainer repo's `harness/plugins/`, paper discovery in the discovery repo, whose tests run against this repo:
+`REPO=<this repo> npm test` there). Design principles and the changelog: `DESIGN.md`.
+
 UIs (web, Emacs) can post plugin-declared events with `POST /api/sessions/:id/events`. Process plugins with capability `llm` call models through the kernel (`llm.complete`, logged as `llm_call`).
 Every plugin declares its **capabilities** (events, sessions, tools, secrets, hosts, …); the kernel checks each `k` call
 against them and reports use per plugin (`GET /api/plugins/:id/capabilities`). Where a plugin runs is the operator's
@@ -13,7 +32,6 @@ explicit choice: Node plugins in-process (`inproc`, the default for this repo's 
 process (`host:<group>`, the default elsewhere: only declared secrets, Node permission model, egress proxy); process plugins
 (any language; `sdk/python/harness_plugin.py`) get the same limits. `npm run bundle` lints Node plugins for undeclared
 system access and bundles the in-process ones (`node dist-server/harness.mjs`; rebuild after moving the checkout).
-The `trajectory` plugin shows any session as a timeline at `/api/trajectory/`.
 **Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stderr,
 `harness-data/logs/harness.log` and `GET /api/logs?level=warn&scope=llm`. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
@@ -44,16 +62,23 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     #   then `npm run sandbox:check` tells you what that image is missing (details: plugins/sandbox-podman/README.md)
     npm run dev              # Vite + kernel at /api        (or: npm run build && npm start  → http://127.0.0.1:8787)
 
-State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `blobs/`, `workspaces/`, `plugins/<id>/`.
+State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `sessions/archive/*.jsonl` (archived chats: not loaded or listed; restore from the sidebar's Archived section or move the file back while the kernel is stopped), `blobs/`, `workspaces/`, `plugins/<id>/`.
+Deleting a chat deletes its log and workspace; archiving keeps both (the container is stopped).
 Old browser-stored chats are offered for import on first load.
 
 ## Configuration
-`harness.config.json` (copy `harness.config.example.json`): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`.
+`harness.config.json` (copy `harness.config.example.json`): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`, e.g.
+```json
+{ "plugins": { "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "sandbox-git", "ui-web"],
+               "config": { "sandbox-podman": { "mountRoots": [{ "name": "data", "path": "/mnt/data" }] },
+                           "sandbox-git":    { "roots":      [{ "name": "src",  "path": "~/src" }] } } } }
+```
 Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOSTS` (extra Host header values), `PORT`/`HOST` (`npm start`),
 `SANDBOX_*` (see `plugins/sandbox-podman/README.md`), `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`).
 
 ## Security model
 - **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.
+- **Host files**: nothing from the host is visible unless you allow it: read-only data folders only under `mountRoots` (sandbox-podman), git repos only under `roots` (sandbox-git), imported as a fresh single-branch clone without host config or hooks. Agent work comes back only as a bundle you apply yourself, as a new branch.
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
 - **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a per-process token for writes; files from the sandbox are served with a CSP sandbox.
@@ -61,13 +86,20 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)
-    tests/e2e/run-ui.sh                # browser end-to-end (Playwright + Chromium), mock LLM
+    bash tests/e2e/config-ui.sh        # browser check of the settings editor (Playwright + Chromium, throwaway root)
     REAL_PODMAN=1 npm run test:podman  # the same boundaries against real rootless Podman (isolation, timeout/stop, egress via unix socket)
     REAL_PODMAN=1 REAL_PODMAN_NET=1 npm run test:podman   # + one tiny HTTPS HEAD to pypi.org through the proxy
 The stub runs commands on the host without isolation: it tests the plumbing, not the sandbox. See "Not verified" in `docs/SANDBOX_CONTRACT.md`.
 
 ## Code style
 One statement per line, braces on every `if`/`for`/`while`, a doc comment on every named function and a header comment with an `Example:` in every module. `npm run format` applies prettier (JS) and black (Python); `npm run lint:style` checks all of it (formatting, comments, one statement per line).
+
+## Using the web UI
+- **Chats** (left sidebar): ✎ rename, ⤓ archive, ✕ delete; **Archived** (below the list) restores or deletes archived chats. Runs live on the server, so switching chats never stops one.
+- **Sending**: Enter sends; while the agent works it queues (read after the current tool step). **Ctrl/Cmd+Enter** (or ⚡ on a queued message) stops the current step and sends now.
+- **Plugins** (sidebar): per-chat checkboxes for plugins that add tools or system-prompt text; unchecked ones leave the model's context from the next call.
+- **Side pane**: files and PDFs opened from the chat, and plugin panels such as "Data & repos" (read-only data folders, git import/export). **Trajectories** (sidebar link) shows the chat as a timeline.
+- The chat follows new output until you scroll up; **↓** jumps back to the newest message.
 
 ## Configuration from the browser
 

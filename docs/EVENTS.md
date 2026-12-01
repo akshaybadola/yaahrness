@@ -54,6 +54,7 @@ Delivered as `event: ephemeral` with `{ session, type, data, ts }`:
 | `delta` | `{ stream, text, reasoning }` | agent-loop (streaming reply; the final `assistant` event has the same `stream`) |
 | `progress` | `{ call_id, stream:'stdout'\|'stderr', text }` | tool `ctx.emit` / process plugins |
 | `run` | `{ state:'started'\|'finished' }` | agent-loop |
+| `retry` | `{ stream?, status?, code?, waitMs, retry, of, hinted }` | agent-loop (the model call waits before another attempt: 429, 5xx, network) |
 
 ## Example
 A short session as it appears in `harness-data/sessions/<id>.jsonl` (one JSON object per line, trimmed):

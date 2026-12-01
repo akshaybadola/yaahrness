@@ -47,7 +47,11 @@ export function useSession(id) {
     /** Publish the ephemeral state to React. */
     function flush() {
       timer = 0
-      setLive({ progress: { ...liveRef.current.progress }, draft: liveRef.current.draft })
+      setLive({
+        progress: { ...liveRef.current.progress },
+        draft: liveRef.current.draft,
+        retry: liveRef.current.retry,
+      })
     }
 
     /** Publish soon (batches bursts of deltas into one render). */
@@ -65,6 +69,9 @@ export function useSession(id) {
       }
       eventsRef.current = [...eventsRef.current, event]
       setEvents(eventsRef.current)
+      if (event.kind === 'assistant' || event.kind === 'error') {
+        liveRef.current.retry = null
+      }
       if (event.kind === 'assistant' && liveRef.current.draft?.stream === event.payload.stream) {
         liveRef.current.draft = null
         schedule()
@@ -77,7 +84,12 @@ export function useSession(id) {
 
     /** Handle one ephemeral event: streamed text, tool output or run state. */
     function addEphemeral({ type, data }) {
-      if (type === 'delta') {
+      if (type === 'retry') {
+        // the model call is waiting before another attempt (429 / transient error)
+        liveRef.current.retry = { ...data, until: Date.now() + (data.waitMs || 0) }
+        schedule()
+      } else if (type === 'delta') {
+        liveRef.current.retry = null
         const current = liveRef.current.draft
         const draft =
           current?.stream === data.stream
@@ -107,6 +119,7 @@ export function useSession(id) {
       } else if (type === 'run') {
         setRunning(data.state === 'started')
         if (data.state === 'finished') {
+          liveRef.current.retry = null
           liveRef.current.draft = null
           schedule()
         }

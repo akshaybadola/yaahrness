@@ -970,9 +970,20 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
     }
   }
 
+  /**
+   * Stop a session's container but keep its files (archived chats).
+   *
+   * @param {string} session
+   */
+  async function release(session) {
+    lastUsed.delete(session)
+    await killContainer(session)
+  }
+
   return {
     capabilities,
     health,
+    release,
     exec,
     writeFile,
     readFile,

@@ -284,12 +284,121 @@ function Reasoning({ m, streaming }) {
   )
 }
 
+/** Archived chats in the sidebar (collapsed by default): restore one, or delete it for good.
+ *
+ * @param {{version: number, onRestored: Function, onNotice: Function}} props
+ *   version: bumped after archiving, to refetch
+ */
+function ArchivedChats({ version, onRestored, onNotice }) {
+  const [list, setList] = useState([])
+  const [open, setOpen] = useState(false)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    let gone = false
+    api
+      .archivedSessions()
+      .then((r) => !gone && setList(r.sessions || []))
+      .catch(() => !gone && setList([]))
+    return () => {
+      gone = true
+    }
+  }, [version, tick, open])
+  if (!list.length) {
+    return null
+  }
+
+  /** Run an action, then refetch. */
+  const act = async (fn, after) => {
+    try {
+      await fn()
+      setTick((t) => t + 1)
+      after?.()
+    } catch (e) {
+      onNotice(e.message)
+    }
+  }
+  return (
+    <div className="session-plugins archived">
+      <button className="ghost head" onClick={() => setOpen(!open)} title="Archived chats">
+        {open ? '▾' : '▸'} Archived Chats <span className="muted">({list.length})</span>
+      </button>
+      {open && (
+        <div className="rows">
+          {list.map((s) => (
+            <div
+              key={s.id}
+              className="archived-item"
+              title={new Date(s.updated * 1000).toLocaleString()}
+            >
+              <span className="name">
+                {s.fork ? '⑂ ' : ''}
+                {s.title}
+              </span>
+              <button
+                className="ghost"
+                title="Restore"
+                onClick={() =>
+                  act(
+                    () => api.restoreSession(s.id),
+                    () => onRestored(s.id),
+                  )
+                }
+              >
+                ↺
+              </button>
+              <button
+                className="ghost"
+                title="Delete for good (log and workspace)"
+                onClick={() =>
+                  window.confirm(`Delete "${s.title}" for good?`) &&
+                  act(() => api.deleteArchived(s.id))
+                }
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
  * One message in the list: user bubble, assistant bubble (reasoning, Markdown, copy/regenerate),
  * tool card, banner or plugin-rendered event.
  *
  * @param {object} props  `m` is the folded message (see events.js)
  */
+
+/**
+ * "Rate limited (HTTP 429) — retrying in 12 s (2/6)" under the waiting dots, counting down.
+ *
+ * @param {{r: {status?: number, code?: string, until: number, retry: number, of: number, hinted: boolean}}} props
+ */
+function RetryNote({ r }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(t)
+  }, [r])
+  const left = Math.max(0, Math.ceil((r.until - now) / 1000))
+  let why = `Network error (${r.code || 'connection'})`
+  if (r.status === 429) {
+    why = 'Rate limited (HTTP 429)'
+  } else if (r.status) {
+    why = `HTTP ${r.status} from the model endpoint`
+  }
+  return (
+    <div
+      className="muted retry-note"
+      title={r.hinted ? 'Wait time asked by the server' : 'Backoff with jitter'}
+    >
+      {why} — {left > 0 ? `retrying in ${left} s` : 'retrying…'} ({r.retry}/{r.of})
+    </div>
+  )
+}
+
 /**
  * Per-session plugin switches in the sidebar: one checkbox per plugin that adds tools or system
  * prompt blocks. Unchecked plugins are left out of the model's context from the next model call
@@ -1288,6 +1397,7 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState(null) // search hits, null = not searching
   const [jump, setJump] = useState(null) // seq to scroll to once the session has loaded
+  const [archivedVersion, setArchivedVersion] = useState(0)
   const scrollRef = useRef(null)
   const innerRef = useRef(null)
   const stickRef = useRef(true) // follow new output (off once the user scrolls up)
@@ -1709,6 +1819,22 @@ export default function App() {
     }
   }
 
+
+  /** Archive a session: it leaves the list (Archived section); a running one is stopped. */
+  async function archiveChat(id) {
+    try {
+      await api.archiveSession(id)
+    } catch (e) {
+      return setNotice(e.message)
+    }
+    await refreshSessions()
+    setArchivedVersion((v) => v + 1)
+    if (id === activeId) {
+      setActiveId(sessions.find((s) => s.id !== id)?.id ?? null)
+    }
+  }
+
+
   /** Rename a session (from the inline title editors). */
   async function renameChat(id, title) {
     try {
@@ -1867,6 +1993,14 @@ export default function App() {
               ))}
             </div>
           )}
+          <ArchivedChats
+              version={archivedVersion}
+              onRestored={async (id) => {
+                await refreshSessions()
+                setActiveId(id)
+              }}
+              onNotice={setNotice}
+            />
           <div className="list" hidden={!!results}>
             {sessions.map((s) => (
               <div
@@ -1898,6 +2032,16 @@ export default function App() {
                   title="Rename"
                 >
                   ✎
+                </button>
+                <button
+                  className="ghost"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    archiveChat(s.id)
+                  }}
+                  title="Archive (restore it from Archived below)"
+                >
+                  ⤓
                 </button>
                 <button
                   className="ghost"
@@ -2071,6 +2215,7 @@ export default function App() {
                   <div className="msg assistant">
                     <div className="bubble">
                       <Dots />
+                      {live.retry && <RetryNote r={live.retry} />}
                     </div>
                   </div>
                 )}

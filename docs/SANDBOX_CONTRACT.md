@@ -15,6 +15,7 @@ sandbox.readFile(session, relPath) → { data: Buffer, size, mime }   // throws 
 sandbox.listFiles(session, dir?)  → [{ path, size, mime }]
 sandbox.reset(session)            // stop processes, keep files
 sandbox.destroy(session)          // stop processes, delete files
+sandbox.release?(session)         // stop processes, keep files (archived chats; optional)
 sandbox.fork(from, to)            // copy a session's files (on session fork)
 ```
 Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);

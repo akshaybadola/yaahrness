@@ -7,6 +7,7 @@ A `sandbox` backend (contract: `docs/SANDBOX_CONTRACT.md`) on rootless Podman: o
 | provides (service) | `sandbox` | `capabilities, health, exec, writeFile, readFile, listFiles, reset, destroy, fork` (the contract) + `cleanupStale, stop, volumeName, hostDir` |
 | uses (service, optional) | `egress` | `egress.proxy()` → `{host, addr, port, env}`; this backend confines the container to it (pasta + nftables via nsenter, `firewall.js`) and kills the container if that fails. Without it (or `SANDBOX_NETWORK=none`) the container has **no network** |
 | lifecycle | `session.deleted` | destroys container + workspace |
+| | `session.archived` | stops the container, keeps the workspace (`engine.release`) |
 | | `session.forked` | copies the parent's current workspace to the child |
 | onStop | | kills and removes this process's containers |
 | user events | `sandbox-podman.mounts` | per-session read-only data folders `{mounts: [{root, path, as?}]}` (latest wins). `root` names an entry of the `mountRoots` setting; `path` is relative to it (realpath must stay inside: no `..`, no symlink escapes). Mounted at `<mountDir>/<as>:ro` (default `/data/<last path part>`); when the list changes the container is restarted on its next use (workspace files stay, processes do not). With data folders and `mountLabel: disable` (default) the container gets `--security-opt=label=disable`, so host files are never relabelled |

@@ -49,8 +49,33 @@
         "min": 0,
         "max": 10,
         "default": 2,
-        "label": "Retries before the first byte",
-        "help": "Connect/DNS/reset errors and HTTP 408/429/5xx; a started stream is never retried"
+        "label": "Retries on errors",
+        "help": "Connect/DNS/reset errors and HTTP 408/5xx (429 has its own count); a started stream is never retried"
+      },
+      {
+        "key": "retries429",
+        "type": "integer",
+        "min": 0,
+        "max": 30,
+        "default": 6,
+        "label": "Retries on HTTP 429",
+        "help": "Rate limits usually clear within a minute: with the defaults roughly 1, 3, 9, 27, 60, 60 s (or what the server asks via retry-after-ms / Retry-After / x-ratelimit-reset-*), with jitter"
+      },
+      {
+        "key": "retryBaseMs",
+        "type": "integer",
+        "min": 100,
+        "default": 1000,
+        "label": "Backoff base (ms)",
+        "help": "Retry n waits between half and all of min(max, base\u00b73^(n-1))"
+      },
+      {
+        "key": "retryMaxMs",
+        "type": "integer",
+        "min": 1000,
+        "default": 60000,
+        "label": "Backoff max (ms)",
+        "help": "Upper bound for one wait, also for server-asked waits"
       }
     ],
     "env": [
@@ -128,7 +153,7 @@
         "type": "string",
         "group": "OpenAI-compatible",
         "placeholder": "http://127.0.0.1:8000/v1",
-        "help": "Base URL of an OpenAI-compatible API (OpenAI, llama.cpp, vLLM…). A trailing /v1 is fine."
+        "help": "Base URL of an OpenAI-compatible API (OpenAI, llama.cpp, vLLM\u2026). A trailing /v1 is fine."
       },
       {
         "key": "OPENAI_API_KEY",

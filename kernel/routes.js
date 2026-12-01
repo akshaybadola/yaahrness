@@ -159,6 +159,46 @@ export function coreRoutes(k) {
       k.store.delete(s.id)
       sendJson(res, 200, { ok: true })
     }),
+    // archive: the log moves to sessions/archive/ (files, workspace and blobs are kept)
+    R('POST', '/sessions/:id/archive', async (req, res, { params }) => {
+      const s = sess(params.id)
+      if ([...k.store.sessions.values()].some((x) => x.fork?.parent === s.id)) {
+        return fail(res, 409, 'This session has forks; archive them first.')
+      }
+      await k.runLifecycle('session.archived', s.id)
+      k.store.archive(s.id)
+      sendJson(res, 200, { ok: true })
+    }),
+    R('GET', '/archive', (req, res) => sendJson(res, 200, { sessions: k.store.listArchived() })),
+    R('POST', '/archive/:id/restore', async (req, res, { params }) => {
+      let fork
+      try {
+        fork = k.store.archivedFork(params.id)
+      } catch {
+        return fail(res, 404, 'No such archived session')
+      }
+      if (fork && !k.store.open(fork.parent)) {
+        return fail(res, 409, `This chat is a fork of ${fork.parent}; restore that one first.`)
+      }
+      try {
+        k.store.unarchive(params.id)
+      } catch (e) {
+        return fail(res, 409, e.message)
+      }
+      await k.runLifecycle('session.restored', params.id)
+      sendJson(res, 200, { ok: true, id: params.id })
+    }),
+    R('DELETE', '/archive/:id', async (req, res, { params }) => {
+      if (!k.store.listArchived().some((x) => x.id === params.id)) {
+        return fail(res, 404, 'No such archived session')
+      }
+      if (k.store.listArchived().some((x) => x.fork?.parent === params.id)) {
+        return fail(res, 409, 'Archived forks of this chat need it; delete them first.')
+      }
+      await k.runLifecycle('session.deleted', params.id)
+      k.store.deleteArchived(params.id)
+      sendJson(res, 200, { ok: true })
+    }),
     R('POST', '/sessions/:id/title', async (req, res, { params, json }) => {
       const s = sess(params.id)
       const t = String((await json()).title || '')

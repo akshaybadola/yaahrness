@@ -16,6 +16,10 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `POST /sessions` `{title}` | token | create → `{id}` |
 | `GET /sessions/:id` | none | `{id,title,lastSeq,fork}` |
 | `DELETE /sessions/:id` | token | runs `session.deleted` hooks, deletes the log (409 if it has forks) |
+| `POST /sessions/:id/archive` | token | runs `session.archived` hooks, moves the log to `sessions/archive/` (workspace and blobs kept; 409 if it has live forks) |
+| `GET /archive` | none | archived sessions `{sessions:[{id,title,created,updated,lastSeq,fork}]}` (read from disk) |
+| `POST /archive/:id/restore` | token | moves it back and runs `session.restored` (409 if it is a fork of a session that is not live) |
+| `DELETE /archive/:id` | token | runs `session.deleted` hooks (workspace removed), deletes the archived log (409 if archived forks need it) |
 | `POST /sessions/:id/title` `{title}` | token | appends a `meta` event |
 | `GET /sessions/:id/events?since=N` | none | `{events, lastSeq}` along the branch |
 | `POST /sessions/:id/events` `{kind, payload}` | token | append a UI event of a kind some plugin accepted (`k.events.acceptUser`); actor `user`; 403 unknown kind, 400 bad payload (plugin validator), 413 > 1 MB → `{seq}` |

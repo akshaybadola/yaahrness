@@ -89,6 +89,18 @@ export const createSession = (title) => post('/api/sessions', { title }).then((j
 /** Delete a session. */
 export const deleteSession = (id) => post(`/api/sessions/${id}`, undefined, 'DELETE')
 
+/** Archive a session (its log moves to sessions/archive/; files are kept). */
+export const archiveSession = (id) => post(`/api/sessions/${id}/archive`)
+
+/** Archived sessions `{sessions: [...]}`. */
+export const archivedSessions = () => fetch('/api/archive').then(json)
+
+/** Make an archived session live again. */
+export const restoreSession = (id) => post(`/api/archive/${id}/restore`)
+
+/** Delete an archived session for good (log and workspace). */
+export const deleteArchived = (id) => post(`/api/archive/${id}`, undefined, 'DELETE')
+
 /** Change a session's title. */
 export const renameSession = (id, title) => post(`/api/sessions/${id}/title`, { title })
 

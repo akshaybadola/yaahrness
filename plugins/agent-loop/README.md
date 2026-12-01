@@ -23,8 +23,8 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 | context | – | **collects** fragments with `k.context.collect` and records the result as a `system` event whenever it changes |
 | tools | – | lists `k.tools.list()` for the model; dispatches via `k.tools.dispatch` |
 | events logged | `system`, `tools`, `request`, `user`, `assistant`, `meta` (title from first message), `tool_call`/`tool_result` (via dispatcher), `error`, `summary` and `llm_call` (rolling summaries) | |
-| ephemeral emitted | `run` (`started`/`finished`), `delta`, `queue` (`{items}` after every queue change) | |
-| lifecycle | `session.deleted` | stops a running agent |
+| ephemeral emitted | `run` (`started`/`finished`), `delta`, `queue` (`{items}` after every queue change), `retry` (`{stream?, status?, code?, waitMs, retry, of, hinted}` while a model call waits to retry) | |
+| lifecycle | `session.deleted`, `session.archived` | stops a running agent and drops its queues |
 | settings (per message) | `provider, model, effort, temperature, tools: off\|ask\|auto, systemPrompt, maxSteps` | layers: plugin config < latest message < `agent-loop.settings` < this request; recorded on the `user` event; `approvals` reads `tools` |
 | files | – | |
 

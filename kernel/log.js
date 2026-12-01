@@ -378,4 +378,116 @@ export class SessionStore extends EventEmitter {
     this.sessions.delete(id)
     return true
   }
+
+  /** Folder of archived session logs (`<dir>/archive`; not loaded, not listed). */
+  get archiveDir() {
+    return path.join(this.dir, 'archive')
+  }
+
+  /**
+   * Archive a session: move its log to `archive/` and drop it from the live sessions.
+   *
+   * @param {string} id
+   * @returns {boolean} false when it did not exist
+   */
+  archive(id) {
+    const s = this.open(id)
+    if (!s) {
+      return false
+    }
+    s.close()
+    fs.mkdirSync(this.archiveDir, { recursive: true, mode: 0o700 })
+    fs.renameSync(s.file, path.join(this.archiveDir, `${id}.jsonl`))
+    this.sessions.delete(id)
+    return true
+  }
+
+  /**
+   * Archived sessions, newest activity first (read from disk on each call).
+   *
+   * @returns {{id: string, title: string, created: number, updated: number, lastSeq: number, fork: object|null}[]}
+   */
+  listArchived() {
+    let files = []
+    try {
+      files = fs.readdirSync(this.archiveDir)
+    } catch {
+      return []
+    }
+    const out = []
+    for (const f of files) {
+      const id = f.replace(/\.jsonl$/, '')
+      if (!f.endsWith('.jsonl') || !ID_RE.test(id)) {
+        continue
+      }
+      try {
+        const s = new Session(this, id, path.join(this.archiveDir, f))._load()
+        out.push({
+          id,
+          title: s.title,
+          created: s.header?.ts ?? 0,
+          updated: s.events.at(-1)?.ts ?? 0,
+          lastSeq: s.lastSeq,
+          fork: s.fork,
+        })
+      } catch {
+        // unreadable file: skip it
+      }
+    }
+    return out.sort((a, b) => b.updated - a.updated)
+  }
+
+  /**
+   * Move an archived session back to the live sessions.
+   *
+   * @param {string} id
+   * @returns {Session}
+   * @throws {Error} unknown id, or a live session with that id exists
+   */
+  unarchive(id) {
+    if (!ID_RE.test(id)) {
+      throw new Error('invalid session id')
+    }
+    const from = path.join(this.archiveDir, `${id}.jsonl`)
+    const to = path.join(this.dir, `${id}.jsonl`)
+    if (!fs.existsSync(from)) {
+      throw new Error(`no archived session ${id}`)
+    }
+    if (this.sessions.has(id) || fs.existsSync(to)) {
+      throw new Error(`session ${id} already exists`)
+    }
+    fs.renameSync(from, to)
+    const s = new Session(this, id, to)._load()
+    this.sessions.set(id, s)
+    return s
+  }
+
+  /**
+   * The fork header of an archived session (null when not a fork), without loading it.
+   *
+   * @param {string} id
+   * @returns {{parent: string, at: number}|null}
+   */
+  archivedFork(id) {
+    const s = new Session(this, id, path.join(this.archiveDir, `${id}.jsonl`))._load()
+    return s.fork
+  }
+
+  /**
+   * Delete an archived session's log.
+   *
+   * @param {string} id
+   * @returns {boolean} false when it did not exist
+   */
+  deleteArchived(id) {
+    if (!ID_RE.test(id)) {
+      return false
+    }
+    const f = path.join(this.archiveDir, `${id}.jsonl`)
+    if (!fs.existsSync(f)) {
+      return false
+    }
+    fs.rmSync(f, { force: true })
+    return true
+  }
 }
