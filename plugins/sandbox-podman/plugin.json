@@ -102,6 +102,43 @@
         "label": "Stop idle containers after (ms)"
       },
       {
+        "key": "mountRoots",
+        "type": "list",
+        "label": "Data folder roots",
+        "help": "Host folders whose sub-folders users may mount read-only into a session's sandbox (at mountDir/<name>). Nothing outside these can be mounted.",
+        "item": {
+          "type": "object",
+          "fields": [
+            {
+              "key": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "key": "path",
+              "type": "string",
+              "required": true
+            }
+          ]
+        }
+      },
+      {
+        "key": "mountDir",
+        "type": "string",
+        "placeholder": "/data",
+        "label": "Data folders appear under"
+      },
+      {
+        "key": "mountLabel",
+        "type": "enum",
+        "values": [
+          "disable",
+          "keep"
+        ],
+        "label": "SELinux with data folders",
+        "help": "disable: --security-opt label=disable for containers with data folders (host files are never relabelled). keep: label them container_file_t yourself"
+      },
+      {
         "key": "runArgs",
         "type": "list",
         "item": {
@@ -300,6 +337,24 @@
         "min": 1
       },
       {
+        "key": "SANDBOX_MOUNT_DIR",
+        "type": "string",
+        "group": "Sandbox: data folders",
+        "placeholder": "/data",
+        "help": "Where read-only data folders appear in the sandbox"
+      },
+      {
+        "key": "SANDBOX_MOUNT_LABEL",
+        "type": "enum",
+        "values": [
+          "disable",
+          "keep"
+        ],
+        "group": "Sandbox: data folders",
+        "placeholder": "disable",
+        "help": "SELinux with data folders: disable = --security-opt label=disable; keep = you label the roots container_file_t"
+      },
+      {
         "key": "SANDBOX_NETWORK",
         "type": "enum",
         "group": "Sandbox: network",
@@ -358,6 +413,18 @@
     "exec": true,
     "secrets": [
       "SANDBOX_*"
-    ]
+    ],
+    "events": {
+      "user": [
+        "sandbox-podman.mounts"
+      ]
+    },
+    "sessions": [
+      "read"
+    ],
+    "http": {
+      "routes": true
+    },
+    "context": true
   }
 }

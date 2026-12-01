@@ -159,3 +159,47 @@ test('ui-web search: finds sessions by message text and title, needs the token',
     await b.close()
   }
 })
+
+test('queue: interrupt stops the current step; queued messages (oldest first) start a new run', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    b.kernel.tools.register(
+      {
+        name: 'forever',
+        description: 'd',
+        tier: 'READ',
+        run: (args, ctx) =>
+          new Promise((_, reject) =>
+            ctx.signal.addEventListener('abort', () => reject(new Error('aborted'))),
+          ),
+      },
+      'test',
+    )
+    const s = newSession(b)
+    globalThis.__llm.script.push(tc('c1', 'forever'), { content: 'got both' })
+    await send(b, s, { text: 'go', settings: { tools: 'auto' } })
+    await until(() => events(b, s, 'tool_call').length, 3000, 'tool call')
+    await send(b, s, { text: 'earlier', queue: true })
+    const now = await send(b, s, { text: 'now', interrupt: true })
+    assert.equal(now.status, 202)
+    assert.equal(now.json.interrupted, true)
+    await until(
+      () => events(b, s, 'assistant').some((e) => e.payload.text === 'got both'),
+      5000,
+      'reply',
+    )
+    await finished(b, s)
+    assert.deepEqual(
+      events(b, s, 'user').map((u) => u.payload.text),
+      ['go', 'earlier', 'now'],
+    )
+    const last = globalThis.__llm.requests.at(-1).messages.filter((m) => m.role === 'user')
+    assert.deepEqual(
+      last.slice(-2).map((m) => m.content),
+      ['earlier', 'now'],
+    )
+    assert.deepEqual((await status(b, s)).queued, [])
+  } finally {
+    await b.close()
+  }
+})

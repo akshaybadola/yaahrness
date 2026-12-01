@@ -800,7 +800,7 @@ function Composer({
    * Send the typed text and attached images, then clear the box. While the agent runs the message
    * is queued. A failed send hands the text back through `prefill`, so nothing has to be retyped.
    */
-  const submit = () => {
+  const submit = ({ interrupt = false } = {}) => {
     if (uploading) {
       return // wait until every file is in the sandbox
     }
@@ -818,7 +818,7 @@ function Composer({
       path: u.path,
       size: u.size,
     }))
-    onSend(text, images, [...meta, ...upMeta])
+    onSend(text, images, [...meta, ...upMeta], { interrupt: interrupt && streaming })
     setInput('')
     setImages([])
     setMeta([])
@@ -882,7 +882,8 @@ function Composer({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
-              submit()
+              // Ctrl/Cmd+Enter while the agent works: stop its current step and send now
+              submit({ interrupt: e.ctrlKey || e.metaKey })
             }
           }}
         />
@@ -1013,9 +1014,13 @@ function Composer({
           {(!streaming || input.trim() || images.length > 0) && (
             <button
               className="primary"
-              onClick={submit}
+              onClick={(e) => submit({ interrupt: e.ctrlKey || e.metaKey })}
               disabled={uploading || (!input.trim() && !images.length && !uploaded.length)}
-              title={streaming ? 'The agent reads it after its current step' : undefined}
+              title={
+                streaming
+                  ? 'The agent reads it after its current step. Ctrl+Enter (or Ctrl+click): stop the step and send now'
+                  : undefined
+              }
             >
               {streaming ? 'Queue' : 'Send'}
             </button>
@@ -1284,7 +1289,10 @@ export default function App() {
   const [results, setResults] = useState(null) // search hits, null = not searching
   const [jump, setJump] = useState(null) // seq to scroll to once the session has loaded
   const scrollRef = useRef(null)
-  const stickRef = useRef(true)
+  const innerRef = useRef(null)
+  const stickRef = useRef(true) // follow new output (off once the user scrolls up)
+  const lastTopRef = useRef(0)
+  const [atBottom, setAtBottom] = useState(true)
 
   const toolsAvailable = !!hello?.tools?.length
   const agentAvailable = !!hello?.plugins?.some(
@@ -1419,12 +1427,67 @@ export default function App() {
     !messages.some((m) => m.draft) &&
     !(last?.role === 'tool' && last.status === 'running')
 
+  /** Scroll the chat to the newest output and follow it again. */
+  const scrollToBottom = (smooth = false) => {
+    const el = scrollRef.current
+    stickRef.current = true
+    setAtBottom(true)
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+      lastTopRef.current = el.scrollTop
+    }
+  }
+
+  /**
+   * Scroll position changed (user or us). At the bottom → follow output; moved up while not at the
+   * bottom → the user is reading, stop following. Content growing never moves scrollTop, so only
+   * a real upward scroll (wheel, drag, keys, a search jump) turns following off.
+   */
+  const onMessagesScroll = (e) => {
+    const el = e.currentTarget
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (dist < 32) {
+      stickRef.current = true
+    } else if (el.scrollTop < lastTopRef.current - 2) {
+      stickRef.current = false
+    }
+    lastTopRef.current = el.scrollTop
+    const bottom = dist < 32
+    setAtBottom((v) => (v === bottom ? v : bottom))
+  }
+
   useEffect(() => {
     const el = scrollRef.current
     if (el && stickRef.current) {
       el.scrollTop = el.scrollHeight
+      lastTopRef.current = el.scrollTop
     }
-  }, [messages])
+  }, [messages, waiting])
+
+  // content that grows after render (streamed markdown, images, diagrams, plugin blocks, the
+  // composer shrinking the pane) keeps the view at the bottom while following
+  useEffect(() => {
+    const el = scrollRef.current
+    const inner = innerRef.current
+    if (!el || !inner || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current) {
+        el.scrollTop = el.scrollHeight
+        lastTopRef.current = el.scrollTop
+      }
+    })
+    ro.observe(inner)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // opening another chat starts at its newest message
+  useEffect(() => {
+    stickRef.current = true
+    setAtBottom(true)
+  }, [activeId])
 
   // a search hit was opened: scroll to the message and flash it
   useEffect(() => {
@@ -1487,7 +1550,7 @@ export default function App() {
    * Send a user message. Idle: it starts the agent. During a run: it is queued and the agent reads
    * it after its current tool step (or in the next run). A failed send puts the text back in the box.
    */
-  async function send(text, images = [], meta = []) {
+  async function send(text, images = [], meta = [], { interrupt = false } = {}) {
     if (!text && !images.length) {
       return
     }
@@ -1505,6 +1568,7 @@ export default function App() {
         ...(meta.length ? { meta } : {}),
         settings: currentSettings(),
         queue: true,
+        ...(interrupt ? { interrupt: true } : {}),
       })
       if (r.queued && !wasRunning) {
         setRunning(true)
@@ -1982,43 +2046,50 @@ export default function App() {
             </div>
           )}
 
-          <div
-            className="messages"
-            ref={scrollRef}
-            onScroll={(e) => {
-              const el = e.currentTarget
-              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-            }}
-          >
-            {messages.length
-              ? messages.map((m, i) => (
-                  <Message
-                    key={m.id}
-                    m={m}
-                    isLast={
-                      i === messages.length - 1 ||
-                      (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
-                    }
-                    running={running}
-                    onRegenerate={onRegenerate}
-                    onRetry={onRetry}
-                    onEdit={onEdit}
-                    chatId={activeId}
-                    onDecide={onDecide}
-                  />
-                ))
-              : null}
-            {waiting && (
-              <div className="msg assistant">
-                <div className="bubble">
-                  <Dots />
-                </div>
+          <div className="messages-wrap">
+            <div className="messages" ref={scrollRef} onScroll={onMessagesScroll}>
+              <div ref={innerRef}>
+                {messages.length
+                  ? messages.map((m, i) => (
+                      <Message
+                        key={m.id}
+                        m={m}
+                        isLast={
+                          i === messages.length - 1 ||
+                          (i === messages.length - 2 && messages[i + 1]?.role === 'banner')
+                        }
+                        running={running}
+                        onRegenerate={onRegenerate}
+                        onRetry={onRetry}
+                        onEdit={onEdit}
+                        chatId={activeId}
+                        onDecide={onDecide}
+                      />
+                    ))
+                  : null}
+                {waiting && (
+                  <div className="msg assistant">
+                    <div className="bubble">
+                      <Dots />
+                    </div>
+                  </div>
+                )}
+                {!messages.length && !waiting && (
+                  <div className="empty">
+                    <h1>How can I help?</h1>
+                  </div>
+                )}
               </div>
-            )}
-            {!messages.length && !waiting && (
-              <div className="empty">
-                <h1>How can I help?</h1>
-              </div>
+            </div>
+            {!atBottom && messages.length > 0 && (
+              <button
+                className="to-bottom"
+                title="Scroll to the newest message"
+                aria-label="Scroll to bottom"
+                onClick={() => scrollToBottom(true)}
+              >
+                ↓{running && <span className="dot" />}
+              </button>
             )}
           </div>
 
@@ -2031,6 +2102,13 @@ export default function App() {
                     {q.text || ''}
                     {q.images ? ` (+${q.images} image${q.images > 1 ? 's' : ''})` : ''}
                   </span>
+                  <button
+                    className="ghost"
+                    title="Send now: stop the agent's current step (all queued messages are sent)"
+                    onClick={onStop}
+                  >
+                    ⚡
+                  </button>
                   <button
                     className="ghost"
                     title="Take it back into the input box"

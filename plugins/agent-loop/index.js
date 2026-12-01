@@ -731,7 +731,7 @@ export default {
         ...(meta.length ? { meta } : {}),
       }
       if (agent.running(session.id)) {
-        if (!body.queue) {
+        if (!body.queue && !body.interrupt) {
           return fail(res, 409, 'The agent is already running in this session.')
         }
         const queue = userQueues.get(session.id) || []
@@ -739,12 +739,24 @@ export default {
         queue.push({ id, payload, settings })
         userQueues.set(session.id, queue)
         queueChanged(session.id)
-        return sendJson(res, 202, { queued: true, id, position: queue.length })
+        if (body.interrupt) {
+          // send now: stop the current step; when the run ends the queue (earlier messages first,
+          // then this one) is logged and a new run starts on it
+          agent.stop(session.id)
+        }
+        return sendJson(res, 202, {
+          queued: true,
+          id,
+          position: queue.length,
+          interrupted: !!body.interrupt,
+        })
       }
       const event = appendUser(session.id, { ...payload, settings })
       agent.wake(session.id, settings)
       sendJson(res, 202, { seq: event.seq })
     })
+
+    // (message) body.interrupt: during a run, queue it and stop the current step, so it is read right away
 
     // POST {settings?} -> run again without a new user message (used after a fork, or to resume)
     k.http.route('POST', '/sessions/:id/wake', async (req, res, { params, json }) => {

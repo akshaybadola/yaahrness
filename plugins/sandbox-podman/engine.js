@@ -143,6 +143,8 @@ export function configFrom(env, over = {}) {
     maxDirBytes: num(env.SANDBOX_MAX_DIR_MB, 500) * 1024 * 1024,
     maxReadBytes: num(env.SANDBOX_MAX_READ_MB, 20) * 1024 * 1024,
     idleMs: num(env.SANDBOX_IDLE_MIN, 30) * 60_000, // idle containers are stopped (files are kept)
+    mountDir: env.SANDBOX_MOUNT_DIR || '/data', // where read-only data folders appear
+    mountLabel: env.SANDBOX_MOUNT_LABEL || 'disable', // SELinux with data mounts: disable | keep
     ...over,
   }
   cfg.runArgs = parseRunArgs(cfg.runArgs)
@@ -175,12 +177,29 @@ export function inWorkdir(workdir, rel) {
  * Create the engine (the "sandbox" service).
  *
  * @param {object} cfg  result of configFrom()
- * @param {{egress?: object, log?: Function}} [services]  optional egress service (allowlist proxy) and
- *   the plugin's logger (podman commands are logged at debug: kernel.log)
+ * @param {{egress?: object, log?: Function, mountsFor?: Function}} [services]  optional egress
+ *   service (allowlist proxy), the plugin's logger (podman commands are logged at debug: kernel.log)
+ *   and `mountsFor(session)` → `[{host, as}]`: read-only data folders, mounted at
+ *   `<mountDir>/<as>`; when they change the container is restarted on its next use (files stay)
  * @returns {object} exec, writeFile, readFile, listFiles, reset, destroy, fork, health, capabilities, ...
  */
-export function createEngine(cfg, { egress, log } = {}) {
+export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   const debug = log?.debug || (() => {})
+  /**
+   * Read-only data folders of a session, checked: `[{host, as}]` (host = absolute real path).
+   *
+   * @param {string} session
+   * @returns {Promise<{host: string, as: string}[]>}
+   */
+  const mountsOf = async (session) => {
+    const list = mountsFor ? await mountsFor(session) : []
+    for (const m of list) {
+      if (!path.isAbsolute(m.host) || !/^[A-Za-z0-9._-]{1,64}$/.test(m.as) || /[:,]/.test(m.host)) {
+        throw new Error(`invalid data folder ${JSON.stringify(m)}`)
+      }
+    }
+    return list
+  }
   debug('engine config', {
     podman: cfg.podman,
     image: cfg.image,
@@ -269,6 +288,7 @@ export function createEngine(cfg, { egress, log } = {}) {
   /** Host folder of a session (workspace=bind). */
   const hostDir = (session) => path.join(cfg.baseDir, sid(session))
   const lastUsed = new Map()
+  const mountKeys = new Map() // session -> mounts its running container was started with
   const starting = new Map()
   const exclusive = new Map() // per-session lock (exec, file I/O)
   const busy = new Set()
@@ -302,6 +322,7 @@ export function createEngine(cfg, { egress, log } = {}) {
       workdir: cfg.workdir,
       network: cfg.network === 'none' || !egress ? 'none' : 'egress',
       persistentFiles: cfg.workspace !== 'image',
+      mounts: cfg.mountDir, // read-only data folders (per session, deps.mountsFor)
     }
   }
 
@@ -482,9 +503,16 @@ export function createEngine(cfg, { egress, log } = {}) {
       return inflight
     }
     const p = (async () => {
+      const mounts = await mountsOf(session)
+      const key = JSON.stringify(mounts)
       const e = await podmanOnce(['container', 'exists', name])
       if (e.code === 0) {
-        return { started: false }
+        if ((mountKeys.get(session) ?? '[]') === key) {
+          return { started: false }
+        }
+        // the session's data folders changed: mounts are fixed at `run`, so restart (files stay)
+        log?.info?.(`restarting the sandbox of ${session}: data folders changed`)
+        await killContainer(session)
       }
       const network = await networkFor()
       const args = [
@@ -510,6 +538,8 @@ export function createEngine(cfg, { egress, log } = {}) {
         ...(cfg.user ? [`--user=${cfg.user}`] : []),
         ...(cfg.init === 'podman' ? ['--init'] : []),
         ...(await workspaceArgs(session)),
+        ...mounts.map((m) => `--volume=${m.host}:${cfg.mountDir}/${m.as}:ro`),
+        ...(mounts.length && cfg.mountLabel === 'disable' ? ['--security-opt=label=disable'] : []),
         `--workdir=${cfg.workdir}`,
         ...(cfg.envFile ? [`--env-file=${cfg.envFile}`] : []),
         ...Object.entries(cfg.env || {}).map(([key, value]) => `--env=${key}=${value}`),
@@ -528,6 +558,7 @@ export function createEngine(cfg, { egress, log } = {}) {
       if (network.proxy) {
         await lockdown(name, network.proxy)
       }
+      mountKeys.set(session, key)
       return { started: true }
     })().finally(() => starting.delete(session))
     starting.set(session, p)
@@ -541,6 +572,7 @@ export function createEngine(cfg, { egress, log } = {}) {
    */
   const killContainer = async (session) => {
     const name = cname(session)
+    mountKeys.delete(session)
     await podmanOnce(['kill', '--signal=KILL', name], 10_000)
     await podmanOnce(['rm', '-f', name], 10_000)
   }

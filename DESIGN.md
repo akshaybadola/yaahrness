@@ -226,6 +226,8 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - [x] `npm run bundle`: capability lint and a bundled server for in-process plugins.
 - [x] Per-session "Allow all \<plugin>" on the approval card (for example "Allow all code-exec", "Allow all trainer"); it and "Always allow" also beat a plugin's `always_ask` mode in guard.
 - [x] Per-session plugin switches: a running session can drop or re-add enabled plugins' tools and system-prompt blocks (`agent-loop.plugins`).
+- [x] Read-only data folders per session (`sandbox-podman.mounts`, confined to `mountRoots`; container restarts on change).
+- [x] Git in/out (`sandbox-git`): one host branch imported as a fresh clone (no host config/hooks/path); agent changes exported as bundle + patch blobs; applied to the host only by the user, as a new branch.
 - [ ] `maxSteps` per session (the other session settings are done).
 - [ ] Verify Claude and other non-Azure providers against the real APIs.
 - [ ] Sandbox plugin hosts and process plugins (network namespace or bubblewrap) so the egress proxy and file limits cannot be bypassed.
@@ -250,6 +252,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-11-30 | Harness | Read-only data folders (sandbox-podman `mountRoots`, `sandbox-podman.mounts`, routes, context) and the `sandbox-git` plugin (repo_import APPROVE / repo_export READ, user-only apply route, export card, "Data & repos" panel). Worktrees and RO-mounted repos rejected: a worktree needs the host `.git` writable and shares its hooks/config. Tests: tests/sandbox-git.test.mjs (podman stub + real git). |
 | 2026-11-30 | Harness | Per-session plugin switches: `agent-loop.plugins` event, `GET /agent-loop/sessions/:id/plugins`, sidebar checkboxes in ui-web. Kernel: `k.context.list()`, `plugin` on collected blocks, dispatcher `unavailable` refusal. Test added. |
 | 2026-11-29 | Plan | Split from the combined plan: this file is the harness part; training ops moved to the trainer repo (`docs/OPS_PLAN.md`). Architecture diagram redrawn in Mermaid. Application plugin rows dropped from Shipped plugins. |
 | 2026-11-26 | Harness | Approval card gets "Allow all \<plugin>" (per session, every ACT tool of the plugin; APPROVE still asks). approval\_request carries owner; POST /approvals accepts scope: "plugin" and logs plugin. Guard honours per-session grants (tool or plugin) over always\_ask. Tests added (unit + UI scenario). Remaining-work and phase status updated; real Podman with egress and Azure verified by hand; discovery removed from this doc (own doc now). |

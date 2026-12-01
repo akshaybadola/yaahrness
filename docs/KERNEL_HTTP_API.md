@@ -37,6 +37,12 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `POST /agent-loop/sessions/:id/stop` | token | agent-loop — abort the run (kills the sandbox container) |
 | `GET /agent-loop/sessions/:id/status` | none | agent-loop — `{running}` |
 | `GET /agent-loop/sessions/:id/plugins` | none | agent-loop — plugins adding tools or context and whether each is on for this session `{plugins:[{id,enabled,tools,context}], disabled}`; switch with `POST /sessions/:id/events {kind:"agent-loop.plugins", payload:{disabled:[ids]}}` |
+| `GET /sandbox-podman/sessions/:id/mounts` | none | sandbox-podman — the session's read-only data folders `{dir, roots, mounts}`; set with `POST /sessions/:id/events {kind:"sandbox-podman.mounts", payload:{mounts:[{root,path,as?}]}}` |
+| `GET /sandbox-podman/roots/:root?path=` | none | sandbox-podman — sub-folders of a data root `{root, path, dirs}` |
+| `POST /sandbox-git/sessions/:id/import` | token | sandbox-git — import/update a host repo branch `{root, path, name?, branch?, depth?}` |
+| `POST /sandbox-git/sessions/:id/export` | token | sandbox-git — export a workspace repo `{name}` → `{seq}` |
+| `POST /sandbox-git/sessions/:id/apply` | token | sandbox-git — fetch an export into a host repo as a new branch `{seq, root?, path?, branch?}` (user only) |
+| `GET /sandbox-git/sessions/:id/repos` | none | sandbox-git — imported repos `{roots, repos}` |
 | `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
 | `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
 | `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |

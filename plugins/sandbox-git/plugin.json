@@ -1,0 +1,57 @@
+{
+  "id": "sandbox-git",
+  "version": "0.1.0",
+  "description": "Git repos between your machine and the sandbox: import one branch of a repo under a configured root (asks first), export the agent's commits and uncommitted changes as a reviewed patch/bundle, and apply it on your machine as a new branch (only you can).",
+  "runtime": "node",
+  "entry": "index.js",
+  "requires": {
+    "sandbox": "^1.0.0"
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "roots",
+        "type": "list",
+        "label": "Repository roots",
+        "help": "Host folders whose git repos may be imported into a sandbox and receive exported branches. Nothing outside these is touched.",
+        "item": {
+          "type": "object",
+          "fields": [
+            { "key": "name", "type": "string", "required": true },
+            { "key": "path", "type": "string", "required": true }
+          ]
+        }
+      },
+      {
+        "key": "depth",
+        "type": "integer",
+        "min": 0,
+        "placeholder": "0",
+        "label": "Default import depth",
+        "help": "Commits of history to copy (0 = full)"
+      },
+      {
+        "key": "maxMB",
+        "type": "integer",
+        "min": 1,
+        "placeholder": "200",
+        "label": "Max transfer size (MB)"
+      }
+    ]
+  },
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "events": {
+      "append": ["sandbox-git.repo", "sandbox-git.export", "sandbox-git.applied"]
+    },
+    "sessions": ["read"],
+    "http": { "routes": true },
+    "tools": { "register": ["repo_*"] },
+    "context": true,
+    "exec": true,
+    "contribute": ["ui.renderer", "ui.panel"],
+    "assets": true
+  }
+}
