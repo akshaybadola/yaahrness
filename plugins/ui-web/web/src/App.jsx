@@ -1147,15 +1147,17 @@ const ENV_HINT = {
 }
 
 /**
- * Chat settings, kept in this browser: provider, system prompt, temperature, LLM status.
+ * This browser's LLM settings (provider, system prompt, temperature) and the server's LLM status;
+ * shown at the top of the Config tab's LLM section.
  *
  * @param {object} props
  */
-function ChatSettings({ settings, onChange, config, configError }) {
+function LlmBrowserSettings({ settings, onChange, config, configError }) {
   const p = settings.provider
   const c = config?.[p]
   return (
-    <div className="modal-body">
+    <fieldset className="envgroup">
+      <legend>This browser</legend>
       <div>
         <label>Provider</label>
         <select value={p} onChange={(e) => onChange({ ...settings, provider: e.target.value })}>
@@ -1198,12 +1200,12 @@ function ChatSettings({ settings, onChange, config, configError }) {
           {ENV_HINT[p]}). Optional: {p === 'azure' ? 'AZURE_API_MODELS' : 'OPENAI_API_MODELS'}{' '}
           (comma-separated) adds more choices to the model picker below the chat box. Azure
           deployments named claude* automatically use Anthropic's Messages API
-          (services.ai.azure.com/anthropic). Edit them in the Environment tab, then restart. Chats
-          are stored on the server as append-only event logs (harness-data/sessions).
+          (services.ai.azure.com/anthropic). Edit them below, then restart. Chats are stored on the
+          server as append-only event logs (harness-data/sessions).
         </p>
-        <p className="hint">These chat settings are kept in this browser.</p>
+        <p className="hint">These settings are kept in this browser.</p>
       </div>
-    </div>
+    </fieldset>
   )
 }
 
@@ -1824,7 +1826,6 @@ export default function App() {
     }
   }
 
-
   /** Archive a session: it leaves the list (Archived section); a running one is stopped. */
   async function archiveChat(id) {
     try {
@@ -1838,7 +1839,6 @@ export default function App() {
       setActiveId(sessions.find((s) => s.id !== id)?.id ?? null)
     }
   }
-
 
   /** Rename a session (from the inline title editors). */
   async function renameChat(id, title) {
@@ -1999,13 +1999,13 @@ export default function App() {
             </div>
           )}
           <ArchivedChats
-              version={archivedVersion}
-              onRestored={async (id) => {
-                await refreshSessions()
-                setActiveId(id)
-              }}
-              onNotice={setNotice}
-            />
+            version={archivedVersion}
+            onRestored={async (id) => {
+              await refreshSessions()
+              setActiveId(id)
+            }}
+            onNotice={setNotice}
+          />
           <div className="list" hidden={!!results}>
             {sessions.map((s) => (
               <div
@@ -2314,8 +2314,8 @@ export default function App() {
               setShowSettings(false)
               setSettingsFocus(null)
             }}
-            chat={
-              <ChatSettings
+            llm={
+              <LlmBrowserSettings
                 settings={settings}
                 onChange={setSettings}
                 config={config}

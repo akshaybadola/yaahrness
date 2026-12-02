@@ -8,6 +8,7 @@
     "egress": "1.0.0"
   },
   "settings": {
+    "section": "Sandbox-Egress",
     "fields": [
       {
         "key": "allow",
@@ -44,6 +45,7 @@
     "env": [
       {
         "key": "SANDBOX_EGRESS_LISTEN",
+        "default": "127.0.0.1",
         "type": "string",
         "group": "Egress proxy",
         "help": "Host address the allowlist proxy binds. A value in this plugin's config tab wins.",
@@ -51,6 +53,7 @@
       },
       {
         "key": "SANDBOX_EGRESS_PORT",
+        "default": 3128,
         "type": "integer",
         "group": "Egress proxy",
         "help": "Proxy port. A value in this plugin's config tab wins.",
@@ -60,6 +63,7 @@
       },
       {
         "key": "SANDBOX_EGRESS_PROXY_HOST",
+        "default": "host.containers.internal",
         "type": "string",
         "group": "Egress proxy",
         "help": "Name of the proxy as seen from the sandbox (goes into HTTP(S)_PROXY).",
@@ -74,6 +78,7 @@
       },
       {
         "key": "SANDBOX_EGRESS_PYTHON",
+        "default": "python3",
         "type": "string",
         "group": "Egress proxy",
         "help": "python3 used to run the proxy. A value in this plugin's config tab wins.",

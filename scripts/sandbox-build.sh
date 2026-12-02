@@ -9,7 +9,7 @@
 #   SANDBOX_IMAGE       resulting tag (default localhost/chat-sandbox:latest)
 #
 # Unset variables are taken from the harness env file ($HARNESS_HOME/harness.env, default
-# harness-data/harness.env; edited in the web UI under Configuration → Environment).
+# harness-data/harness.env; edited in the web UI under Settings → Config → Sandbox).
 #
 # Example (reuse an image you already have, install nothing, no downloads):
 #   SANDBOX_BASE_IMAGE=localhost/omp:v6 SANDBOX_INSTALL=none npm run sandbox:build

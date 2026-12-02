@@ -8,6 +8,7 @@
     "llm": "1.0.0"
   },
   "settings": {
+    "section": "LLM",
     "fields": [
       {
         "key": "contextWindows",
@@ -115,6 +116,7 @@
       },
       {
         "key": "AZURE_API_STYLE",
+        "default": "chat",
         "type": "enum",
         "group": "Azure OpenAI",
         "help": "API flavour: chat (Chat Completions, default) or responses (Responses API).",
@@ -131,6 +133,7 @@
       },
       {
         "key": "AZURE_REASONING_SUMMARY",
+        "default": "auto",
         "type": "enum",
         "group": "Azure OpenAI",
         "help": "Reasoning summaries for reasoning models: auto (default), detailed, concise or none.",
@@ -177,6 +180,7 @@
       },
       {
         "key": "OPENAI_API_STYLE",
+        "default": "chat",
         "type": "enum",
         "group": "OpenAI-compatible",
         "help": "API flavour: chat (Chat Completions, default) or responses (Responses API).",
@@ -193,6 +197,7 @@
       },
       {
         "key": "OPENAI_REASONING_SUMMARY",
+        "default": "auto",
         "type": "enum",
         "group": "OpenAI-compatible",
         "help": "Reasoning summaries for reasoning models: auto (default), detailed, concise or none.",
@@ -224,6 +229,7 @@
       },
       {
         "key": "AZURE_ANTHROPIC_MAX_TOKENS",
+        "default": 16000,
         "type": "integer",
         "group": "Claude on Azure",
         "placeholder": "16000",
@@ -231,6 +237,7 @@
       },
       {
         "key": "AZURE_ANTHROPIC_VERSION",
+        "default": "2023-06-01",
         "type": "string",
         "group": "Claude on Azure",
         "placeholder": "2023-06-01",
@@ -238,6 +245,7 @@
       },
       {
         "key": "AZURE_ANTHROPIC_THINKING_DISPLAY",
+        "default": "summarized",
         "type": "enum",
         "values": [
           "summarized",
@@ -248,6 +256,7 @@
       },
       {
         "key": "AZURE_ANTHROPIC_CACHE",
+        "default": "on",
         "type": "enum",
         "group": "Claude on Azure",
         "help": "Prompt caching: on (default) or off.",
@@ -258,6 +267,7 @@
       },
       {
         "key": "AZURE_ANTHROPIC_CACHE_TTL",
+        "default": "5m",
         "type": "enum",
         "group": "Claude on Azure",
         "help": "Cache lifetime: 5m (API default) or 1h.",

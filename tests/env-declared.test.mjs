@@ -1,5 +1,5 @@
 /**
- * Every environment variable the code reads is declared for the web UI's Environment tab: in
+ * Every environment variable the code reads is declared for the web UI's Config tab: in
  * KERNEL_ENV (kernel/settings.js) or a plugin's plugin.json `settings.env`. Variables the harness
  * sets for its own child processes are listed in INTERNAL below.
  *
@@ -96,7 +96,7 @@ function declared() {
   return fields
 }
 
-test('every environment variable the code reads is declared for the Environment tab', () => {
+test('every environment variable the code reads is declared for the Config tab', () => {
   const keys = new Set(declared().map((f) => f.key))
   const missing = [...used()]
     .filter(([k]) => !keys.has(k) && !INTERNAL.has(k))

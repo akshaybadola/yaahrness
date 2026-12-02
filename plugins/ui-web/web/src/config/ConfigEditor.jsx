@@ -1,6 +1,7 @@
 /**
  * The configuration editor: plugins (enable/disable, typed settings from their manifests, or the
- * raw JSON) and the harness environment (typed variables plugins declare, plus custom ones).
+ * raw JSON) and the Config tab: the harness environment (typed variables the kernel and plugins
+ * declare, grouped into sections, plus custom ones).
  * Everything is saved to harness.config.json / harness.env through /api/config and applies after
  * a kernel restart (a button here), followed by a page reload.
  *
@@ -373,28 +374,69 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
   )
 }
 
+/** Sidebar order; sections from other plugins' `settings.section` follow these. */
+const SECTIONS = ['General', 'Server', 'Kernel', 'LLM', 'Sandbox', 'Sandbox-Egress']
+
 /**
- * The environment tab: declared variables grouped by plugin, then custom ones.
+ * The config tab: a sidebar of sections (General, Server, Kernel, LLM, Sandbox, …) and the
+ * selected section's variables. A variable's value comes from the env file, the shell the server
+ * started in, or its declared default (`process.env.X || default`). `extras` maps a section to
+ * content shown above its variables (e.g. this browser's LLM settings). Edits in all sections are
+ * saved together.
  *
- * @param {{data: object, onSaved: Function}} props
+ * @param {{data: object, onSaved: Function, extras?: Record<string, JSX.Element>}} props
  */
-function EnvTab({ data, onSaved }) {
+function ConfigTab({ data, onSaved, extras = {} }) {
   const [draft, setDraft] = useState({}) // key -> string (set) | null (remove from file)
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [msg, setMsg] = useState('')
-  const declared = new Set(data.envFields.map((f) => f.key))
-  const groups = useMemo(() => {
-    const m = new Map()
-    for (const f of data.envFields) {
-      const g = `${f.plugin}${f.group ? ' · ' + f.group : ''}`
-      m.set(g, [...(m.get(g) || []), f])
+  const [section, setSection] = useState(() => {
+    try {
+      return sessionStorage.getItem('harness.configSection') || 'General'
+    } catch {
+      return 'General'
     }
-    return [...m]
+  })
+  const declared = new Set(data.envFields.map((f) => f.key))
+  /** section -> [group, fields][] */
+  const sections = useMemo(() => {
+    const m = new Map(SECTIONS.map((s) => [s, new Map()]))
+    for (const f of data.envFields) {
+      const s = f.section || f.plugin
+      if (!m.has(s)) {
+        m.set(s, new Map())
+      }
+      const g = f.group && f.group !== s ? f.group : ''
+      const gm = m.get(s)
+      gm.set(g, [...(gm.get(g) || []), f])
+    }
+    return m
   }, [data])
   const custom = Object.keys(data.env).filter(
     (k) => !declared.has(k) && data.env[k].source === 'file',
   )
+  const current = sections.has(section) ? section : 'General'
+  /** Show a section (remembered for this tab). */
+  const pick = (s) => {
+    setSection(s)
+    try {
+      sessionStorage.setItem('harness.configSection', s)
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  /** Plugins (by id) contributing to a section, e.g. the sandbox backend. */
+  const pluginsOf = (s) => [
+    ...new Set(data.envFields.filter((f) => (f.section || f.plugin) === s).map((f) => f.plugin)),
+  ]
+  /** Unsaved edits per section (for the sidebar dot). */
+  const dirtyIn = (s) =>
+    Object.keys(draft).some((k) =>
+      s === 'General'
+        ? !declared.has(k)
+        : data.envFields.some((f) => f.key === k && (f.section || f.plugin) === s),
+    )
 
   /** Current editor value of a variable (env values are strings; numbers for integer fields). */
   const valueOf = (f) => {
@@ -408,7 +450,7 @@ function EnvTab({ data, onSaved }) {
     return f.type === 'integer' || f.type === 'number' ? Number(e.value) : e.value
   }
 
-  /** Save the edits. */
+  /** Save the edits (all sections). */
   async function save() {
     const set = {}
     const unset = []
@@ -429,11 +471,18 @@ function EnvTab({ data, onSaved }) {
     }
   }
 
-  /** Where the current value comes from. */
+  /** Where the current value comes from: file, shell, default or unset. */
   const source = (k) => {
     const e = data.env[k]
     if (!e || e.source === 'unset') {
       return <span className="pbadge off">unset</span>
+    }
+    if (e.source === 'default') {
+      return (
+        <span className="pbadge" title={`Default: ${e.value}`}>
+          default
+        </span>
+      )
     }
     return e.source === 'file' ? (
       <span className="pbadge ok" title={e.shell ? 'Also set in the shell; the file wins' : ''}>
@@ -446,44 +495,55 @@ function EnvTab({ data, onSaved }) {
     )
   }
 
-  return (
-    <div>
-      <p className="hint">
-        Saved in <code>{data.envPath}</code> (mode 0600). File values win over the environment the
-        server was started in.
-      </p>
-      {groups.map(([g, fields]) => (
-        <fieldset key={g} className="envgroup">
-          <legend>{g}</legend>
-          {fields.map((f) => (
-            <FieldEditor
-              key={f.key}
-              field={{
-                ...f,
-                label: f.label ? `${f.label}` : f.key,
-                placeholder:
-                  data.env[f.key]?.source === 'shell' && f.type !== 'secret'
-                    ? `${data.env[f.key].value} (from shell)`
-                    : f.placeholder,
-              }}
-              value={valueOf(f)}
-              masked={
-                f.type === 'secret' && data.env[f.key]?.set && !(f.key in draft)
-                  ? data.env[f.key].value
-                  : ''
-              }
-              extra={source(f.key)}
-              onChange={(v) =>
-                setDraft({
-                  ...draft,
-                  [f.key]:
-                    v === undefined ? (data.env[f.key]?.source === 'file' ? null : undefined) : v,
-                })
-              }
-            />
-          ))}
-        </fieldset>
-      ))}
+  /** Placeholder: the value in effect when not set in the file. */
+  const placeholderOf = (f) => {
+    const e = data.env[f.key]
+    if (f.type !== 'secret' && e?.source === 'shell') {
+      return `${e.value} (from shell)`
+    }
+    if (e?.source === 'default') {
+      return `${e.value} (default)`
+    }
+    return f.placeholder
+  }
+
+  /** One variable's editor with its source badge. */
+  const field = (f) => (
+    <FieldEditor
+      key={f.key}
+      field={{ ...f, label: f.label || f.key, placeholder: placeholderOf(f) }}
+      value={valueOf(f)}
+      masked={
+        f.type === 'secret' && data.env[f.key]?.set && !(f.key in draft)
+          ? data.env[f.key].value
+          : ''
+      }
+      extra={source(f.key)}
+      onChange={(v) =>
+        setDraft({
+          ...draft,
+          [f.key]: v === undefined ? (data.env[f.key]?.source === 'file' ? null : undefined) : v,
+        })
+      }
+    />
+  )
+
+  const general = (
+    <>
+      <fieldset className="envgroup">
+        <legend>Files</legend>
+        <div className="kv">
+          <span>Config file</span>
+          <code>{data.configPath || '(none: read-only)'}</code>
+          <span>Env file</span>
+          <code>{data.envPath}</code>
+        </div>
+        <p className="hint">
+          The env file (mode 0600) holds the variables edited here; its values win over the
+          environment the server was started in. Plugin settings (Plugins tab) go to the config
+          file.
+        </p>
+      </fieldset>
       <fieldset className="envgroup">
         <legend>Custom variables</legend>
         {custom.map((k) => (
@@ -539,39 +599,84 @@ function EnvTab({ data, onSaved }) {
             </div>
           ))}
       </fieldset>
-      {msg && <div className="hint">{msg}</div>}
-      <div className="row end gap">
-        <button
-          type="button"
-          className="ghost"
-          disabled={!Object.keys(draft).length}
-          onClick={() => setDraft({})}
-        >
-          Discard
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={!data.writable || !Object.keys(draft).length}
-          onClick={save}
-        >
-          Save
-        </button>
+    </>
+  )
+
+  const groups = [...(sections.get(current) || new Map())]
+  const owners = pluginsOf(current)
+  return (
+    <div className="settings">
+      <nav className="settings-nav">
+        {[...sections.keys()]
+          .filter((s) => s === 'General' || sections.get(s).size || extras[s])
+          .map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={s === current ? 'on' : ''}
+              onClick={() => pick(s)}
+            >
+              {s}
+              {dirtyIn(s) && <span className="dot" title="Unsaved changes" />}
+            </button>
+          ))}
+      </nav>
+      <div className="settings-main">
+        <h3>{current}</h3>
+        {current === 'Sandbox' && owners.length > 0 && (
+          <p className="hint">
+            Backend: <code>{owners.join(', ')}</code>
+          </p>
+        )}
+        {extras[current]}
+        {current === 'General' && general}
+        {groups.map(([g, fields]) =>
+          g ? (
+            <fieldset key={g} className="envgroup">
+              <legend>{g}</legend>
+              {fields.map(field)}
+            </fieldset>
+          ) : (
+            <div key="_">{fields.map(field)}</div>
+          ),
+        )}
+        {msg && <div className="hint">{msg}</div>}
+        <div className="row end gap settings-save">
+          {Object.keys(draft).length > 0 && (
+            <span className="hint">{Object.keys(draft).length} unsaved change(s)</span>
+          )}
+          <button
+            type="button"
+            className="ghost"
+            disabled={!Object.keys(draft).length}
+            onClick={() => setDraft({})}
+          >
+            Discard
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={!data.writable || !Object.keys(draft).length}
+            onClick={save}
+          >
+            Save
+          </button>
+        </div>
       </div>
     </div>
   )
 }
 
 /**
- * The settings dialog: this browser's chat settings (`chat`, rendered by the app) plus the server
- * configuration (plugins, environment).
+ * The settings dialog: Config (sectioned variables; `llm` = this browser's LLM settings, rendered
+ * by the app, shown in the LLM section) and Plugins (enable/disable and plugin settings).
  *
- * @param {{onClose: Function, chat?: JSX.Element}} props
+ * @param {{onClose: Function, llm?: JSX.Element, focus?: string|null}} props
  */
-export default function ConfigEditor({ onClose, chat, focus = null }) {
+export default function ConfigEditor({ onClose, llm, focus = null }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState(chat && !focus ? 'chat' : 'plugins')
+  const [tab, setTab] = useState(focus ? 'plugins' : 'config')
   const [restarting, setRestarting] = useState(false)
   const [filter, setFilter] = useState('')
 
@@ -637,24 +742,19 @@ export default function ConfigEditor({ onClose, chat, focus = null }) {
           </div>
         )}
         <div className="tabs">
-          {chat && (
-            <button
-              type="button"
-              className={tab === 'chat' ? 'on' : ''}
-              onClick={() => setTab('chat')}
-            >
-              Chat
-            </button>
-          )}
+          <button
+            type="button"
+            className={tab === 'config' ? 'on' : ''}
+            onClick={() => setTab('config')}
+          >
+            Config
+          </button>
           <button
             type="button"
             className={tab === 'plugins' ? 'on' : ''}
             onClick={() => setTab('plugins')}
           >
             Plugins
-          </button>
-          <button type="button" className={tab === 'env' ? 'on' : ''} onClick={() => setTab('env')}>
-            Environment
           </button>
           {tab === 'plugins' && (
             <input
@@ -665,8 +765,7 @@ export default function ConfigEditor({ onClose, chat, focus = null }) {
             />
           )}
         </div>
-        {tab === 'chat' && chat}
-        {!data && !error && tab !== 'chat' && <div className="hint">Loading…</div>}
+        {!data && !error && <div className="hint">Loading…</div>}
         {data && tab === 'plugins' && (
           <>
             <p className="hint">
@@ -683,7 +782,9 @@ export default function ConfigEditor({ onClose, chat, focus = null }) {
             ))}
           </>
         )}
-        {data && tab === 'env' && <EnvTab data={data} onSaved={load} />}
+        {data && tab === 'config' && (
+          <ConfigTab data={data} onSaved={load} extras={llm ? { LLM: llm } : {}} />
+        )}
       </div>
     </div>
   )

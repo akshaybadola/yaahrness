@@ -643,14 +643,14 @@ function writeConfigFile(k, data) {
 function configView(k) {
   const file = k.configPath ? readJsonFile(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
-  const envFields = KERNEL_ENV.map((f) => ({ ...f, plugin: 'kernel' }))
+  const envFields = KERNEL_ENV.map((f) => ({ ...f, plugin: 'kernel', section: f.group }))
   const graph = graphOf(k)
   const enabledNow = new Set(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {
     const m = p.manifest
     const s = m.settings || {}
     for (const f of s.env || []) {
-      envFields.push({ ...f, plugin: m.id })
+      envFields.push({ ...f, plugin: m.id, section: s.section || m.id })
     }
     return {
       id: m.id,
@@ -690,6 +690,7 @@ function configView(k) {
       k.home,
       envFields.map((f) => f.key),
       secrets,
+      Object.fromEntries(envFields.map((f) => [f.key, f.default])),
     ),
   }
 }

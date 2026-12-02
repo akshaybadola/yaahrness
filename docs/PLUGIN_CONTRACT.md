@@ -34,7 +34,7 @@ k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logge
 
 `k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
 errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
-`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared in its `settings.env` (`{key, type, group?, help, placeholder?}`): the web UI's Environment tab lists them, and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared in its `settings.env` (`{key, type, group?, help, default?, placeholder?}`; `default` = the value the code uses when the variable is set nowhere, shown with a "default" badge): the web UI's Config tab lists them in the section named by `settings.section` (default: the plugin id), and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
 `<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.

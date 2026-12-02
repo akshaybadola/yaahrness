@@ -37,7 +37,7 @@ system access and bundles the in-process ones (`node dist-server/harness.mjs`; r
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
 Every environment variable the harness reads (kernel, server and plugins: `PORT`, `HOST`, `ALLOWED_HOSTS`,
 `HARNESS_*`, `SANDBOX_*`, `SANDBOX_EGRESS_*`, the LLM provider variables) is listed with help text under
-Settings → Environment and saved to `harness-data/harness.env`; `npm run sandbox:build` reads that file too.
+Settings → Config and saved to `harness-data/harness.env`; `npm run sandbox:build` reads that file too.
 Kernel ones are declared in `kernel/settings.js` (`KERNEL_ENV`), plugin ones in each `plugin.json` (`settings.env`).
 Every debug line (start-up, plugin discovery and loading, each plugin's config and effective config, registrations,
 host/process spawns, podman commands, net proxy, policy decisions) always goes to `harness-data/logs/kernel.log`
@@ -103,9 +103,9 @@ One statement per line, braces on every `if`/`for`/`while`, a doc comment on eve
 
 ## Configuration from the browser
 
-⚙ **Settings** (sidebar) has a Chat tab (this browser) and edits the server configuration without touching files by hand:
+⚙ **Settings** (sidebar) edits the configuration without touching files by hand. Two tabs:
+- **Config:** sections on the left (General, Server, Kernel, LLM, Sandbox, Sandbox-Egress, plus any a plugin declares), variables on the right. Each variable shows where its value comes from: **file** (`harness-data/harness.env`, mode 0600, wins over the shell), **shell**, **default** (the value the code falls back to) or **unset**. General holds the file paths and custom variables; LLM also holds this browser's provider, system prompt and temperature. Edits in all sections are saved together.
 - **Plugins:** enable or disable them, and edit each plugin's settings with typed forms built from the `settings` schema in its `plugin.json` (docs/PLUGIN_CONTRACT.md). Raw JSON is always available.
-- **Environment:** endpoints, keys, model names and custom variables, saved to `harness-data/harness.env` (mode 0600). Values there win over the shell.
 - **Restart now** restarts the kernel in the same process (`kernel/host.js`) and reloads the page.
 
 A new plugin needs nothing but a `settings` block in its manifest to be configurable here.

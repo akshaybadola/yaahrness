@@ -60,8 +60,9 @@ def main():
         page.goto(BASE + "/")
         page.click('button:has-text("Settings")')
         check(
-            "one Settings dialog with a Chat tab",
-            page.locator('.tabs button:has-text("Chat")').count() == 1,
+            "Settings has exactly the Config and Plugins tabs",
+            page.locator(".tabs button").all_inner_texts() == ["Config", "Plugins"],
+            str(page.locator(".tabs button").all_inner_texts()),
         )
         check(
             "no separate Configuration button",
@@ -144,14 +145,27 @@ def main():
         en = config_file()["plugins"]["enabled"]
         check("Enable all wrote both", "agent-loop" in en and "llm" in en, str(en))
 
-        page.click('.tabs button:has-text("Environment")')
-        legends = page.locator("fieldset.envgroup legend").all_inner_texts()
-        check("kernel variables listed", any(t.startswith("kernel") for t in legends), str(legends))
+        page.click('.tabs button:has-text("Config")')
+        nav = page.locator(".settings-nav button").all_inner_texts()
         check(
-            "HARNESS_LOG_LEVEL has help text",
-            "terminal" in page.locator(".field", has_text="HARNESS_LOG_LEVEL").inner_text(),
+            "sections in order",
+            nav[:4] == ["General", "Server", "Kernel", "LLM"] and "settings-demo" in nav,
+            str(nav),
         )
-        g = page.locator("fieldset", has_text="settings-demo · Demo")
+        page.click('.settings-nav button:has-text("LLM")')
+        check(
+            "LLM browser settings shown", "Provider" in page.locator(".settings-main").inner_text()
+        )
+        page.click('.settings-nav button:has-text("Kernel")')
+        lvl = page.locator(".field", has_text="HARNESS_LOG_LEVEL")
+        check("HARNESS_LOG_LEVEL has help text", "terminal" in lvl.inner_text())
+        check(
+            "unset variable with a default shows 'default'",
+            lvl.locator(".pbadge").inner_text() == "default",
+            lvl.locator(".pbadge").inner_text(),
+        )
+        page.click('.settings-nav button:has-text("settings-demo")')
+        g = page.locator("fieldset", has_text="Demo")
         g.locator(".field", has_text="DEMO_MODEL").locator("input").fill("model-from-ui")
         g.locator(".field", has_text="DEMO_API_KEY").locator("input").fill("sk-secret-123456")
         page.locator('.config button:has-text("Save")').last.click()

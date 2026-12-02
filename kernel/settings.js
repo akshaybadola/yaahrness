@@ -229,13 +229,15 @@ function writeAtomic(file, text, mode) {
 }
 
 /**
- * Environment variables the kernel and server read (shown in the Environment tab with the plugins'
- * `settings.env`). Internal variables the harness sets for its own child processes are not listed
+ * Environment variables the kernel and server read (shown in the Config tab, in the section named by
+ * `group`, with the plugins' `settings.env`). `default` is the value used when the variable is set
+ * nowhere (`process.env.X || default`). Internal variables the harness sets for its own child processes are not listed
  * (see tests/env-declared.test.mjs).
  */
 export const KERNEL_ENV = [
   {
     key: 'PORT',
+    default: 8787,
     type: 'integer',
     min: 1,
     max: 65535,
@@ -245,6 +247,7 @@ export const KERNEL_ENV = [
   },
   {
     key: 'HOST',
+    default: '127.0.0.1',
     type: 'string',
     group: 'Server',
     placeholder: '127.0.0.1',
@@ -266,6 +269,7 @@ export const KERNEL_ENV = [
   },
   {
     key: 'HARNESS_LOG_LEVEL',
+    default: 'info',
     type: 'enum',
     values: ['debug', 'info', 'warn', 'error'],
     group: 'Kernel',
@@ -273,6 +277,7 @@ export const KERNEL_ENV = [
   },
   {
     key: 'HARNESS_KERNEL_LOG_LEVEL',
+    default: 'debug',
     type: 'enum',
     values: ['debug', 'info', 'warn', 'error'],
     group: 'Kernel',
@@ -280,6 +285,7 @@ export const KERNEL_ENV = [
   },
   {
     key: 'HARNESS_HOME',
+    default: '<repo>/harness-data',
     type: 'string',
     group: 'Kernel',
     placeholder: '<repo>/harness-data',
@@ -385,20 +391,22 @@ export function applyEnvFile(home) {
  * @param {string} home
  * @param {string[]} keys  keys to report (plus every key in the file)
  * @param {Set<string>} secretKeys
- * @returns {Record<string, {source: 'file'|'shell'|'unset', value: string, set: boolean, shell: boolean}>}
+ * @param {Record<string, any>} [defaults]  key -> value used when set nowhere (source 'default')
+ * @returns {Record<string, {source: 'file'|'shell'|'default'|'unset', value: string, set: boolean, shell: boolean}>}
  */
-export function envState(home, keys, secretKeys) {
+export function envState(home, keys, secretKeys, defaults = {}) {
   const file = readEnvFile(envFilePath(home))
   const out = {}
   for (const k of new Set([...keys, ...Object.keys(file)])) {
     const inFile = k in file
     const shell = k in SHELL_ENV && SHELL_ENV[k] !== ''
-    const v = inFile ? file[k] : shell ? SHELL_ENV[k] : ''
+    const dflt = defaults[k] !== undefined && defaults[k] !== null && defaults[k] !== ''
+    const v = inFile ? file[k] : shell ? SHELL_ENV[k] : dflt ? String(defaults[k]) : ''
     out[k] = {
-      source: inFile ? 'file' : shell ? 'shell' : 'unset',
+      source: inFile ? 'file' : shell ? 'shell' : dflt ? 'default' : 'unset',
       set: inFile || shell,
       shell,
-      value: (secretKeys.has(k) || SECRET_NAME.test(k)) && v ? mask(v) : v,
+      value: (secretKeys.has(k) || SECRET_NAME.test(k)) && v && (inFile || shell) ? mask(v) : v,
     }
   }
   return out

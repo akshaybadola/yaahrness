@@ -1480,3 +1480,72 @@ aside .item.active .rename {
 .meta-chips .chip.upload.error {
   color: #d6453d;
 }
+
+/* config tab: sections on the left, variables on the right */
+.settings {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 16px;
+  min-height: 50vh;
+}
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid var(--border);
+  padding-right: 8px;
+}
+.settings-nav button {
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 7px 10px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-nav button.on {
+  background: var(--panel);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.settings-nav .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: auto;
+}
+.settings-main {
+  min-width: 0;
+}
+.settings-main h3 {
+  margin: 4px 0 8px;
+}
+.settings-save {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg, inherit);
+  padding: 8px 0;
+}
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 6px 0;
+  font-size: 13px;
+  word-break: break-all;
+}
+@media (max-width: 720px) {
+  .settings {
+    grid-template-columns: 1fr;
+  }
+  .settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0 0 6px;
+  }
+}
