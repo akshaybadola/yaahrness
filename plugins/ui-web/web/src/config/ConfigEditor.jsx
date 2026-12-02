@@ -439,6 +439,17 @@ function ConfigTab({ data, onSaved, extras = {} }) {
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [msg, setMsg] = useState('')
+  const [loc, setLoc] = useState({}) // 'config' | 'env' -> new path ('' = default)
+  const [copy, setCopy] = useState(true)
+  const [sp, setSp] = useState(null) // {plugins, sessionPlugins} from agent-loop, or {error}
+  const [spDraft, setSpDraft] = useState(undefined) // string[] | null (all); undefined = unchanged
+  useEffect(() => {
+    api
+      .defaultSessionPlugins()
+      .then(setSp)
+      .catch((e) => setSp({ error: e.message }))
+  }, [data])
+  const changes = Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined)
   const [section, setSection] = useState(() => {
     try {
       return sessionStorage.getItem('harness.configSection') || 'General'
@@ -480,6 +491,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
   ]
   /** Unsaved edits per section (for the sidebar dot). */
   const dirtyIn = (s) =>
+    (s === 'General' && (Object.keys(loc).length > 0 || spDraft !== undefined)) ||
     Object.keys(draft).some((k) =>
       s === 'General'
         ? !declared.has(k)
@@ -498,7 +510,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     return f.type === 'integer' || f.type === 'number' ? Number(e.value) : e.value
   }
 
-  /** Save the edits (all sections). */
+  /** Save the edits (all sections): env variables, file locations, default chat plugins. */
   async function save() {
     const set = {}
     const unset = []
@@ -509,10 +521,28 @@ function ConfigTab({ data, onSaved, extras = {} }) {
         set[k] = String(v)
       }
     }
+    const done = []
     try {
-      await api.saveEnv({ set, unset })
-      setDraft({})
-      setMsg('Saved to the env file. Restart to apply.')
+      if (spDraft !== undefined) {
+        await api.savePluginConfig('agent-loop', { values: { sessionPlugins: spDraft } })
+        setSpDraft(undefined)
+        done.push('Default chat plugins applied (new chats).')
+      }
+      if (Object.keys(draft).length) {
+        await api.saveEnv({ set, unset })
+        setDraft({})
+        done.push('Saved to the env file. Restart to apply.')
+      }
+      if (Object.keys(loc).length) {
+        const body = { copy }
+        for (const [key, v] of Object.entries(loc)) {
+          body[key] = v.trim() || null
+        }
+        await api.saveLocations(body)
+        setLoc({})
+        done.push('File locations saved. Restart to switch files.')
+      }
+      setMsg(done.join(' '))
       onSaved()
     } catch (err) {
       setMsg(err.message)
@@ -580,17 +610,134 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     <>
       <fieldset className="envgroup">
         <legend>Files</legend>
-        <div className="kv">
-          <span>Config file</span>
-          <code>{data.configPath || '(none: read-only)'}</code>
-          <span>Env file</span>
-          <code>{data.envPath}</code>
-        </div>
-        <p className="hint">
-          The env file (mode 0600) holds the variables edited here; its values win over the
-          environment the server was started in. Plugin settings (Plugins tab) go to the config
-          file.
-        </p>
+        {[
+          ['config', 'Config file', data.configPath, 'Plugins, their settings, plugin folders'],
+          [
+            'env',
+            'Env file',
+            data.envPath,
+            'The variables edited here (mode 0600; wins over the shell)',
+          ],
+        ].map(([key, label, inUse, help]) => {
+          const l = data.locations?.[key] || {}
+          const fixed = l.source === 'shell' || l.source === 'fixed' || !data.restartable
+          const next = key in loc ? loc[key].trim() || l.default : l.path
+          return (
+            <div key={key} className="field">
+              <div className="row gap">
+                <label className="grow">{label}</label>
+                <span
+                  className={`pbadge ${l.source === 'shell' ? 'warn' : l.source === 'file' ? 'ok' : ''}`}
+                >
+                  {l.source === 'file' ? 'set here' : l.source || 'default'}
+                </span>
+              </div>
+              <input
+                value={key in loc ? loc[key] : l.source === 'file' ? l.path : ''}
+                placeholder={l.default || inUse}
+                disabled={fixed}
+                onChange={(e) => setLoc({ ...loc, [key]: e.target.value })}
+              />
+              <div className="hint">
+                {help}.{' '}
+                {l.source === 'shell'
+                  ? `Set by ${l.variable} in the shell.`
+                  : !data.restartable
+                    ? 'This server cannot restart itself; set it in the shell.'
+                    : `Empty: the default. Shell override: ${l.variable}.`}
+              </div>
+              {next && inUse && next !== inUse && (
+                <div className="hint warntext">
+                  ⚠ In use: <code>{inUse}</code>. {key in loc ? 'After saving, a' : 'A'} restart
+                  switches to <code>{next}</code>.
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {Object.keys(loc).length > 0 && (
+          <label className="check">
+            <input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} />
+            Copy the current file to a new location that does not exist yet
+          </label>
+        )}
+      </fieldset>
+      <fieldset className="envgroup">
+        <legend>Plugins enabled in new sessions</legend>
+        {!sp && <div className="hint">Loading…</div>}
+        {sp?.error && <div className="hint">Unavailable (agent-loop): {sp.error}</div>}
+        {sp?.plugins &&
+          (() => {
+            const list = spDraft !== undefined ? spDraft : sp.sessionPlugins
+            const all = list === null
+            const sw = new Map(sp.plugins.map((p) => [p.id, p]))
+            // every loaded plugin; the ones the chat footer cannot switch (no tools or system
+            // prompt: agent-loop, llm, approvals, ui-web, …) always run, so they are locked on
+            const ids = [
+              ...new Set([
+                ...data.plugins.filter((p) => p.status === 'loaded').map((p) => p.id),
+                ...sp.plugins.map((p) => p.id),
+              ]),
+            ].sort()
+            const locked = (id) => !sw.has(id)
+            const on = new Set(all ? ids : [...list, ...ids.filter(locked)])
+            /** Toggle one plugin (an explicit list from then on). */
+            const toggle = (id) => {
+              const next = new Set(on)
+              next.has(id) ? next.delete(id) : next.add(id)
+              setSpDraft(ids.filter((x) => next.has(x) && !locked(x)))
+            }
+            return (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={all}
+                    onChange={(e) =>
+                      setSpDraft(e.target.checked ? null : ids.filter((x) => !locked(x)))
+                    }
+                  />
+                  All plugins (also ones installed later)
+                </label>
+                {ids.map((id) => {
+                  const p = sw.get(id)
+                  return (
+                    <label
+                      key={id}
+                      className="check"
+                      title={p ? [...p.tools, ...p.context].join(', ') : ''}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={all || locked(id)}
+                        checked={on.has(id)}
+                        onChange={() => toggle(id)}
+                      />
+                      <code>{id}</code>
+                      <span className="hint">
+                        {locked(id)
+                          ? 'always on'
+                          : p
+                            ? [
+                                p.tools.length ? `${p.tools.length} tool(s)` : '',
+                                p.context.length ? 'system prompt' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(', ')
+                            : ''}
+                      </span>
+                    </label>
+                  )
+                })}
+                <p className="hint">
+                  The plugins a new chat starts with; change them in a running chat from Plugins in
+                  the sidebar footer. "Always on" plugins add no tools or system-prompt text and run
+                  in every chat (replace the plugin to change one). Takes effect when saved (no
+                  restart).
+                </p>
+              </>
+            )
+          })()}
       </fieldset>
       <fieldset className="envgroup">
         <legend>Custom variables</legend>
@@ -690,21 +837,23 @@ function ConfigTab({ data, onSaved, extras = {} }) {
         )}
         {msg && <div className="hint">{msg}</div>}
         <div className="row end gap settings-save">
-          {Object.keys(draft).length > 0 && (
-            <span className="hint">{Object.keys(draft).length} unsaved change(s)</span>
-          )}
+          {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
           <button
             type="button"
             className="ghost"
-            disabled={!Object.keys(draft).length}
-            onClick={() => setDraft({})}
+            disabled={!changes}
+            onClick={() => {
+              setDraft({})
+              setLoc({})
+              setSpDraft(undefined)
+            }}
           >
             Discard
           </button>
           <button
             type="button"
             className="primary"
-            disabled={!data.writable || !Object.keys(draft).length}
+            disabled={!data.writable || !changes}
             onClick={save}
           >
             Save

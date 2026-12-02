@@ -1554,3 +1554,22 @@ aside .item.active .rename {
   font-size: 11px;
   margin-top: 2px;
 }
+.warntext {
+  color: var(--warn, #b26a00);
+}
+label.check {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 4px 0;
+  font-weight: normal;
+}
+label.check input {
+  width: auto;
+  flex: none;
+  margin: 0;
+}
+label.check .hint {
+  margin: 0;
+}

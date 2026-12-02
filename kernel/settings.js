@@ -13,6 +13,7 @@
  *   applyEnvFile('/home/me/harness-data')                        // file values into process.env
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 /** The kernel process environment as started (before any env file was applied). */
@@ -293,8 +294,56 @@ export const KERNEL_ENV = [
   },
 ]
 
-/** Path of the harness env file inside the data folder. */
+/** Default path of the harness env file: inside the data folder. */
 export const envFilePath = (home) => path.join(home, 'harness.env')
+
+/** Bootstrap file (in the data folder) naming the config and env files chosen in the UI. */
+export const locationsPath = (home) => path.join(home, 'locations.json')
+
+/** Shell variables that pick the files; they win over locations.json. */
+const LOCATION_VARS = { config: 'HARNESS_CONFIG', env: 'HARNESS_ENV_FILE' }
+
+/**
+ * Expand a leading `~` and make a path absolute (relative to `base`).
+ *
+ * @param {string} p
+ * @param {string} base
+ * @returns {string}
+ */
+export const resolvePath = (p, base) =>
+  path.resolve(base, String(p).replace(/^~(?=$|\/)/, os.homedir()))
+
+/**
+ * Where the config file and the env file are: the shell (`HARNESS_CONFIG`, `HARNESS_ENV_FILE`),
+ * else `<home>/locations.json` (written by the Config tab), else the defaults. Re-read on every
+ * kernel start, so a change takes effect after a restart.
+ *
+ * @param {string} root
+ * @param {string} home
+ * @returns {{config: Location, env: Location}}  Location = {path, source: 'shell'|'file'|'default',
+ *   default}
+ */
+export function resolveLocations(root, home) {
+  let saved = {}
+  try {
+    saved = JSON.parse(fs.readFileSync(locationsPath(home), 'utf8')) || {}
+  } catch {
+    /* none yet */
+  }
+  const defaults = { config: path.join(root, 'harness.config.json'), env: envFilePath(home) }
+  const out = {}
+  for (const [key, name] of Object.entries(LOCATION_VARS)) {
+    const shell = SHELL_ENV[name]
+    const source = shell ? 'shell' : saved[key] ? 'file' : 'default'
+    const p = shell
+      ? resolvePath(shell, root)
+      : saved[key]
+        ? resolvePath(saved[key], root)
+        : defaults[key]
+    out[key] = { path: p, source, default: defaults[key], variable: name }
+  }
+  return out
+}
 
 /**
  * Parse a dotenv-style file: `KEY=value`, `KEY="json-escaped"`, `# comments`.
@@ -357,17 +406,18 @@ export function writeEnvFile(file, values) {
  * @param {string} key
  * @returns {boolean}
  */
-export const validEnvKey = (key) => KEY_RE.test(key) && !key.startsWith('HARNESS_HOME')
+export const validEnvKey = (key) =>
+  KEY_RE.test(key) && !key.startsWith('HARNESS_HOME') && !Object.values(LOCATION_VARS).includes(key)
 
 /**
  * Put the env file's values into process.env (file wins over the shell); keys removed from the
  * file since the last call go back to their shell value (or are deleted).
  *
- * @param {string} home
+ * @param {string} file  the env file
  * @returns {Record<string, string>}  the file values
  */
-export function applyEnvFile(home) {
-  const values = readEnvFile(envFilePath(home))
+export function applyEnvFile(file) {
+  const values = readEnvFile(file)
   for (const k of applied) {
     if (!(k in values)) {
       if (k in SHELL_ENV) {
@@ -394,8 +444,8 @@ export function applyEnvFile(home) {
  * @param {Record<string, any>} [defaults]  key -> value used when set nowhere (source 'default')
  * @returns {Record<string, {source: 'file'|'shell'|'default'|'unset', value: string, set: boolean, shell: boolean}>}
  */
-export function envState(home, keys, secretKeys, defaults = {}) {
-  const file = readEnvFile(envFilePath(home))
+export function envState(envPath, keys, secretKeys, defaults = {}) {
+  const file = readEnvFile(envPath)
   const out = {}
   for (const k of new Set([...keys, ...Object.keys(file)])) {
     const inFile = k in file

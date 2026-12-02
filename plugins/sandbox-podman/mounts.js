@@ -36,6 +36,16 @@ export function parseRoots(value) {
 }
 
 /**
+ * Name a mount appears under (`<mountDir>/<name>`): `as`, else the last segment of its path, else
+ * the root name (a whole root). Used everywhere so the names checked are the names mounted.
+ *
+ * @param {{root: string, path?: string, as?: string}} m
+ * @returns {string}
+ */
+export const mountName = (m) =>
+  m.as || path.basename(String(m.path ?? '').replace(/\/+$/, '')) || m.root
+
+/**
  * Check the shape of one requested mount (no file system access).
  *
  * @param {Map<string, string>} roots
@@ -76,7 +86,7 @@ export async function resolveMount(roots, m) {
   if (!(await fs.promises.stat(host)).isDirectory()) {
     throw new Error(`${m.root}:${rel} is not a folder`)
   }
-  const as = m.as || path.basename(host) || m.root
+  const as = mountName(m)
   return { host, as, root: m.root, path: rel }
 }
 
@@ -98,7 +108,7 @@ export function checkPayload(roots, payload) {
   const names = new Set()
   for (const m of payload.mounts) {
     checkMount(roots, m)
-    const as = m.as || path.basename(String(m.path || '').replace(/\/+$/, '')) || m.root
+    const as = mountName(m)
     if (names.has(as)) {
       throw new Error(`two data folders named ${as}; set "as"`)
     }

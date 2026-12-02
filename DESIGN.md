@@ -1,6 +1,6 @@
 # Harness: Design and Status
 
-Nov 29, 2026 · Joe
+Dec 2, 2026 · Joe
 
 The harness is a small general-purpose agent platform: a Node kernel plus plugins. Applications are plugins built on it and live outside this repo; training ops, the first one, is documented in the trainer repo (`docs/OPS_PLAN.md`). This file describes the harness as it is in the code, at the level of goals, design and status. The contracts are the reference for details:
 
@@ -171,8 +171,9 @@ Every plugin is configurable from any UI through a typed `settings` schema in it
 
 - **Where values live.** Behaviour goes in `harness.config.json` (`pluginDirs`, `plugins.enabled`, `plugins.config.<id>`). Credentials and endpoints go in `harness-data/harness.env` (mode 0600; the file wins over the shell). One source per key.
 - **Effective config.** Plugins report the values they run with (`k.settings.effective`, or `effectiveConfig` from a process plugin). UIs show them as placeholders. Other plugins can read them too: guard reads a plugin's `approvals` mode this way.
-- **Writes and restarts.** `PUT /config/plugins/:id` validates against the schema and writes atomically. `kernel/host.js` restarts the kernel in-process (`POST /config/restart`); requests during a restart wait.
-- **Three layers:** server default (plugin settings) → per-session override (a session event, e.g. `sandbox-files.rules`) → per call, within limits. Session settings (provider, model, effort, temperature, tools mode, system prompt) are per session; maxSteps is not yet. Enabled plugins can also be switched off per session (`agent-loop.plugins`, checkboxes under the chat list in ui-web): their tools and context blocks leave that session's system prompt and tool definitions.
+- **Settings UI.** Two tabs. *Config*: the environment variables in sections (General, Server, Kernel, Provider, Sandbox, Sandbox-Egress; a plugin names its section with `settings.section`), each showing where its value comes from: `file` (harness.env), `shell`, `default` (the declared `default`, i.e. what `process.env.X || default` falls back to) or `unset`. General holds the file locations (shell `HARNESS_CONFIG`/`HARNESS_ENV_FILE` > `<home>/locations.json` > defaults; re-read on each start), the plugins on in new chats and custom variables; Provider also holds the browser-side LLM settings. *Plugins*: enable/disable and per-plugin settings.
+- **Writes and restarts.** `PUT /config/plugins/:id` validates against the schema and writes atomically. A field marked `apply: 'live'` or `apply: 'sandbox'` is applied at once through the plugin's `k.settings.onChange` (no kernel restart); `sandbox` fields reach running containers after **Restart sandbox** (`POST /config/sandbox/restart` → the sandbox service's optional `restartAll()`, files kept). Anything else, and every env-file change, needs `kernel/host.js` to restart the kernel in-process (`POST /config/restart`); requests during a restart wait.
+- **Three layers:** server default (plugin settings) → per-session override (a session event, e.g. `sandbox-files.rules`) → per call, within limits. Session settings (provider, model, effort, temperature, tools mode, system prompt) are per session; maxSteps is not yet. Enabled plugins can also be switched off per session (`agent-loop.plugins`, checkboxes under the chat list in ui-web): their tools and context blocks leave that session's system prompt and tool definitions. Which are on in a new session is the agent-loop setting `sessionPlugins` (unset: all); a session's first run pins it as an `agent-loop.plugins` event. Plugins without tools or context (approvals, guard, llm, …) always run; they are replaced, not switched.
 
 ## Shipped plugins
 
@@ -205,7 +206,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 **Testing**
 
-- `npm test`: 107 unit and integration tests pass (real-Podman tests are skipped without Podman), including capability checks, the same plugin run in-process and in a host, the egress proxy, and the style test. Podman is replaced by a stub; LLMs by a scripted fake.
+- `npm test`: 132 unit and integration tests pass (real-Podman tests are skipped without Podman), including capability checks, the same plugin run in-process and in a host, the egress proxy, and the style test. Podman is replaced by a stub; LLMs by a scripted fake.
 - Property test: every model request equals `rebuildRequest(log, seq)`.
 - Docs-vs-runtime test: each plugin's README lists everything it registers.
 - `REAL_PODMAN=1 npm run test:podman`: the same boundaries against real rootless Podman.
@@ -228,7 +229,9 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - [x] Per-session plugin switches: a running session can drop or re-add enabled plugins' tools and system-prompt blocks (`agent-loop.plugins`).
 - [x] Read-only data folders per session (`sandbox-podman.mounts`, confined to `mountRoots`; container restarts on change).
 - [x] Git in/out (`sandbox-git`): one host branch imported as a fresh clone (no host config/hooks/path); agent changes exported as bundle + patch blobs; applied to the host only by the user, as a new branch.
+- [x] Settings reorganised: Config tab with sections and declared env defaults; live / sandbox-restart plugin settings; hints for root lists.
 - [ ] `maxSteps` per session (the other session settings are done).
+- [ ] `sandbox-git` roots apply live (needs the root list moved from the `repo_import` description into a context block); env-file changes still need a kernel restart.
 - [ ] Verify Claude and other non-Azure providers against the real APIs.
 - [ ] Sandbox plugin hosts and process plugins (network namespace or bubblewrap) so the egress proxy and file limits cannot be bypassed.
 - [ ] Verify telegram and gmail against the real APIs (tested against fake servers only); optional Gmail inbound polling.
@@ -252,6 +255,8 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-03 | Harness | Plugins on in new chats (agent-loop `sessionPlugins`, live; `GET /agent-loop/plugins`; pinned on a session's first run) edited in Config → General. Config and env file locations editable (`PUT /config/locations`, `<home>/locations.json`, shell `HARNESS_CONFIG`/`HARNESS_ENV_FILE` win; restart warning, optional copy). Tests added. |
+| 2026-12-02 | Harness | Settings: Chat and Environment tabs merged into a sectioned Config tab (sidebar General/Server/Kernel/Provider/Sandbox/Sandbox-Egress, `settings.section`); env fields declare `default` and show source `default`. Field `apply: live\|sandbox` + `k.settings.onChange` apply plugin settings without a restart; `POST /config/sandbox/restart` + sandbox `restartAll()` and a "Restart sandbox" button. Help and examples for sandbox-git roots and data folder roots. Data folders: one naming rule (`as`, else sub-folder, else root name); a whole root mounts under its root name. Tests: live settings, restartAll, tests/mounts.test.mjs, config UI e2e. |
 | 2026-11-30 | Harness | Read-only data folders (sandbox-podman `mountRoots`, `sandbox-podman.mounts`, routes, context) and the `sandbox-git` plugin (repo_import APPROVE / repo_export READ, user-only apply route, export card, "Data & repos" panel). Worktrees and RO-mounted repos rejected: a worktree needs the host `.git` writable and shares its hooks/config. Tests: tests/sandbox-git.test.mjs (podman stub + real git). |
 | 2026-11-30 | Harness | Per-session plugin switches: `agent-loop.plugins` event, `GET /agent-loop/sessions/:id/plugins`, sidebar checkboxes in ui-web. Kernel: `k.context.list()`, `plugin` on collected blocks, dispatcher `unavailable` refusal. Test added. |
 | 2026-11-29 | Plan | Split from the combined plan: this file is the harness part; training ops moved to the trainer repo (`docs/OPS_PLAN.md`). Architecture diagram redrawn in Mermaid. Application plugin rows dropped from Shipped plugins. |

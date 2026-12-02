@@ -11,7 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { configFrom, createEngine } from './engine.js'
-import { checkPayload, parseRoots, resolveMount } from './mounts.js'
+import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.js'
 
 /** Send a JSON response. */
 const sendJson = (res, body, status = 200) => {
@@ -113,8 +113,7 @@ export default {
           return ''
         }
         const lines = list.map((m) => {
-          const as = m.as || path.basename(String(m.path || '').replace(/\/+$/, '')) || m.root
-          return `- ${cfg.mountDir}/${as}`
+          return `- ${cfg.mountDir}/${mountName(m)}`
         })
         return `Read-only data folders in the sandbox (read them in place; write results to ${cfg.workdir}):\n${lines.join('\n')}`
       },

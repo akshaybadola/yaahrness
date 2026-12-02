@@ -198,6 +198,10 @@ export const planPluginEnabled = (id, enabled) =>
 
 /** Edit the harness env file: `{set: {KEY: value}, unset: [KEY]}`. */
 export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
+/** Choose the config/env file: `{config?, env?: path | null, copy?}`; used after a restart. */
+export const saveLocations = (body) => post('/api/config/locations', body, 'PUT')
+/** Plugins a chat can switch and the defaults for new chats (agent-loop). */
+export const defaultSessionPlugins = () => fetch('/api/agent-loop/plugins').then(json)
 
 /** Restart the kernel in-process (the token changes: reload the page afterwards). */
 export const restartKernel = () => post('/api/config/restart', {})

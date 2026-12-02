@@ -70,11 +70,17 @@ export default {
    * @param {object} k  kernel API object
    */
   setup(k) {
+    // plugins on in a new session (ids; null = every plugin); applies live (plugin.json)
+    let sessionPlugins = Array.isArray(k.config?.sessionPlugins) ? k.config.sessionPlugins : null
+    k.settings.onChange((config) => {
+      sessionPlugins = Array.isArray(config.sessionPlugins) ? config.sessionPlugins : null
+    })
     k.settings.effective(() => ({
       maxSteps: MAX_STEPS,
       defaultProvider: 'azure',
       defaultTools: 'off',
       ...k.config,
+      sessionPlugins: sessionPlugins ?? null,
     }))
     const llm = k.services.get('llm')
     const runs = new Map() // session -> AbortController
@@ -97,7 +103,44 @@ export default {
      * @returns {Set<string>} plugin ids
      */
     function disabledPlugins(session) {
-      return new Set(k.log.latest(session, 'agent-loop.plugins')?.payload.disabled || [])
+      const e = k.log.latest(session, 'agent-loop.plugins')
+      if (e) {
+        return new Set(e.payload.disabled || [])
+      }
+      // a session that never ran starts with the configured defaults; older ones keep every plugin
+      return new Set(k.log.latest(session, 'system') ? [] : defaultDisabled())
+    }
+
+    /**
+     * Plugins that add to the model's context (tools or system prompt blocks), except this one.
+     *
+     * @returns {string[]}
+     */
+    function switchable() {
+      const ids = new Set(k.tools.list().map((t) => t.owner))
+      for (const id of contextOwners) {
+        ids.add(id)
+      }
+      ids.delete(k.id)
+      return [...ids].sort()
+    }
+    let contextOwners = new Set() // refreshed by refreshOwners(); context.list() is async
+    /** Refresh the plugins that contribute system-prompt blocks. */
+    async function refreshOwners() {
+      contextOwners = new Set((await k.context.list()).map((c) => c.plugin))
+    }
+
+    /**
+     * Plugins off in a new session: every switchable plugin not in `sessionPlugins`.
+     *
+     * @returns {string[]}
+     */
+    function defaultDisabled() {
+      if (!sessionPlugins) {
+        return []
+      }
+      const on = new Set(sessionPlugins)
+      return switchable().filter((id) => !on.has(id))
     }
 
     /**
@@ -120,6 +163,20 @@ export default {
      * @returns {Promise<boolean>} whether tools are enabled for this run
      */
     async function ensureSystem(session, settings) {
+      await refreshOwners()
+      if (
+        sessionPlugins &&
+        !k.log.latest(session, 'agent-loop.plugins') &&
+        !k.log.latest(session, 'system')
+      ) {
+        // pin the defaults on the first run, so later config changes leave this session alone
+        k.log.append(
+          session,
+          'agent-loop.plugins',
+          { disabled: defaultDisabled() },
+          { actor: 'system' },
+        )
+      }
       const off = disabledPlugins(session)
       const toolsOn = settings.tools !== 'off' && activeTools(session).length > 0
       const all = await k.context.collect(session, { tools: toolsOn })
@@ -886,8 +943,31 @@ export default {
 
     // GET -> plugins that add to the model's context (tools or system prompt blocks), and whether
     // each is on for this session: {plugins: [{id, enabled, tools: [names], context: [ids]}]}
+    // GET -> the plugins a session can switch and the defaults for new sessions:
+    // {plugins: [{id, tools: [names], context: [ids]}], sessionPlugins: [ids] | null (= all)}
+    k.http.route('GET', '/plugins', async (req, res) => {
+      const byId = new Map()
+      /** Entry for one plugin id. */
+      const entry = (id) => {
+        if (!byId.has(id)) {
+          byId.set(id, { id, tools: [], context: [] })
+        }
+        return byId.get(id)
+      }
+      for (const tool of k.tools.list()) {
+        entry(tool.owner).tools.push(tool.name)
+      }
+      for (const c of await k.context.list()) {
+        entry(c.plugin).context.push(c.id)
+      }
+      byId.delete(k.id)
+      const plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+      sendJson(res, 200, { plugins, sessionPlugins })
+    })
+
     k.http.route('GET', '/sessions/:id/plugins', async (req, res, { params }) => {
       const session = ensure(params.id)
+      await refreshOwners()
       const off = disabledPlugins(session.id)
       const byId = new Map()
       /** Entry for one plugin id. */

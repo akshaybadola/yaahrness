@@ -11,7 +11,7 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.js'
-import { applyEnvFile } from './settings.js'
+import { applyEnvFile, resolveLocations } from './settings.js'
 import { env, readJsonFile } from './util.js'
 
 /**
@@ -23,7 +23,6 @@ import { env, readJsonFile } from './util.js'
 export async function createHost({ root = process.cwd(), home } = {}) {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
-  const configPath = path.join(root, 'harness.config.json')
   let ready = null
 
   const host = {
@@ -32,14 +31,25 @@ export async function createHost({ root = process.cwd(), home } = {}) {
     restarting: false,
     root,
     home,
-    configPath,
+    configPath: null,
+    envPath: null,
 
-    /** Start a kernel from the current env file and config file. */
+    /** Start a kernel from the env file and config file (locations re-read each start). */
     async start() {
       fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-      applyEnvFile(home)
-      const config = readJsonFile(configPath, {})
-      host.kernel = await createKernel({ root, home, config, configPath, host })
+      const where = resolveLocations(root, home)
+      host.configPath = where.config.path
+      host.envPath = where.env.path
+      applyEnvFile(host.envPath)
+      const config = readJsonFile(host.configPath, {})
+      host.kernel = await createKernel({
+        root,
+        home,
+        config,
+        configPath: host.configPath,
+        envPath: host.envPath,
+        host,
+      })
       host.restartNeeded = false
       return host.kernel
     },

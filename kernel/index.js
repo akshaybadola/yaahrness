@@ -16,6 +16,7 @@ import { Tools } from './tools.js'
 import { checkRequest, newToken, tokenMatches } from './guard.js'
 import { env, fail, readJson, readJsonFile } from './util.js'
 import { loadPlugins } from './plugins.js'
+import { envFilePath } from './settings.js'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
 import { Capabilities } from './caps.js'
@@ -46,9 +47,11 @@ const RESERVED = new Set([
 /**
  * Create and start a kernel (recovers interrupted sessions and loads plugins).
  *
- * @param {{root?: string, home?: string, config?: object, configPath?: string, host?: object,
+ * @param {{root?: string, home?: string, config?: object, configPath?: string, envPath?: string,
+ *   host?: object,
  *   pluginDirs?: string[]}} [options]
  *   configPath = file the /config routes write (none: configuration is read-only)
+ *   envPath = the env file (default `<home>/harness.env`)
  *   host = the kernel host (kernel/host.js), which can restart the kernel
  *   root = project directory, home = data directory (default `<root>/harness-data` or $HARNESS_HOME),
  *   config = contents of harness.config.json (read from root when omitted)
@@ -59,6 +62,7 @@ export async function createKernel({
   home,
   config,
   configPath,
+  envPath,
   host,
   pluginDirs,
 } = {}) {
@@ -68,6 +72,7 @@ export async function createKernel({
   config ||= readJsonFile(path.join(root, 'harness.config.json'), {})
   const k = new Kernel({ root, home, config, pluginDirs })
   k.configPath = configPath || null
+  k.envPath = envPath || envFilePath(home)
   k.host = host || null
   await k.start()
   return k

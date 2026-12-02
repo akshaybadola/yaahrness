@@ -7,6 +7,7 @@
  *   GET  /api/sessions/<id>/stream       -> server-sent events (persisted + ephemeral)
  */
 import fs from 'node:fs'
+import path from 'node:path'
 import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
 import { env, fail, readJsonFile, sendJson, validateArgs } from './util.js'
@@ -15,8 +16,10 @@ import { KERNEL_VERSION } from './plugins.js'
 import {
   applyValues,
   checkSchema,
-  envFilePath,
   envState,
+  locationsPath,
+  resolveLocations,
+  resolvePath,
   getPath,
   readEnvFile,
   validateField,
@@ -511,12 +514,68 @@ export function coreRoutes(k) {
       },
       'token',
     ),
+    // choose the config file and/or the env file: {config?, env?: path | null (default), copy?}.
+    // Written to <home>/locations.json; used from the next restart. copy: copy the current file
+    // to a new location that does not exist yet.
+    R(
+      'PUT',
+      '/config/locations',
+      async (req, res, { json }) => {
+        if (!k.host) {
+          return fail(
+            res,
+            501,
+            'This kernel was not started by the host; set the paths in the shell',
+          )
+        }
+        const b = await json()
+        const where = resolveLocations(k.root, k.home)
+        const file = locationsPath(k.home)
+        const saved = readJsonFile(file, {})
+        const current = { config: k.configPath, env: k.envPath }
+        for (const key of ['config', 'env']) {
+          if (!(key in b)) {
+            continue
+          }
+          if (where[key].source === 'shell') {
+            return fail(res, 409, `${key}: set by ${where[key].variable} in the shell`)
+          }
+          if (b[key] === null || b[key] === '') {
+            delete saved[key]
+            continue
+          }
+          if (typeof b[key] !== 'string') {
+            return fail(res, 400, `${key}: path must be a string`)
+          }
+          const target = resolvePath(b[key], k.root)
+          if (!fs.existsSync(path.dirname(target))) {
+            return fail(res, 400, `${key}: folder ${path.dirname(target)} does not exist`)
+          }
+          if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+            return fail(res, 400, `${key}: ${target} is a folder`)
+          }
+          if (b.copy && !fs.existsSync(target) && current[key] && fs.existsSync(current[key])) {
+            fs.copyFileSync(current[key], target)
+            fs.chmodSync(target, key === 'env' ? 0o600 : 0o644)
+          }
+          saved[key] = target
+        }
+        writeJsonAtomic(file, saved)
+        k.host.restartNeeded = true
+        sendJson(res, 200, {
+          ok: true,
+          restartNeeded: true,
+          locations: resolveLocations(k.root, k.home),
+        })
+      },
+      'token',
+    ),
     R(
       'PUT',
       '/config/env',
       async (req, res, { json }) => {
         const b = await json()
-        const file = envFilePath(k.home)
+        const file = k.envPath
         const values = readEnvFile(file)
         for (const [key, v] of Object.entries(b.set || {})) {
           if (!validEnvKey(key)) {
@@ -740,14 +799,20 @@ function configView(k) {
     restartNeeded: !!k.host?.restartNeeded,
     sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll,
     configPath: k.configPath,
-    envPath: envFilePath(k.home),
+    envPath: k.envPath,
+    locations: k.host
+      ? resolveLocations(k.root, k.home)
+      : {
+          config: { path: k.configPath, source: 'fixed' },
+          env: { path: k.envPath, source: 'fixed' },
+        },
     pluginsFromEnv: env('HARNESS_PLUGINS') || null,
     enabledListed: !!listed,
     kernelVersion: KERNEL_VERSION,
     plugins,
     envFields,
     env: envState(
-      k.home,
+      k.envPath,
       envFields.map((f) => f.key),
       secrets,
       Object.fromEntries(envFields.map((f) => [f.key, f.default])),

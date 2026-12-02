@@ -48,6 +48,16 @@
         "type": "text",
         "label": "Default system prompt",
         "help": "Used when a client sends none"
+      },
+      {
+        "key": "sessionPlugins",
+        "type": "list",
+        "item": {
+          "type": "string"
+        },
+        "label": "Plugins on in new chats",
+        "apply": "live",
+        "help": "Plugin ids whose tools and system-prompt blocks are on in a new chat (switch them per chat in the sidebar). Unset: every plugin. Edit in Settings → Config → General."
       }
     ]
   },
@@ -66,7 +76,8 @@
         "error",
         "inject",
         "llm_call",
-        "summary"
+        "summary",
+        "agent-loop.plugins"
       ],
       "emit": [
         "run",

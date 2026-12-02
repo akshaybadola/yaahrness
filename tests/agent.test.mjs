@@ -362,3 +362,42 @@ test('agent: per-session plugin switches hide context and tools, refuse calls, a
     await b.close()
   }
 })
+
+test('agent: sessionPlugins sets the plugins on in new chats, pinned on the first run', async () => {
+  const b = await boot({
+    plugins: P,
+    config: { plugins: { config: { 'agent-loop': { sessionPlugins: ['q'] } } } },
+  })
+  try {
+    b.kernel.tools.register({ name: 'p_tool', description: 'd', tier: 'READ', run: () => 'P' }, 'p')
+    b.kernel.tools.register({ name: 'q_tool', description: 'd', tier: 'READ', run: () => 'Q' }, 'q')
+    b.kernel.contexts.push({ id: 'p-ctx', plugin: 'p', system: () => 'P-INSTRUCTIONS' })
+    const d = (await b.api('GET', '/agent-loop/plugins')).json
+    assert.deepEqual(d.sessionPlugins, ['q'])
+    assert.ok(d.plugins.some((p) => p.id === 'p' && p.tools[0] === 'p_tool'))
+    const s = newSession(b)
+    assert.ok(
+      (await b.api('GET', `/agent-loop/sessions/${s}/plugins`)).json.disabled.includes('p'),
+      'defaults shown before the first run',
+    )
+    globalThis.__llm.script.push({ content: 'hi' })
+    await send(b, s, 'x', { tools: 'auto', systemPrompt: 'S' })
+    await finished(b, s)
+    assert.doesNotMatch(events(b, s, 'system').at(-1).payload.text, /P-INSTRUCTIONS/)
+    const pin = events(b, s, 'agent-loop.plugins').at(-1)
+    assert.equal(pin.actor, 'system')
+    assert.ok(pin.payload.disabled.includes('p') && !pin.payload.disabled.includes('q'))
+
+    // a live change (all plugins) reaches new chats only
+    await b.kernel.onConfig.get('agent-loop')({ sessionPlugins: null })
+    assert.equal((await b.api('GET', '/agent-loop/plugins')).json.sessionPlugins, null)
+    const fresh = newSession(b)
+    assert.deepEqual(
+      (await b.api('GET', `/agent-loop/sessions/${fresh}/plugins`)).json.disabled,
+      [],
+    )
+    assert.ok((await b.api('GET', `/agent-loop/sessions/${s}/plugins`)).json.disabled.includes('p'))
+  } finally {
+    await b.close()
+  }
+})

@@ -9,6 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createHost } from '../kernel/host.js'
 import {
@@ -286,5 +287,35 @@ test('sandbox-podman reports the config it runs with (env and defaults applied)'
     assert.equal(eff.podman, undefined, 'host paths are not shown')
   } finally {
     await b.close()
+  }
+})
+
+test('locations: config and env files chosen in the UI are used after a restart; shell wins', async () => {
+  const h = await start({})
+  try {
+    const before = (await h.api('GET', '/config')).json
+    assert.equal(before.locations.config.source, 'default')
+    assert.equal(before.locations.env.path, before.envPath)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loc-'))
+    const envNew = path.join(dir, 'other.env')
+    let r = await h.api('PUT', '/config/locations', { env: envNew, copy: true })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    assert.equal(r.json.locations.env.source, 'file')
+    assert.ok(fs.existsSync(envNew) || !fs.existsSync(before.envPath), 'copied when present')
+    assert.equal((await h.api('GET', '/config')).json.restartNeeded, true)
+    r = await h.api('PUT', '/config/locations', { config: path.join(dir, 'missing', 'x.json') })
+    assert.equal(r.status, 400)
+    assert.equal(
+      (await h.api('PUT', '/config/env', { set: { HARNESS_ENV_FILE: '/x' } })).status,
+      400,
+      'locations cannot be set inside the env file',
+    )
+    await h.api('POST', '/config/restart', {})
+    const after = (await h.api('GET', '/config')).json
+    assert.equal(after.envPath, envNew)
+    r = await h.api('PUT', '/config/locations', { env: null })
+    assert.equal(r.json.locations.env.source, 'default')
+  } finally {
+    await h.close()
   }
 })
