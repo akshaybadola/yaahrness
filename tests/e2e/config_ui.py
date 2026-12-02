@@ -149,12 +149,12 @@ def main():
         nav = page.locator(".settings-nav button").all_inner_texts()
         check(
             "sections in order",
-            nav[:4] == ["General", "Server", "Kernel", "LLM"] and "settings-demo" in nav,
+            nav[:4] == ["General", "Server", "Kernel", "Provider"] and "settings-demo" in nav,
             str(nav),
         )
-        page.click('.settings-nav button:has-text("LLM")')
+        page.click('.settings-nav button:has-text("Provider")')
         check(
-            "LLM browser settings shown", "Provider" in page.locator(".settings-main").inner_text()
+            "LLM browser settings shown", "Temperature" in page.locator(".settings-main").inner_text()
         )
         page.click('.settings-nav button:has-text("Kernel")')
         lvl = page.locator(".field", has_text="HARNESS_LOG_LEVEL")
@@ -211,7 +211,7 @@ def main():
         )
         before = config_file()["plugins"]["config"]["settings-demo"]
         card.locator('button:has-text("Save")').click()
-        page.wait_for_selector("text=Saved. Restart to apply.")
+        page.wait_for_selector("text=/^Saved/")
         check(
             "saving the unchanged JSON pins no defaults",
             config_file()["plugins"]["config"]["settings-demo"] == before,

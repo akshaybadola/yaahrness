@@ -971,6 +971,21 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   }
 
   /**
+   * Kill every running container this engine started, keeping files; each starts again (with the
+   * current settings) on its next use.
+   *
+   * @returns {Promise<number>}  containers restarted
+   */
+  async function restartAll() {
+    const ids = [...lastUsed.keys()].filter((s) => !busy.has(s))
+    for (const s of ids) {
+      lastUsed.delete(s)
+      await killContainer(s).catch(() => {})
+    }
+    return ids.length
+  }
+
+  /**
    * Stop a session's container but keep its files (archived chats).
    *
    * @param {string} session
@@ -984,6 +999,7 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
     capabilities,
     health,
     release,
+    restartAll,
     exec,
     writeFile,
     readFile,

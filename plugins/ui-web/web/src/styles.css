@@ -1549,3 +1549,8 @@ aside .item.active .rename {
     padding: 0 0 6px;
   }
 }
+
+.field.inline .hint {
+  font-size: 11px;
+  margin-top: 2px;
+}

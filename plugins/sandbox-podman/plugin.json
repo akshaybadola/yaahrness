@@ -17,7 +17,8 @@
         "key": "image",
         "type": "string",
         "placeholder": "localhost/chat-sandbox:latest",
-        "help": "Overrides SANDBOX_IMAGE"
+        "help": "Overrides SANDBOX_IMAGE",
+        "apply": "sandbox"
       },
       {
         "key": "workdir",
@@ -37,18 +38,21 @@
       {
         "key": "memory",
         "type": "string",
-        "placeholder": "2g"
+        "placeholder": "2g",
+        "apply": "sandbox"
       },
       {
         "key": "cpus",
         "type": "string",
-        "placeholder": "2"
+        "placeholder": "2",
+        "apply": "sandbox"
       },
       {
         "key": "pids",
         "type": "integer",
         "min": 16,
-        "placeholder": "512"
+        "placeholder": "512",
+        "apply": "sandbox"
       },
       {
         "key": "network",
@@ -63,17 +67,20 @@
       {
         "key": "readOnly",
         "type": "boolean",
-        "label": "Read-only root filesystem"
+        "label": "Read-only root filesystem",
+        "apply": "sandbox"
       },
       {
         "key": "tmpfs",
         "type": "string",
-        "placeholder": "/tmp:rw,size=256m"
+        "placeholder": "/tmp:rw,size=256m",
+        "apply": "sandbox"
       },
       {
         "key": "user",
         "type": "string",
-        "help": "Empty: the image's USER"
+        "help": "Empty: the image's USER",
+        "apply": "sandbox"
       },
       {
         "key": "init",
@@ -82,52 +89,64 @@
           "tini",
           "podman",
           "none"
-        ]
+        ],
+        "apply": "sandbox"
       },
       {
         "key": "timeoutMs",
         "type": "integer",
         "min": 1000,
-        "label": "Default timeout (ms)"
+        "label": "Default timeout (ms)",
+        "apply": "live"
       },
       {
         "key": "maxTimeoutMs",
         "type": "integer",
         "min": 1000,
-        "label": "Max timeout (ms)"
+        "label": "Max timeout (ms)",
+        "apply": "live"
       },
       {
         "key": "idleMs",
         "type": "integer",
         "min": 60000,
-        "label": "Stop idle containers after (ms)"
+        "label": "Stop idle containers after (ms)",
+        "apply": "live"
       },
       {
         "key": "mountRoots",
         "type": "list",
         "label": "Data folder roots",
-        "help": "Host folders whose sub-folders users may mount read-only into a session's sandbox (at mountDir/<name>). Nothing outside these can be mounted.",
+        "help": "Host folders whose sub-folders users may mount read-only into a chat's sandbox, at <mountDir>/<folder>. Pick the folders per chat in the side pane (Data & repos); nothing outside these roots can be mounted. Example: name \"datasets\", path \"~/data/datasets\".",
         "item": {
           "type": "object",
           "fields": [
             {
               "key": "name",
               "type": "string",
-              "required": true
+              "required": true,
+              "label": "Name",
+              "placeholder": "datasets",
+              "help": "Short id shown in the picker (letters, digits, . _ -)"
             },
             {
               "key": "path",
               "type": "string",
-              "required": true
+              "required": true,
+              "label": "Host path",
+              "placeholder": "~/data/datasets",
+              "help": "Absolute or ~/ folder on this machine"
             }
           ]
-        }
+        },
+        "apply": "live"
       },
       {
         "key": "mountDir",
         "type": "string",
         "placeholder": "/data",
-        "label": "Data folders appear under"
+        "label": "Data folders appear under",
+        "apply": "sandbox"
       },
       {
         "key": "mountLabel",
@@ -137,7 +156,8 @@
           "keep"
         ],
         "label": "SELinux with data folders",
-        "help": "disable: --security-opt label=disable for containers with data folders (host files are never relabelled). keep: label them container_file_t yourself"
+        "help": "disable: --security-opt label=disable for containers with data folders (host files are never relabelled). keep: label them container_file_t yourself",
+        "apply": "sandbox"
       },
       {
         "key": "runArgs",
@@ -145,13 +165,17 @@
         "item": {
           "type": "string"
         },
-        "label": "Extra podman run args"
+        "label": "Extra podman run args",
+        "apply": "sandbox",
+        "help": "One argument per row, e.g. --device=/dev/fuse"
       },
       {
         "key": "env",
         "type": "json",
         "label": "Container environment",
-        "help": "{\"KEY\": \"value\"}"
+        "help": "{\"KEY\": \"value\"}",
+        "apply": "sandbox",
+        "placeholder": "{\"HF_HOME\": \"/work/.cache/hf\"}"
       }
     ],
     "env": [

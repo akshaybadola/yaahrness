@@ -431,8 +431,14 @@ export function coreRoutes(k) {
         } else {
           delete file.plugins.config[params.id]
         }
-        writeConfigFile(k, file)
-        sendJson(res, 200, { ok: true, config: next, restartNeeded: true })
+        const live = await applyLive(k, p, fields, current, next)
+        writeConfigFile(k, file, !live)
+        sendJson(res, 200, {
+          ok: true,
+          config: next,
+          restartNeeded: !live,
+          sandboxRestart: live === 'sandbox',
+        })
       },
       'token',
     ),
@@ -532,6 +538,21 @@ export function coreRoutes(k) {
       },
       'token',
     ),
+    // restart every running sandbox container (files kept) so new sandbox settings apply; they
+    // start again on next use. Backend-agnostic: the sandbox service's optional restartAll().
+    R(
+      'POST',
+      '/config/sandbox/restart',
+      async (req, res) => {
+        const s = k.services.get('sandbox')?.impl
+        if (!s?.restartAll) {
+          return fail(res, 404, 'The sandbox backend cannot restart its containers')
+        }
+        const n = await s.restartAll()
+        sendJson(res, 200, { ok: true, restarted: n })
+      },
+      'token',
+    ),
     R(
       'POST',
       '/config/restart',
@@ -627,11 +648,49 @@ function readConfigFile(k) {
  * @param {object} k
  * @param {object} data
  */
-function writeConfigFile(k, data) {
+function writeConfigFile(k, data, restart = true) {
   writeJsonAtomic(k.configPath, data)
-  if (k.host) {
+  if (k.host && restart) {
     k.host.restartNeeded = true
   }
+}
+
+/**
+ * Apply a plugin's new config without a restart when it can: the plugin is running, registered
+ * `settings.onChange`, and every changed key is a field with `apply: 'live'` or `'sandbox'`.
+ *
+ * @param {object} k
+ * @param {object} p  plugin entry
+ * @param {object[]} fields
+ * @param {object} current  saved config before
+ * @param {object} next  saved config after
+ * @returns {Promise<false|'live'|'sandbox'>}  false: a restart is needed; 'sandbox': applied, but
+ *   running sandboxes keep the old settings until restarted
+ */
+async function applyLive(k, p, fields, current, next) {
+  const fn = k.onConfig.get(p.manifest.id)
+  if (!fn || p.status !== 'loaded') {
+    return false
+  }
+  const top = new Set([...Object.keys(current), ...Object.keys(next)])
+  const changed = [...top].filter(
+    (key) => JSON.stringify(current[key]) !== JSON.stringify(next[key]),
+  )
+  let sandbox = false
+  for (const key of changed) {
+    const f = fields.find((x) => x.key === key || x.key.startsWith(key + '.'))
+    if (!f || !['live', 'sandbox'].includes(f.apply)) {
+      return false
+    }
+    sandbox ||= f.apply === 'sandbox'
+  }
+  try {
+    await fn(structuredClone(next))
+  } catch (e) {
+    k.logger.warn(`${p.manifest.id}: live config change failed, restart needed: ${e.message}`)
+    return false
+  }
+  return sandbox ? 'sandbox' : 'live'
 }
 
 /**
@@ -679,6 +738,7 @@ function configView(k) {
     writable: !!k.configPath,
     restartable: !!k.host,
     restartNeeded: !!k.host?.restartNeeded,
+    sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll,
     configPath: k.configPath,
     envPath: envFilePath(k.home),
     pluginsFromEnv: env('HARNESS_PLUGINS') || null,

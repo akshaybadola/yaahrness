@@ -104,7 +104,7 @@ One statement per line, braces on every `if`/`for`/`while`, a doc comment on eve
 ## Configuration from the browser
 
 ⚙ **Settings** (sidebar) edits the configuration without touching files by hand. Two tabs:
-- **Config:** sections on the left (General, Server, Kernel, LLM, Sandbox, Sandbox-Egress, plus any a plugin declares), variables on the right. Each variable shows where its value comes from: **file** (`harness-data/harness.env`, mode 0600, wins over the shell), **shell**, **default** (the value the code falls back to) or **unset**. General holds the file paths and custom variables; LLM also holds this browser's provider, system prompt and temperature. Edits in all sections are saved together.
+- **Config:** sections on the left (General, Server, Kernel, Provider, Sandbox, Sandbox-Egress, plus any a plugin declares), variables on the right. Each variable shows where its value comes from: **file** (`harness-data/harness.env`, mode 0600, wins over the shell), **shell**, **default** (the value the code falls back to) or **unset**. General holds the file paths and custom variables; Provider also holds this browser's provider, system prompt and temperature. Edits in all sections are saved together.
 - **Plugins:** enable or disable them, and edit each plugin's settings with typed forms built from the `settings` schema in its `plugin.json` (docs/PLUGIN_CONTRACT.md). Raw JSON is always available.
 - **Restart now** restarts the kernel in the same process (`kernel/host.js`) and reloads the page.
 

@@ -231,6 +231,46 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
   }
 })
 
+test('live settings: apply live|sandbox without a restart; other fields still need one', async () => {
+  const h = await start({ plugins: { enabled: ['settings-demo'] } })
+  try {
+    let r = await h.api('PUT', '/config/plugins/settings-demo', { values: { ratio: 0.5 } })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    assert.equal(r.json.restartNeeded, false)
+    assert.equal(r.json.sandboxRestart, false)
+    assert.deepEqual((await h.api('GET', '/settings-demo/state')).json.live, { ratio: 0.5 })
+    assert.equal((await h.api('GET', '/config')).json.restartNeeded, false)
+
+    r = await h.api('PUT', '/config/plugins/settings-demo', { values: { on: true } })
+    assert.equal(r.json.restartNeeded, false)
+    assert.equal(r.json.sandboxRestart, true)
+
+    r = await h.api('PUT', '/config/plugins/settings-demo', { values: { ratio: 1, count: 2 } })
+    assert.equal(r.json.restartNeeded, true, 'count has no apply: restart')
+    assert.deepEqual((await h.api('GET', '/settings-demo/state')).json.live, {
+      ratio: 0.5,
+      on: true,
+    })
+    assert.equal((await h.api('GET', '/config')).json.restartNeeded, true)
+    // no sandbox service loaded here
+    assert.equal((await h.api('POST', '/config/sandbox/restart', {})).status, 404)
+  } finally {
+    await h.close()
+  }
+})
+
+test('sandbox-podman: live config change and restartAll', async () => {
+  const { boot } = await import('./helpers.mjs')
+  const b = await boot({ plugins: ['sandbox-podman'], stub: true })
+  try {
+    await b.kernel.onConfig.get('sandbox-podman')({ memory: '4g', mountRoots: [] })
+    assert.equal(b.kernel.effective.get('sandbox-podman')().memory, '4g')
+    assert.equal(await b.kernel.services.get('sandbox').impl.restartAll(), 0)
+  } finally {
+    await b.close()
+  }
+})
+
 test('sandbox-podman reports the config it runs with (env and defaults applied)', async () => {
   const { boot } = await import('./helpers.mjs')
   const b = await boot({

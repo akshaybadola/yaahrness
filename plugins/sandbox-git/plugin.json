@@ -13,12 +13,26 @@
         "key": "roots",
         "type": "list",
         "label": "Repository roots",
-        "help": "Host folders whose git repos may be imported into a sandbox and receive exported branches. Nothing outside these is touched.",
+        "help": "Host folders whose git repositories may be imported into a sandbox (one branch, after you approve) and receive the agent's exported branches. Nothing outside these roots is read or written. The agent refers to a repo as <name>:<sub/path>. Example: name \"code\", path \"~/src\" lets it import ~/src/myrepo as code:myrepo. Changing roots needs a restart.",
         "item": {
           "type": "object",
           "fields": [
-            { "key": "name", "type": "string", "required": true },
-            { "key": "path", "type": "string", "required": true }
+            {
+              "key": "name",
+              "type": "string",
+              "required": true,
+              "label": "Name",
+              "placeholder": "code",
+              "help": "Short id the agent uses (letters, digits, . _ -)"
+            },
+            {
+              "key": "path",
+              "type": "string",
+              "required": true,
+              "label": "Host path",
+              "placeholder": "~/src",
+              "help": "Folder on this machine containing your repos"
+            }
           ]
         }
       },
@@ -28,14 +42,17 @@
         "min": 0,
         "placeholder": "0",
         "label": "Default import depth",
-        "help": "Commits of history to copy (0 = full)"
+        "help": "Commits of history to copy (0 = full)",
+        "apply": "live"
       },
       {
         "key": "maxMB",
         "type": "integer",
         "min": 1,
         "placeholder": "200",
-        "label": "Max transfer size (MB)"
+        "label": "Max transfer size (MB)",
+        "apply": "live",
+        "help": "Largest import pack or export bundle accepted"
       }
     ]
   },
@@ -44,14 +61,29 @@
   },
   "capabilities": {
     "events": {
-      "append": ["sandbox-git.repo", "sandbox-git.export", "sandbox-git.applied"]
+      "append": [
+        "sandbox-git.repo",
+        "sandbox-git.export",
+        "sandbox-git.applied"
+      ]
     },
-    "sessions": ["read"],
-    "http": { "routes": true },
-    "tools": { "register": ["repo_*"] },
+    "sessions": [
+      "read"
+    ],
+    "http": {
+      "routes": true
+    },
+    "tools": {
+      "register": [
+        "repo_*"
+      ]
+    },
     "context": true,
     "exec": true,
-    "contribute": ["ui.renderer", "ui.panel"],
+    "contribute": [
+      "ui.renderer",
+      "ui.panel"
+    ],
     "assets": true
   }
 }

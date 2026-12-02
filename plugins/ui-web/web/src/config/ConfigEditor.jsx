@@ -104,6 +104,20 @@ function fieldErrors(message, fields) {
   return out
 }
 
+/** How a saved setting takes effect (field `apply`); none = after a restart. */
+const APPLY_BADGE = {
+  live: (
+    <span className="pbadge" title="Applies when saved, no restart">
+      live
+    </span>
+  ),
+  sandbox: (
+    <span className="pbadge" title="Applies to sandboxes started after saving; restart the sandbox">
+      sandbox restart
+    </span>
+  ),
+}
+
 /** Status badge text and class. */
 const badge = (p) =>
   p.status === 'loaded'
@@ -134,7 +148,7 @@ function Deps({ p }) {
  *
  * @param {{p: object, writable: boolean, onSaved: Function}} props
  */
-function PluginCard({ p, writable, onSaved, focused = false }) {
+function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable = false }) {
   const [open, setOpen] = useState(focused)
   const cardRef = useRef(null)
   useEffect(() => {
@@ -146,6 +160,7 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
   const [raw, setRaw] = useState(null) // JSON mode text, or null
   const [errors, setErrors] = useState({})
   const [msg, setMsg] = useState('')
+  const [sbx, setSbx] = useState(false) // saved settings that apply to sandboxes started from now
   const [warn, setWarn] = useState([])
   const [enabled, setEnabled] = useState(p.enabled) // optimistic while saving
   const [ask, setAsk] = useState(null) // pending enable/disable plan to confirm
@@ -193,6 +208,7 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
   async function save() {
     setErrors({})
     setMsg('')
+    let r
     try {
       if (raw !== null) {
         let config
@@ -201,7 +217,7 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
         } catch (err) {
           return setErrors({ _: `Invalid JSON: ${err.message}` })
         }
-        await api.savePluginConfig(p.id, { config: toSave(config, p.effective, p.config) })
+        r = await api.savePluginConfig(p.id, { config: toSave(config, p.effective, p.config) })
         setRaw(null)
       } else {
         const values = {}
@@ -211,12 +227,34 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
             values[f.key] = a === undefined ? null : a
           }
         }
-        await api.savePluginConfig(p.id, { values })
+        r = await api.savePluginConfig(p.id, { values })
       }
-      setMsg('Saved. Restart to apply.')
+      setSbx(!!r.sandboxRestart)
+      setMsg(
+        r.restartNeeded
+          ? 'Saved. Restart to apply.'
+          : r.sandboxRestart
+            ? 'Applied. Running sandboxes keep their old settings until restarted.'
+            : 'Saved and applied.',
+      )
       onSaved()
     } catch (err) {
       setErrors(fieldErrors(err.message, p.fields))
+    }
+  }
+
+  /** Restart running sandbox containers (files kept) so the new settings apply. */
+  async function restartSandbox() {
+    try {
+      const r = await api.restartSandbox()
+      setSbx(false)
+      setMsg(
+        r.restarted
+          ? `Restarted ${r.restarted} sandbox(es); each starts again with the new settings on next use.`
+          : 'No sandbox was running; new ones start with the new settings.',
+      )
+    } catch (err) {
+      setMsg(err.message)
     }
   }
 
@@ -307,7 +345,16 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
           ⚠ {w}
         </div>
       ))}
-      {msg && <div className="hint">{msg}</div>}
+      {msg && (
+        <div className="hint row gap">
+          {msg}
+          {sbx && sandboxRestartable && (
+            <button type="button" className="primary" onClick={restartSandbox}>
+              Restart sandbox
+            </button>
+          )}
+        </div>
+      )}
       {open && hasSettings && (
         <div className="pbody">
           {p.schemaErrors.length > 0 && (
@@ -320,6 +367,7 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
                 field={withEffective(f, p.effective)}
                 value={getPath(draft, f.key)}
                 error={errors[f.key]}
+                extra={APPLY_BADGE[f.apply]}
                 onChange={(v) => setDraft(setPath(draft, f.key, v))}
               />
             ))
@@ -375,7 +423,7 @@ function PluginCard({ p, writable, onSaved, focused = false }) {
 }
 
 /** Sidebar order; sections from other plugins' `settings.section` follow these. */
-const SECTIONS = ['General', 'Server', 'Kernel', 'LLM', 'Sandbox', 'Sandbox-Egress']
+const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Sandbox-Egress']
 
 /**
  * The config tab: a sidebar of sections (General, Server, Kernel, LLM, Sandbox, …) and the
@@ -669,7 +717,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
 
 /**
  * The settings dialog: Config (sectioned variables; `llm` = this browser's LLM settings, rendered
- * by the app, shown in the LLM section) and Plugins (enable/disable and plugin settings).
+ * by the app, shown in the Provider section) and Plugins (enable/disable and plugin settings).
  *
  * @param {{onClose: Function, llm?: JSX.Element, focus?: string|null}} props
  */
@@ -778,12 +826,13 @@ export default function ConfigEditor({ onClose, llm, focus = null }) {
                 writable={data.writable}
                 onSaved={load}
                 focused={p.id === focus}
+                sandboxRestartable={data.sandboxRestartable}
               />
             ))}
           </>
         )}
         {data && tab === 'config' && (
-          <ConfigTab data={data} onSaved={load} extras={llm ? { LLM: llm } : {}} />
+          <ConfigTab data={data} onSaved={load} extras={llm ? { Provider: llm } : {}} />
         )}
       </div>
     </div>

@@ -19,7 +19,7 @@ and every plugin's README must list it (a test enforces that).
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
 | `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
-| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins) |
+| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
 | `default` | `false` = not enabled unless listed in config |
 
 Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
@@ -59,6 +59,7 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 | `emit(session, type, data)` | **ephemeral** event: delivered to SSE clients, never persisted, never in model context (live deltas, tool progress, run state) |
 | `onEphemeral(fn)` → off | subscribe to ephemeral events |
 | `settings.effective(fn)` | report the config the plugin runs with (env and defaults applied); `fn()` returns a plain object. The configuration editor uses it for placeholders and as the starting point of "Edit as JSON" |
+| `settings.onChange(fn)` | apply a saved config without a restart: `fn(config)` (may be async) gets the plugin's new saved config when every changed field has `apply: 'live'\|'sandbox'`; a throw falls back to "restart needed". Node plugins (in-process or in a plugin host) |
 | `acceptUser(kind, {validate?})` | let UIs append events of `kind` (must be `<plugin id>.<name>`, one owner per kind) through `POST /api/sessions/:id/events`; `validate(payload)` throws to reject with a 400. Listed in `/api/hello` under `contributions.userEvents` |
 
 ### Tools — `k.tools`

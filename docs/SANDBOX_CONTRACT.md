@@ -16,6 +16,8 @@ sandbox.listFiles(session, dir?)  → [{ path, size, mime }]
 sandbox.reset(session)            // stop processes, keep files
 sandbox.destroy(session)          // stop processes, delete files
 sandbox.release?(session)         // stop processes, keep files (archived chats; optional)
+sandbox.restartAll?()             // kill every running container, keep files; they start again with
+                                  // the current settings on next use (POST /api/config/sandbox/restart)
 sandbox.fork(from, to)            // copy a session's files (on session fork)
 ```
 Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);

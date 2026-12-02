@@ -44,6 +44,7 @@ export const REMOTE_PATHS = new Set([
   'lifecycle.on',
   'onStop',
   'settings.effective',
+  'settings.onChange',
 ])
 
 /** Plain view of a tool spec handed to a remote policy. */

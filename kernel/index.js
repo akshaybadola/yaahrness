@@ -100,6 +100,7 @@ class Kernel {
     this.lifecycle = new Map() // name -> [{plugin, fn}]
     this.subs = [] // { kind, fn, plugin }
     this.effective = new Map() // plugin id -> () => effective config
+    this.onConfig = new Map() // plugin id -> (config) => apply settings without a restart
     this.userKinds = new Map() // kind -> { plugin, validate } (accepted by POST /sessions/:id/events)
     this.ephemeral = new EventEmitter().setMaxListeners(0)
     this.plugins = new Map() // id -> { manifest, status, error, contributions }
@@ -557,6 +558,12 @@ class Kernel {
          * `fn` returns a plain object (or pass the object itself).
          */
         effective: (fn) => kernel.effective.set(pluginId, fn),
+        /**
+         * Apply a saved config without a kernel restart. Called with the plugin's new config when
+         * every changed field declares `apply: 'live'` or `'sandbox'`; otherwise a restart is
+         * needed as usual. May be async; a throw falls back to "restart needed".
+         */
+        onChange: (fn) => kernel.onConfig.set(pluginId, fn),
       },
       /** Log a line prefixed with the plugin id. */
       logger: kernel.logger.scope(pluginId),

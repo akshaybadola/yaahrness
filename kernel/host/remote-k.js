@@ -137,6 +137,8 @@ export function remoteK(peer, init, state) {
     },
     settings: {
       effective: (fn) => reg('settings.effective', typeof fn === 'function' ? fn() : fn),
+      /** Apply a saved config without a restart (fields with apply: live|sandbox). */
+      onChange: (fn) => reg('settings.onChange', fn),
     },
     llm: {
       /** One logged model call (the kernel holds the keys); needs capability "llm". */

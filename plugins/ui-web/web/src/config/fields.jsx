@@ -202,6 +202,15 @@ function ListEditor({ field, value, onChange }) {
           </button>
         </div>
       ))}
+      {!items.length && (
+        <div className="hint">
+          None yet.
+          {item.type === 'object' &&
+            ` Each entry: ${(item.fields || [])
+              .map((s) => `${s.label || s.key}${s.placeholder ? ` (e.g. ${s.placeholder})` : ''}`)
+              .join(', ')}.`}
+        </div>
+      )}
       <button type="button" className="ghost small" onClick={() => set([...items, blank()])}>
         + Add
       </button>
@@ -321,7 +330,7 @@ export function FieldEditor({ field, value, onChange, error, bare, inline, maske
         )}
       </div>
       {editor}
-      {field.help && !inline && <div className="hint">{field.help}</div>}
+      {field.help && <div className="hint">{field.help}</div>}
       {error && <div className="field-err">{error}</div>}
     </div>
   )

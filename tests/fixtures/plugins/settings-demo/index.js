@@ -10,9 +10,13 @@ export default {
   setup(k) {
     // defaults merged with the saved config: what "Edit as JSON" starts from
     k.settings.effective(() => ({ count: 1, mode: 'a', limits: { max: 5 }, ...k.config }))
+    let live = null // config handed to settings.onChange (fields with apply: live|sandbox)
+    k.settings.onChange((config) => {
+      live = config
+    })
     k.http.route('GET', '/state', (req, res) => {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ config: k.config, model: k.env('DEMO_MODEL') || null }))
+      res.end(JSON.stringify({ config: k.config, live, model: k.env('DEMO_MODEL') || null }))
     })
   },
 }

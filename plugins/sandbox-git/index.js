@@ -47,8 +47,14 @@ export default {
   setup(k) {
     const sandbox = k.services.get('sandbox')
     const roots = parseRoots(k.config.roots)
-    const maxBytes = (k.config.maxMB || 200) * 1024 * 1024
-    const defaultDepth = k.config.depth || 0
+    let maxBytes = (k.config.maxMB || 200) * 1024 * 1024
+    let defaultDepth = k.config.depth || 0
+    // depth and maxMB apply live (plugin.json apply: live); roots are baked into the tool
+    // description, so changing them needs a restart
+    k.settings.onChange((config) => {
+      maxBytes = (config.maxMB || 200) * 1024 * 1024
+      defaultDepth = config.depth || 0
+    })
     k.settings.effective(() => ({
       roots: Object.fromEntries(roots),
       maxMB: maxBytes / 1048576,

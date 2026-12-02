@@ -376,6 +376,7 @@ function unload(kernel, id) {
   kernel.subs = kernel.subs.filter((s) => s.plugin !== id)
   kernel.contributions = kernel.contributions.filter((c) => c.plugin !== id)
   kernel.effective.delete(id)
+  kernel.onConfig.delete(id)
   for (const [kind, u] of [...kernel.userKinds]) {
     if (u.plugin === id) {
       kernel.userKinds.delete(kind)

@@ -28,18 +28,28 @@ export default {
   setup(k) {
     const egress = k.services.optional('egress')
     const defaultEnvFile = path.join(k.home, 'sandbox.env')
-    const cfg = configFrom(process.env, {
-      baseDir: path.resolve(process.env.SANDBOX_DIR || path.join(k.home, 'workspaces')),
-      envFile:
-        process.env.SANDBOX_ENV_FILE || (fs.existsSync(defaultEnvFile) ? defaultEnvFile : ''),
-      ...k.config,
-    })
+    /** Engine settings: env + defaults, then the plugin config on top. */
+    const build = (config) =>
+      configFrom(process.env, {
+        baseDir: path.resolve(process.env.SANDBOX_DIR || path.join(k.home, 'workspaces')),
+        envFile:
+          process.env.SANDBOX_ENV_FILE || (fs.existsSync(defaultEnvFile) ? defaultEnvFile : ''),
+        ...config,
+      })
+    const cfg = build(k.config)
     // what it runs with (env + defaults + config), for the configuration editor
     k.settings.effective(() => {
       const { baseDir, envFile, nft, nsenter, podman, ...shown } = cfg
       return shown
     })
-    const roots = parseRoots(k.config.mountRoots)
+    let roots = parseRoots(k.config.mountRoots)
+    // fields marked apply: live|sandbox in plugin.json change without a kernel restart; the engine
+    // reads cfg on each run, so running containers keep old settings until restarted
+    k.settings.onChange((config) => {
+      const nextRoots = parseRoots(config.mountRoots)
+      Object.assign(cfg, build(config))
+      roots = nextRoots
+    })
     /** The session's requested data folders (newest `sandbox-podman.mounts` event). */
     const requested = (session) =>
       k.log.latest(session, 'sandbox-podman.mounts')?.payload.mounts || []

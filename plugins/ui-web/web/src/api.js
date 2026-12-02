@@ -201,6 +201,8 @@ export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
 
 /** Restart the kernel in-process (the token changes: reload the page afterwards). */
 export const restartKernel = () => post('/api/config/restart', {})
+/** Restart running sandbox containers (files kept); `{restarted: n}`. */
+export const restartSandbox = () => post('/api/config/sandbox/restart', {})
 
 /**
  * Upload a file into the session's sandbox workspace (sandbox-files; starts the container first).

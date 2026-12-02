@@ -8,7 +8,7 @@
     "llm": "1.0.0"
   },
   "settings": {
-    "section": "LLM",
+    "section": "Provider",
     "fields": [
       {
         "key": "contextWindows",
