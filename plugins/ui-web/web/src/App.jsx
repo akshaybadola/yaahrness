@@ -1256,6 +1256,7 @@ export default function App() {
   const [pending, setPending] = useState({}) // session -> settings posted but not yet echoed
   const fileRef = useRef(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsFocus, setSettingsFocus] = useState(null) // plugin card to open in Settings
   const [sidebar, setSidebar] = useState(false) // mobile: chat list slid in
   const [sideCollapsed, setSideCollapsed] = useState(() => load(KEYS.sideCollapsed, false))
   const [config, setConfig] = useState(null)
@@ -1362,13 +1363,17 @@ export default function App() {
     }),
     [],
   )
+  const openSettings = useCallback((pluginId) => {
+    setSettingsFocus(pluginId || null)
+    setShowSettings(true)
+  }, [])
   const extValue = useMemo(
     () => ({
       ...ext,
       makeApi: (session, panel) =>
-        makeApi({ session, panel, openPanel, closePanel, savePanelState, composer }),
+        makeApi({ session, panel, openPanel, closePanel, savePanelState, composer, openSettings }),
     }),
-    [ext, openPanel, closePanel, savePanelState, composer],
+    [ext, openPanel, closePanel, savePanelState, composer, openSettings],
   )
   /**
    * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
@@ -2304,7 +2309,11 @@ export default function App() {
 
         {showSettings && (
           <ConfigEditor
-            onClose={() => setShowSettings(false)}
+            focus={settingsFocus}
+            onClose={() => {
+              setShowSettings(false)
+              setSettingsFocus(null)
+            }}
             chat={
               <ChatSettings
                 settings={settings}

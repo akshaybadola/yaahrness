@@ -105,12 +105,22 @@ export function tokenUrl(path) {
  * Host API handed to plugin modules as `ctx.api`.
  *
  * @param {{session: string|null, panel?: string, openPanel: Function, closePanel: Function,
- *   savePanelState: Function, composer: object}} host
+ *   savePanelState: Function, composer: object, openSettings?: Function}} host
  * @returns {object}
  */
-export function makeApi({ session, panel, openPanel, closePanel, savePanelState, composer }) {
+export function makeApi({
+  session,
+  panel,
+  openPanel,
+  closePanel,
+  savePanelState,
+  composer,
+  openSettings,
+}) {
   return {
     session,
+    /** Open Settings → Plugins with that plugin's card expanded (e.g. to set its roots). */
+    openSettings: (pluginId) => openSettings?.(pluginId),
     /** Append a user event of a kind some plugin accepts (validated server-side). */
     postEvent: (kind, payload) => {
       if (!session) {

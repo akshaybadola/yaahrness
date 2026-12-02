@@ -7,7 +7,7 @@
  * Example:
  *   {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as api from '../api.js'
 import { FieldEditor } from './fields.jsx'
 
@@ -133,8 +133,14 @@ function Deps({ p }) {
  *
  * @param {{p: object, writable: boolean, onSaved: Function}} props
  */
-function PluginCard({ p, writable, onSaved }) {
-  const [open, setOpen] = useState(false)
+function PluginCard({ p, writable, onSaved, focused = false }) {
+  const [open, setOpen] = useState(focused)
+  const cardRef = useRef(null)
+  useEffect(() => {
+    if (focused) {
+      cardRef.current?.scrollIntoView({ block: 'start' })
+    }
+  }, [focused])
   const [draft, setDraft] = useState(p.config)
   const [raw, setRaw] = useState(null) // JSON mode text, or null
   const [errors, setErrors] = useState({})
@@ -214,7 +220,7 @@ function PluginCard({ p, writable, onSaved }) {
   }
 
   return (
-    <div className={`pcard ${p.enabled ? '' : 'dim'}`}>
+    <div ref={cardRef} className={`pcard ${p.enabled ? '' : 'dim'}`}>
       <div className="pcard-head">
         <label className="switch" title="Enable or disable (applies after a restart)">
           <input
@@ -562,10 +568,10 @@ function EnvTab({ data, onSaved }) {
  *
  * @param {{onClose: Function, chat?: JSX.Element}} props
  */
-export default function ConfigEditor({ onClose, chat }) {
+export default function ConfigEditor({ onClose, chat, focus = null }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState(chat ? 'chat' : 'plugins')
+  const [tab, setTab] = useState(chat && !focus ? 'chat' : 'plugins')
   const [restarting, setRestarting] = useState(false)
   const [filter, setFilter] = useState('')
 
@@ -667,7 +673,13 @@ export default function ConfigEditor({ onClose, chat }) {
               Saved in <code>{data.configPath}</code>. Click a plugin to edit its settings.
             </p>
             {plugins.map((p) => (
-              <PluginCard key={p.id} p={p} writable={data.writable} onSaved={load} />
+              <PluginCard
+                key={p.id}
+                p={p}
+                writable={data.writable}
+                onSaved={load}
+                focused={p.id === focus}
+              />
             ))}
           </>
         )}

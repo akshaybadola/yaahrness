@@ -44,6 +44,7 @@ A module that throws shows a one-line error in its place.
 | `fetch(path, init?)` | `fetch` with the API token header |
 | `url(path)` | the path with `?token=` added, for `<img>`, `<iframe>`, pdf.js (no custom headers) |
 | `openPanel(id, props?)` | show that tab, expanding the pane; a mounted panel gets `update` with the new props. Clears what the panel saved |
+| `openSettings(pluginId)` | open Settings → Plugins with that plugin's card expanded (e.g. a panel whose roots are not configured yet) |
 | `closePanel(id?)` | collapse the pane if that panel (default: the caller) is the tab on screen |
 | `savePanelState(state)` | panels only: remember JSON state for this chat. Not passed to `update`; the next mount (page reload, switching back to the chat) gets `{...lastOpenProps, ...state}` as props |
 | `composer.attach({text?, images?, meta?})`, `composer.focus()` | add to the message box: text after what is typed, images as data URLs, `meta` = provenance chips sent with the message and recorded on the `user` event (never shown to the model) |

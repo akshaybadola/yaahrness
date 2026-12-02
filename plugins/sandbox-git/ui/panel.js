@@ -33,9 +33,26 @@ export function mount(host, ctx) {
     draw()
   }
 
+  /** Section heading with a "Roots…" button opening that plugin's settings. */
+  const head = (title, plugin, tip) =>
+    h(
+      'div',
+      { style: 'display:flex;align-items:center;gap:8px;margin:0 0 6px' },
+      h('h4', { style: 'margin:0' }, title),
+      h('button', { title: tip, onclick: () => api.openSettings?.(plugin) }, '⚙ Roots…'),
+    )
+
   /** Data folders section. */
   async function dataSection() {
-    const box = h('section', {}, h('h4', { style: 'margin:0 0 6px' }, 'Data folders (read-only)'))
+    const box = h(
+      'section',
+      {},
+      head(
+        'Data folders (read-only)',
+        'sandbox-podman',
+        'Host folders that may be mounted (Settings → sandbox-podman → Data folder roots)',
+      ),
+    )
     let m
     try {
       m = await get(api, `/api/sandbox-podman/sessions/${session}/mounts`)
@@ -48,7 +65,9 @@ export function mount(host, ctx) {
         h(
           'div',
           { style: 'color:var(--muted,#888)' },
-          'No data roots configured (sandbox-podman → Data folder roots).',
+          'No data roots yet: add host folders under ',
+          h('b', {}, '⚙ Roots…'),
+          ' (Data folder roots), save and restart.',
         ),
       )
       return box
@@ -125,7 +144,15 @@ export function mount(host, ctx) {
 
   /** Repos section. */
   async function repoSection() {
-    const box = h('section', {}, h('h4', { style: 'margin:0 0 6px' }, 'Git repos'))
+    const box = h(
+      'section',
+      {},
+      head(
+        'Git repos',
+        'sandbox-git',
+        'Host folders whose repos may be imported (Settings → sandbox-git → Repository roots)',
+      ),
+    )
     let r
     try {
       r = await get(api, `/api/sandbox-git/sessions/${session}/repos`)
@@ -187,7 +214,9 @@ export function mount(host, ctx) {
         h(
           'div',
           { style: 'color:var(--muted,#888)' },
-          'No repository roots configured (sandbox-git → Repository roots).',
+          'No repository roots yet: add host folders under ',
+          h('b', {}, '⚙ Roots…'),
+          ' (Repository roots), save and restart.',
         ),
       )
       return box
@@ -238,7 +267,20 @@ export function mount(host, ctx) {
       return
     }
     const parts = await Promise.all([dataSection(), repoSection()])
-    root.replaceChildren(...parts, msg ? h('div', { style: 'color:var(--muted,#888)' }, msg) : '')
+    const refresh = h(
+      'button',
+      {
+        title: 'Reload (after changing settings)',
+        style: 'align-self:flex-end',
+        onclick: () => draw(),
+      },
+      '↻',
+    )
+    root.replaceChildren(
+      refresh,
+      ...parts,
+      msg ? h('div', { style: 'color:var(--muted,#888)' }, msg) : '',
+    )
   }
 
   draw()
