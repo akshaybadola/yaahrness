@@ -16,6 +16,7 @@
  *   kernel.hosts.plan(new Map([['contrib', [manifestA, manifestB]]]))
  *   await kernel.hosts.load('contrib', manifestA, k, config)
  */
+import { requestedMounts, refusedMount } from './confine.js'
 import { fork } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -77,12 +78,16 @@ export class PluginHosts {
       reads.add(m.dir)
       reads.add(this.dataDir(m.id))
       writes.add(this.dataDir(m.id))
-      for (const p of m.capabilities?.fs?.read || []) {
-        reads.add(path.resolve(kernel.root, p))
-      }
-      for (const p of m.capabilities?.fs?.write || []) {
-        reads.add(path.resolve(kernel.root, p))
-        writes.add(path.resolve(kernel.root, p))
+      // folders beyond its own only once approved (plugins.approvedMounts) or granted
+      for (const r of requestedMounts(kernel, m)) {
+        if (!r.approved || refusedMount(kernel, r.path, this.dataDir(m.id))) {
+          kernel.log.warn(`${m.id}: not granted until approved in Settings: ${r.path} (${r.mode})`)
+          continue
+        }
+        reads.add(r.path)
+        if (r.mode === 'rw') {
+          writes.add(r.path)
+        }
       }
     }
     const noPermissions = kernel.config.plugins?.hostPermissions === false

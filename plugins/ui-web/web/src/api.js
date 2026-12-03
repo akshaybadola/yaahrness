@@ -186,6 +186,9 @@ export const getConfig = () =>
 /** Save a plugin's settings: `{values: {key: value|null}}` or `{config: {...}}`. */
 export const savePluginConfig = (id, body) => post(`/api/config/plugins/${id}`, body, 'PUT')
 
+/** Approve or revoke folders a plugin asks for: `{approve: [{path, mode?}], revoke: [path] | 'all'}`. */
+export const setPluginMounts = (id, body) => post(`/api/config/mounts/${id}`, body)
+
 /** Enable or disable a plugin (applies after a restart). */
 export const setPluginEnabled = (id, enabled, opts = {}) =>
   post('/api/config/enabled', { id, enabled, ...opts }, 'PUT')

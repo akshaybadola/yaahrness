@@ -30,6 +30,7 @@ Example::
 """
 
 import json
+import os
 import sys
 import threading
 import traceback
@@ -87,6 +88,8 @@ class Plugin:
         self._cancelled = set()
         self.config = {}
         self.data_dir = None
+        self.user_home = None  # the user's real home folder ($HOME inside a sandbox is data_dir)
+        self.confinement = {"mode": "none"}  # {"mode": "bwrap", "ro": [...], "rw": [...], "net"}
         self.id = None
 
     # ------------------------------------------------------------------ declaration
@@ -197,6 +200,66 @@ class Plugin:
             "llm.complete", {"session": session, "messages": messages, "purpose": purpose, **opts}
         )
 
+    # Chunk size for streamed blobs: 4 MiB raw (about 5.3 MiB of base64 per JSON line).
+    BLOB_CHUNK = 4 << 20
+
+    def put_blob(self, data, chunk_size=None):
+        """Store ``data`` (bytes or str) in the kernel blob store; returns its sha256 id.
+
+        Needs capability ``blobs``. Small data goes in one ``blobs.put``; larger data (or any data
+        when ``chunk_size`` is given) is streamed with ``blobs.begin`` / ``write`` / ``commit``.
+
+        Example::
+
+            sha = p.put_blob(b"hello")
+        """
+        import base64
+
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        size = chunk_size or self.BLOB_CHUNK
+        if chunk_size is None and len(data) <= size:
+            return self.request("blobs.put", {"base64": base64.b64encode(data).decode()})["blob"]
+        return self._stream_blob(data[i : i + size] for i in range(0, len(data), size))
+
+    def put_file(self, path, chunk_size=None):
+        """Stream the file at ``path`` into the blob store; returns ``{"blob", "size"}``.
+
+        Example::
+
+            ref = p.put_file("/papers/x.pdf")   # {"blob": "9f86…", "size": 123456}
+        """
+        size = chunk_size or self.BLOB_CHUNK
+
+        def chunks():
+            with open(path, "rb") as f:
+                while True:
+                    b = f.read(size)
+                    if not b:
+                        return
+                    yield b
+
+        sha = self._stream_blob(chunks())
+        return {"blob": sha, "size": os.path.getsize(path)}
+
+    def _stream_blob(self, chunks):
+        """Send chunks through blobs.begin/write/commit; aborts the upload on any error."""
+        import base64
+
+        up = self.request("blobs.begin", {})["upload"]
+        try:
+            for chunk in chunks:
+                self.request(
+                    "blobs.write", {"upload": up, "base64": base64.b64encode(chunk).decode()}
+                )
+            return self.request("blobs.commit", {"upload": up})["blob"]
+        except BaseException:
+            try:
+                self.request("blobs.abort", {"upload": up})
+            except KernelError:
+                pass
+            raise
+
     def log(self, *parts, level="info"):
         """Write a line to the kernel log (``level``: debug, info, warn, error).
 
@@ -290,6 +353,8 @@ class Plugin:
             self.id = params.get("id")
             self.config = params.get("config") or {}
             self.data_dir = params.get("dataDir")
+            self.user_home = params.get("userHome")
+            self.confinement = params.get("confinement") or {"mode": "none"}
             eff = self._init(self.config) if self._init else None
             result = {
                 "tools": [t["spec"] for t in self._tools.values()],

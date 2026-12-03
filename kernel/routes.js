@@ -6,6 +6,7 @@
  *   POST /api/sessions {"title":"x"}     -> { id }
  *   GET  /api/sessions/<id>/stream       -> server-sent events (persisted + ephemeral)
  */
+import { requestedMounts, normaliseApprovals, refusedMount, expandHome } from './confine.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { compileRoute } from './router.js'
@@ -89,6 +90,7 @@ export function coreRoutes(k) {
           provides: serviceNames(p.manifest).provides,
           runtime: p.manifest.runtime || 'node',
           mode: p.mode || null,
+          confinement: confinementOf(k, p),
           contributions: p.rec,
         })),
         tools: k.tools.list(),
@@ -104,6 +106,7 @@ export function coreRoutes(k) {
       sendJson(res, 200, {
         id: params.id,
         mode: p.mode || null,
+        confinement: confinementOf(k, p),
         ...k.caps.report(params.id, p.manifest),
       })
     }),
@@ -441,6 +444,56 @@ export function coreRoutes(k) {
           config: next,
           restartNeeded: !live,
           sandboxRestart: live === 'sandbox',
+        })
+      },
+      'token',
+    ),
+    // folder access a plugin asks for (capabilities.fs, mounts): approve or revoke (SECURITY.md)
+    R(
+      'POST',
+      '/config/mounts/:id',
+      async (req, res, { params, json }) => {
+        const p = k.plugins.get(params.id)
+        if (!p) {
+          return fail(res, 404, `No plugin "${params.id}"`)
+        }
+        const b = await json()
+        const file = readConfigFile(k)
+        const asked = mountsView(k, p.manifest, file)
+        let list = normaliseApprovals(k, file.plugins?.approvedMounts?.[params.id])
+        for (const a of b.approve || []) {
+          const r = asked.find((x) => x.path === path.resolve(k.root, expandHome(a.path)))
+          if (!r) {
+            return fail(res, 400, `${params.id} does not ask for "${a.path}"`)
+          }
+          if (r.refused) {
+            return fail(res, 400, `"${r.path}" can never be mounted: ${r.refused}`)
+          }
+          const mode = a.mode === 'rw' ? 'rw' : r.mode
+          if (mode === 'rw' && r.mode !== 'rw') {
+            return fail(res, 400, `${params.id} asks for "${r.path}" read-only`)
+          }
+          list = list.filter((x) => x.path !== r.path)
+          list.push({ path: r.path, mode })
+        }
+        const revoke = b.revoke === 'all' ? null : (b.revoke || []).map((x) => x.path ?? x)
+        list = revoke
+          ? list.filter((x) => !revoke.some((r) => path.resolve(k.root, expandHome(r)) === x.path))
+          : []
+        file.plugins ||= {}
+        file.plugins.approvedMounts ||= {}
+        if (list.length) {
+          file.plugins.approvedMounts[params.id] = list
+        } else {
+          delete file.plugins.approvedMounts[params.id]
+        }
+        writeConfigFile(k, file)
+        k.log.info(`folder access for ${params.id} changed`, { approved: list })
+        sendJson(res, 200, {
+          ok: true,
+          approved: list,
+          mounts: mountsView(k, p.manifest, file),
+          restartNeeded: true,
         })
       },
       'token',
@@ -787,6 +840,7 @@ function configView(k) {
       confirmDisable: s.confirmDisable || null,
       reload: s.reload || 'kernel',
       fields: s.fields || [],
+      mounts: mountsView(k, m, file),
       schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
       config: file.plugins?.config?.[m.id] || {},
       effective: effectiveOf(k, m.id),
@@ -849,4 +903,42 @@ function effectiveOf(k, id) {
 function graphOf(k) {
   const manifests = [...k.plugins.values()].map((p) => p.manifest).filter((m) => m.version)
   return depGraph(manifests, KERNEL_VERSION)
+}
+
+/**
+ * How a plugin is isolated, for GET /hello and the capability report (docs/SECURITY.md).
+ *
+ * @param {object} kernel
+ * @param {{manifest: object, mode?: string}} p  a kernel.plugins entry
+ * @returns {{mode: string, why?: string, ro?: string[], rw?: string[], net?: boolean}}
+ */
+function confinementOf(kernel, p) {
+  if (p.manifest.runtime === 'process') {
+    return p.manifest.confinement || { mode: 'none', why: 'not started' }
+  }
+  if (p.mode?.startsWith('host:')) {
+    return kernel.config.plugins?.hostPermissions === false
+      ? { mode: 'none', why: 'plugins.hostPermissions is false' }
+      : { mode: 'node-permission' }
+  }
+  return { mode: 'none', why: 'in-process: full kernel privileges' }
+}
+
+/**
+ * A plugin's folder requests as the config editor shows them, from the config file on disk (the
+ * kernel's copy may be older): `[{path, mode, source, approved, refused?}]`.
+ *
+ * @param {object} kernel
+ * @param {object} m  manifest
+ * @param {object} file  config file contents
+ * @returns {object[]}
+ */
+function mountsView(kernel, m, file) {
+  return requestedMounts(kernel, m, {
+    config: file.plugins?.config?.[m.id] || {},
+    approvals: file.plugins?.approvedMounts?.[m.id] || [],
+  }).map((r) => {
+    const refused = refusedMount(kernel, r.path)
+    return refused ? { ...r, approved: false, refused } : r
+  })
 }

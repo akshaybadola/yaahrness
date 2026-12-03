@@ -120,8 +120,9 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `contribute`, `lifecycle` | extension points / hook names |
 | `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included |
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins). A private address only when named literally (`"127.0.0.1"`) |
-| `fs.read` / `fs.write` | extra folders (relative to the harness root) a plugin host may read / write besides its own folder and data dir |
+| `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
+| `blobs` | out-of-process plugins store bytes in the blob store (`blobs.put`, `blobs.begin/write/commit/abort`; PLUGIN_PROTOCOL.md) |
 | `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
 
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
@@ -139,7 +140,7 @@ and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`).
 |---|---|---|
 | `inproc` | Node plugins in trusted folders (default there) or listed | none: full kernel privileges; capability checks are accountability, not security |
 | `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers), HTTP via the egress proxy |
-| `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy (PLUGIN_PROTOCOL.md) |
+| `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy; under bwrap when it works (`plugins.confine`, SECURITY.md): only its folders, data dir and declared `fs`/`mounts`, no network unless it declares `net`. Unconfined it reads anything the kernel's user can |
 
 Plugins in one host group share a process (and can reach each other): group only plugins that trust each other.
 The egress proxy is honoured by standard HTTP clients; without a network namespace it is not a sandbox.
@@ -152,7 +153,8 @@ response object (no streaming), `settings.effective(fn)` is a snapshot, `events.
 are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` service. `k.remote` is `true` in a host.
 
 ## Failure and trust model
-- `inproc` Node plugins run **in the kernel process with full privileges**: only trust plugins you have read. Hosted and process plugins get a minimal environment (only declared secrets) and talk to the kernel over a pipe.
+- `inproc` Node plugins run **in the kernel process with full privileges**: only trust plugins you have read. Hosted and process plugins get a minimal environment (only declared secrets) and talk to the kernel over a pipe; their filesystem limits are described per runtime in SECURITY.md.
+- A plugin's **browser modules** run with the app's origin and the API token, whatever runtime its backend uses (SECURITY.md, "UI token").
 - Plugins can never lower a tool's tier, skip the dispatcher, or edit past log lines (append-only API).
 - A crash in a subscriber, policy or tool is contained and logged; the dispatcher turns it into an error `tool_result`.
 

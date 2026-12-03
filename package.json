@@ -1,7 +1,7 @@
 {
   "name": "yaahrness: yet-another-agent-harness",
   "private": true,
-  "version": "0.3.6",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "lint:style": "REPO=$PWD node --test tests/style.test",
     "format": "prettier --write 'kernel/**/*.js' 'plugins/**/*.{js,jsx,css}' 'tests/**/*.mjs' 'tests/fixtures/**/*.js' 'sandbox/**/*.mjs' vite.config.js && black -q -l 100 tests examples plugins",
     "test:config-ui": "bash tests/e2e/config-ui.sh",
-    "bundle": "node scripts/bundle.mjs"
+    "bundle": "node scripts/bundle.mjs",
+    "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins')"
   },
   "dependencies": {
     "highlight.js": "^11.12.0",

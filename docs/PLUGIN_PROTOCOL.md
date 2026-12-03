@@ -7,10 +7,26 @@ secrets the manifest declares in `capabilities.secrets`, and `HTTPS_PROXY`/`HTTP
 stdin/stdout (JSON-RPC 2.0 shape: requests have `id`, notifications don't). stderr is shown in the kernel log. Anything non-JSON on stdout is ignored.
 A working example: `examples/plugins/echo-py/plugin.py` (stdlib only).
 
+**Confinement.** When bwrap works (kernel config `plugins.confine`, docs/SECURITY.md) the command
+runs inside a bwrap sandbox: read-only system folders and the interpreter's prefix, the plugin
+folder and the SDK read-only, `dataDir` read-write (and `$HOME` = `dataDir`), private `/tmp`, the
+folders in `capabilities.fs.read` / `fs.write`, no network unless it declares `capabilities.net`,
+and its own pid namespace. Manifest keys:
+- `"confine": "required"`: never start unconfined (fails instead).
+- `"mounts": {"ro": ["config:roots"], "rw": [...]}`: extra binds; `config:<key>` takes paths
+  (strings or `{path}` objects) from the plugin's own config, `config-dir:<key>` the folder of a
+  file path there (use it for files: a bind-mounted file goes stale when an editor replaces it). `/` and folders containing the
+  harness data dir are refused.
+Folders from `capabilities.fs` and `mounts` are bound only after the user approves them
+(`plugins.approvedMounts`, SECURITY.md); until then they are listed in `confinement.pending` and
+the plugin starts without them, so check what exists rather than assuming.
+Write into the blob store through `blobs.*` below, not the filesystem.
+
 ## 1. Handshake (kernel → plugin)
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"id":"my-plugin","config":{},"dataDir":"/…/plugins/my-plugin","home":"/…/harness-data"}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2,"id":"my-plugin","config":{},"dataDir":"/…/plugins/my-plugin","home":"/…/harness-data","userHome":"/home/joe","confinement":{"mode":"bwrap","ro":["…"],"rw":["…"],"net":false}}}
 ```
+`userHome` is the user's real home (under bwrap `$HOME` is `dataDir`); `confinement` is how the plugin runs (`{"mode":"none","why":"…"}` when unconfined). The Python helper keeps them as `p.user_home` and `p.confinement`.
 The plugin answers within 10 s with everything it contributes:
 ```json
 {"jsonrpc":"2.0","id":1,"result":{
@@ -44,6 +60,8 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 | `events.emit` | request | `{session, type, data}` | null (ephemeral event) |
 | `tools.list` / `tools.dispatch` | request | `{}` / `{session, call:{id,name,args}}` | tools / the logged `tool_result` payload |
 | `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `"permissions": ["llm"]` in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |
+| `blobs.put` | request | `{base64}` (≤ 16 MiB) | `{blob, size}`; needs capability `blobs`. Python: `p.put_blob(data)` |
+| `blobs.begin` / `blobs.write` / `blobs.commit` / `blobs.abort` | request | `{}` / `{upload, base64}` / `{upload}` / `{upload}` | `{upload}` / `{size}` / `{blob, size}` / null: a streamed blob (hashed as it arrives; cap: kernel config `plugins.blobs.maxBytes`, default 512 MiB; idle uploads dropped after 10 min). Python: `p.put_file(path)` → `{blob, size}` |
 | `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective`. Same capability checks as in-process |
 | `service.call` | request | `{name, method, args}` | the result of `services.get(name)[method](...args)` |
 | `fn.call` | request | `{id, args}` | call a kernel-side function handle |

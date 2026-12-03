@@ -8,7 +8,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 ## Core routes
 | route | auth | purpose |
 |---|---|---|
-| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,mode,contributions}], tools, services }` |
+| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?}` (SECURITY.md) |
 | `GET /plugins/:id/capabilities` | none | `{id, mode, declared, used, denied, unused, policy, grants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |
 | `GET /logs` | token | recent kernel log lines `{level, file, lines:[{ts, level, scope, text}]}`; `?level=warn&scope=llm&limit=200` |
 | `POST /logs/level` | token | `{level: "debug"\|"info"\|"warn"\|"error"}`: change the log level until restart |
@@ -50,6 +50,9 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
 | `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
 | `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |
+| `POST /config/mounts/:id` `{approve?: [{path, mode?}], revoke?: [path] \| "all"}` | token | approve or revoke folders a plugin asks for (`plugins.approvedMounts`; only requested paths, never wider than requested, never `/` or the data dir) → `{approved, mounts, restartNeeded}`. `GET /config` lists them per plugin as `mounts: [{path, mode, source, approved, refused?}]` |
+| `GET /fs-attach/roots`, `GET /fs-attach/complete?prefix=` | token | fs-attach — configured roots / path candidates `{items:[{path, dir}]}` (only inside the roots) |
+| `POST /fs-attach/attach` `{path, session?}` | token | fs-attach — store a file from a root as a blob → `{blob, name, size, mime, path}`; logs `fs-attach.attached` when `session` is given |
 
 ## Example
 ```bash

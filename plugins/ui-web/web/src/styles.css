@@ -1573,3 +1573,20 @@ label.check input {
 label.check .hint {
   margin: 0;
 }
+
+/* config editor: folder access a plugin asks for (approve / revoke) */
+.pcard .mounts {
+  margin: 6px 0;
+}
+.pcard .mount {
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 2px 0;
+}
+.pcard .mount code {
+  font-size: 12px;
+  word-break: break-all;
+}
+.pcard .mount .muted {
+  color: var(--muted);
+}

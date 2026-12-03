@@ -16,7 +16,7 @@ k.assets('ui')            // serves <plugin>/ui/* (and one subdirectory level) a
 k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.js' })
 ```
 Modules are plain ES modules (no framework, no build step). The UI loads every contribution at start
-(`GET /contributions`) and `import()`s the modules. Browser modules run with the app's origin: only ship code you trust.
+(`GET /contributions`) and `import()`s the modules. Browser modules run with the app's origin and `api.fetch` sends the API token, so a module can call any token route of any plugin and of the kernel, whatever runtime its plugin's backend uses (SECURITY.md, "UI token"): only ship code you trust.
 
 | point | data | where it shows | module ctx |
 |---|---|---|---|
@@ -24,6 +24,7 @@ Modules are plain ES modules (no framework, no build step). The UI loads every c
 | `ui.panel` | `{id, title, icon?, order?, module}` | a tab in the side pane. Every registered panel always has a tab (sorted by `order`, then registration). Mounted the first time its tab is shown, then kept mounted (also while the pane is collapsed); remounted per chat. **Must handle `props = {}`** (nothing opened yet). Props must be JSON. | `{session, props, api}` |
 | `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
 | `ui.toolbar` | `{id, title, label?, icon?, panel?, module?}` | a button in the composer bar showing `icon` + `label` (default `title`; the text always shows, since emoji need an emoji font): opens `panel`, or calls the module's `run(ctx)` | `{api}` |
+| `ui.command` (planned: the composer side is not built yet) | `{name, aliases?, args?, help?, module}` | a `/name` command in the composer with completion | module exports `run({argv, api, ui})` and optionally `complete({argv, api})` → `[{value, help?, keepOpen?}]` |
 | `ui.link` | `{title, href}` | a link in the sidebar (`/…` or `http(s):`) | – |
 
 Every module but a toolbar one exports

@@ -10,7 +10,7 @@
  *     "policy": false, "context": true, "http": {"routes": true, "root": false}, "assets": true,
  *     "contribute": ["ui.renderer"], "lifecycle": ["session.deleted"],
  *     "secrets": ["TELEGRAM_BOT_TOKEN"], "net": ["api.telegram.org"],
- *     "fs": {"read": [], "write": []}, "llm": false, "exec": false
+ *     "fs": {"read": [], "write": []}, "llm": false, "exec": false, "blobs": false
  *   }
  * Services are not listed here: `requires` + `optional` are what a plugin may use, `provides` what
  * it may publish. The legacy `permissions: ["llm", "http:root"]` still count as `llm` / `http.root`.
@@ -49,6 +49,7 @@ export const CAPS = {
   'fs.write': 'list',
   llm: 'bool',
   exec: 'bool',
+  blobs: 'bool',
   'services.use': 'list',
   'services.provide': 'list',
 }

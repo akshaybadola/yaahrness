@@ -99,7 +99,7 @@ A plugin is a folder with `plugin.json` and an entry point. The kernel never imp
 | Default for | Node plugins in the harness's own `plugins/` folder (`plugins.trusted`) | Node plugins anywhere else (`host:<id>`) | `runtime: "process"` manifests |
 | Talks through | The `k` object passed to `setup(k)` | The same `k` shape, every call an RPC over the Node IPC channel (async) | JSON-RPC lines over stdio (protocol v2: named methods, generic `k.call`, `service.call`, function handles); Python helper `sdk/python/harness_plugin.py` |
 | Can register | Tools, policies, services, HTTP routes, context, subscriptions, UI contributions, lifecycle hooks, settings | Same, with plain-data callbacks (buffered HTTP, no streaming, no `onEphemeral`/`mountRoot`) | Same through `k.call` |
-| Limits | Capability checks only (accountability, not security) | Env limited to declared secrets; Node `--permission` (read plugin folders and `node_modules`, write data dirs, no child processes unless `exec`); HTTP through the egress proxy | Env limited to declared secrets; HTTP through the egress proxy |
+| Limits | Capability checks only (accountability, not security) | Env limited to declared secrets; Node `--permission` (read plugin folders and `node_modules`, write data dirs, no child processes unless `exec`; a seat belt, not a sandbox); HTTP through the egress proxy | Env limited to declared secrets; bwrap when available (`plugins.confine`): only its folders, data dir and declared `fs`/`mounts`, no network unless it declares `net`; unconfined it can read anything the kernel's user can. HTTP through the egress proxy |
 | Cannot | Lower a tool's tier, skip the dispatcher, rewrite past log lines | Same | Same |
 
 **Dependencies.** Plugins depend on services, not on each other, and services are versioned like packages:
@@ -115,9 +115,9 @@ Load order is a topological sort over these. Two enabled plugins providing one s
 
 **Where a plugin runs** is the operator's explicit choice (`plugins.runtime`, `plugins.trusted`). Out-of-process plugins reach the network through a kernel egress proxy that admits only declared hosts (private addresses only when named literally, e.g. an SSM port-forward on `127.0.0.1`); standard clients honour it, but without a network namespace it is not a sandbox. `npm run bundle` lints Node plugins for undeclared environment, process or network access and bundles the in-process ones into one module.
 
-**Accountability.** Besides the capability report, everything a plugin registers is shown in `GET /hello` (`plugins[].contributions`, `mode`). Every plugin README lists its interfaces, and the docs test fails when a plugin registers something its README does not mention.
+**Accountability.** Besides the capability report, everything a plugin registers is shown in `GET /hello` (`plugins[].contributions`, `mode`, `confinement`). Every plugin README lists its interfaces, and the docs test fails when a plugin registers something its README does not mention.
 
-Contracts in the repo: `docs/PLUGIN_CONTRACT.md` (the `k` API), `docs/PLUGIN_PROTOCOL.md` (process plugins), `docs/SANDBOX_CONTRACT.md` (the `sandbox` service).
+Contracts in the repo: `docs/PLUGIN_CONTRACT.md` (the `k` API), `docs/PLUGIN_PROTOCOL.md` (process plugins), `docs/SANDBOX_CONTRACT.md` (the `sandbox` service), `docs/SECURITY.md` (what each boundary does and does not protect).
 
 ## Event log and trajectories
 
@@ -192,16 +192,17 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 | `guard` | platform | node | `budget`, `approval-modes` | (`notify`) | Daily budgets per resource, per-plugin approval modes | done (off by default) |
 | `ui-web` | client | node |  |  | Web UI; serves itself at `/` (permission `http:root`) | done |
 | `echo-py` | example | process |  |  | Reference process plugin (`examples/plugins`) | done |
+| `fs-attach` | client | process (bwrap required) |  |  | `/attach <path>` from user-configured folders, mounted read-only; path completion and blob upload routes, `ui.command` contribution | backend done; composer side pending (`ui.command`) |
 | trajectory | client | node | – | – | Trajectory viewer at /api/trajectory/: timeline of model calls, tool calls, approvals, wakes, plugin model calls and summaries with totals, filters, dry replay of any request, diff of two sessions | done |
 
 ## Security and testing
 
-**Security model**
+**Security model** (summary; the full model, with what each layer does **not** cover, is `docs/SECURITY.md`)
 
-- **API:** localhost only (the guard above) plus a per-process token for writes. Sandbox files are served with a CSP sandbox.
+- **API:** localhost only (the guard above) plus a per-process token for writes. Sandbox files are served with a CSP sandbox. Any local process can fetch the token from `/hello`, and every plugin's browser code holds it.
 - **Sandbox:** rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace in a named volume at `/work`. The host never writes into the sandbox: code goes in with `writeFile`, results come out with `readFile`.
 - **Network:** none by default. With `sandbox-egress`, the container reaches only a host allowlist proxy; nftables rules enforce it, and the container is killed if they cannot be applied. New domains need `egress_allow`, which always asks.
-- **Plugins:** in-process Node plugins run with full privileges, so only trusted folders run in-process by default. Plugin hosts and process plugins get only their declared secrets, the egress proxy, and (hosts) Node's permission model; the kernel makes LLM calls on their behalf. Mail, chat and other external text reaches the model fenced as untrusted content (inject events with untrusted: true, untrusted() in the Python helper).
+- **Plugins:** in-process Node plugins run with full privileges, so only trusted folders run in-process by default. Plugin hosts and process plugins get only their declared secrets, the egress proxy, and (hosts) Node's permission model or (process plugins) bwrap confinement, fail-closed with `plugins.confine.mode: "bwrap"` or a manifest's `"confine": "required"`; the kernel makes LLM calls on their behalf. Mail, chat and other external text reaches the model fenced as untrusted content (inject events with untrusted: true, untrusted() in the Python helper).
 - **Secrets** never enter the model's context: credentials live in `harness.env`, and out-of-process plugins see only the ones they declare.
 
 **Testing**
@@ -233,7 +234,8 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - [ ] `maxSteps` per session (the other session settings are done).
 - [ ] `sandbox-git` roots apply live (needs the root list moved from the `repo_import` description into a context block); env-file changes still need a kernel restart.
 - [ ] Verify Claude and other non-Azure providers against the real APIs.
-- [ ] Sandbox plugin hosts and process plugins (network namespace or bubblewrap) so the egress proxy and file limits cannot be bypassed.
+- [x] Process plugins confined with bubblewrap (`kernel/confine.js`, probe, `confinement` in `/hello`); fail closed on request.
+- [ ] Plugin hosts under bwrap; proxy over a Unix socket so plugins with `net` get their own network namespace too (docs/SECURITY.md, Open gaps).
 - [ ] Verify telegram and gmail against the real APIs (tested against fake servers only); optional Gmail inbound polling.
 - [ ] Optional: a pattern allowlist for `bash` (for example `pytest *`), since grants match whole tools.
 - [ ] Style enforcement: deferred; `tests/style.test` stays outside `npm test` until then.
@@ -255,6 +257,9 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-03 | Security | `config-dir:<key>` mount entries (the folder of a file setting; a bind-mounted file goes stale when an editor replaces it). Used by discovery 0.2.7 (`emacsExport`, `notesOrgFile`); trainer plugin 0.1.1 mounts `~/.aws` read-only, `config_dir`, `repo_dir`, optional `ssh_dir`. |
+| 2026-12-03 | Security | Folder access needs consent: `capabilities.fs` and `mounts` requests of process plugins and plugin hosts are granted only when listed in `plugins.approvedMounts` (or operator grants); `POST /config/mounts/:id`, `mounts` per plugin in `GET /config`, "Folder access" in the plugin card with Approve / Revoke and a header badge; `confinement.pending`. Tests in tests/confine.test.mjs, tests/fs-attach.test.mjs. |
+| 2026-12-03 | Security | `docs/SECURITY.md` (threat model, per-runtime limits, UI token, gaps). Process plugins run under bwrap (`kernel/confine.js`; `plugins.confine` mode `auto`/`bwrap`/`none`, per-plugin overrides, extra `ro`; manifest `"confine": "required"` and `"mounts": {"ro": ["config:<key>"]}`; probe with a canary; mounts of `/` or the data dir refused); `confinement` in `/hello` and the capability report; `initialize` gets `userHome` and `confinement`. Capability `blobs` with `blobs.put` / `begin` / `write` / `commit` / `abort` (streamed into `Blobs.writer()`), Python `put_blob` / `put_file`. New plugin `fs-attach`. Tests: tests/confine.test.mjs, tests/fs-attach.test.mjs. |
 | 2026-12-03 | Sandbox | `sandbox.spawn?(session, argv, {env, cwd})` in the sandbox contract: a long-lived process with stdio pipes (no lock, no timeout; dies with the sandbox's processes). sandbox-podman implements it with `podman exec -i`. For plugins that keep a process running in the sandbox (language kernels, consoles); callers must run in-process. Test: tests/sandbox.test.mjs. |
 | 2026-12-03 | Harness | Plugins on in new chats (agent-loop `sessionPlugins`, live; `GET /agent-loop/plugins`; pinned on a session's first run) edited in Config → General. Config and env file locations editable (`PUT /config/locations`, `<home>/locations.json`, shell `HARNESS_CONFIG`/`HARNESS_ENV_FILE` win; restart warning, optional copy). Tests added. |
 | 2026-12-02 | Harness | Settings: Chat and Environment tabs merged into a sectioned Config tab (sidebar General/Server/Kernel/Provider/Sandbox/Sandbox-Egress, `settings.section`); env fields declare `default` and show source `default`. Field `apply: live\|sandbox` + `k.settings.onChange` apply plugin settings without a restart; `POST /config/sandbox/restart` + sandbox `restartAll()` and a "Restart sandbox" button. Help and examples for sandbox-git roots and data folder roots. Data folders: one naming rule (`as`, else sub-folder, else root name); a whole root mounts under its root name. Tests: live settings, restartAll, tests/mounts.test.mjs, config UI e2e. |

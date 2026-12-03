@@ -1,0 +1,14 @@
+{
+  "id": "fs-probe",
+  "version": "1.0.0",
+  "description": "Test fixture: a Python process plugin that reports which paths it can see, read and write and whether it can open a TCP connection, so tests can check bwrap confinement.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "default": false,
+  "mounts": { "ro": ["config:extra"] },
+  "capabilities": {
+    "tools": { "register": ["probe_*"] },
+    "fs": { "read": ["examples/config"] },
+    "blobs": true
+  }
+}

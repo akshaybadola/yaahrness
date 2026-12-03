@@ -77,11 +77,13 @@ test(
     const r = JSON.parse((await d(b, newSession(b), 'env_dump', {})).content)
     assert.ok(!r.env.some((k) => /KEY|SECRET|TOKEN|AZURE|OPENAI/.test(k)), r.env.join(','))
     assert.ok(r.env.includes('HARNESS_PLUGIN_ID'))
+    // confined plugins live in their own pid namespace: watch the host-side pid
+    const pid = b.kernel.plugins.get('env-dump').manifest.pid
     await b.close()
     await until(
       () => {
         try {
-          process.kill(r.pid, 0)
+          process.kill(pid, 0)
           return false
         } catch {
           return true

@@ -66,6 +66,66 @@ export class Blobs {
     return sha
   }
   /**
+   * Stream data into the store: `write()` chunks, then `commit()` for the id (or `abort()`).
+   * The bytes go to a temporary file and are hashed as they arrive, so large files never sit in
+   * memory.
+   *
+   * Example:
+   *   const w = blobs.writer()
+   *   w.write(Buffer.from('he')); w.write(Buffer.from('llo'))
+   *   w.commit()   // same id as blobs.put('hello')
+   *
+   * @param {{maxBytes?: number}} [opts]  write() throws once more than maxBytes arrived
+   * @returns {{write: (buf: Buffer) => void, commit: () => string, abort: () => void, size: number}}
+   */
+  writer({ maxBytes = Infinity } = {}) {
+    const tmp = path.join(this.dir, `.upload-${crypto.randomBytes(8).toString('hex')}`)
+    const fd = fs.openSync(tmp, 'wx', 0o600)
+    const hash = crypto.createHash('sha256')
+    let open = true
+    const w = {
+      size: 0,
+      /** Append one chunk. */
+      write: (buf) => {
+        if (!open) {
+          throw new Error('blob upload is closed')
+        }
+        if (w.size + buf.length > maxBytes) {
+          w.abort()
+          throw new Error(`blob larger than ${maxBytes} bytes`)
+        }
+        fs.writeSync(fd, buf)
+        hash.update(buf)
+        w.size += buf.length
+      },
+      /** Finish: move the file into place and return its sha256. */
+      commit: () => {
+        if (!open) {
+          throw new Error('blob upload is closed')
+        }
+        open = false
+        fs.closeSync(fd)
+        const sha = hash.digest('hex')
+        const p = this.path(sha)
+        if (fs.existsSync(p)) {
+          fs.rmSync(tmp, { force: true })
+        } else {
+          fs.renameSync(tmp, p)
+        }
+        return sha
+      },
+      /** Drop the partial upload. */
+      abort: () => {
+        if (open) {
+          open = false
+          fs.closeSync(fd)
+          fs.rmSync(tmp, { force: true })
+        }
+      },
+    }
+    return w
+  }
+  /**
    * Does the blob exist?
    *
    * @param {string} sha

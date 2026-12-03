@@ -143,6 +143,75 @@ function Deps({ p }) {
   return parts.length ? <div className="pdeps">{parts.join(' · ')}</div> : null
 }
 
+/** Where a folder request comes from, for the folder access list. */
+const MOUNT_SOURCE = {
+  manifest: 'declared by the plugin',
+  config: 'from its settings',
+  grant: 'operator grant (plugins.grants)',
+}
+
+/**
+ * Folders a plugin asks for (capabilities.fs, mounts from its settings) and whether each is
+ * approved: unapproved ones are not mounted. Approve / revoke write `plugins.approvedMounts` and
+ * apply after a restart (docs/SECURITY.md).
+ */
+function FolderAccess({ p, writable, onSaved }) {
+  const [msg, setMsg] = useState('')
+  const list = p.mounts || []
+  if (!list.length) {
+    return null
+  }
+  /** Send one approve/revoke change and refresh the editor. */
+  async function change(body) {
+    try {
+      await api.setPluginMounts(p.id, body)
+      setMsg('Saved. Restart to apply.')
+      onSaved()
+    } catch (err) {
+      setMsg(err.message)
+    }
+  }
+  return (
+    <div className="mounts">
+      <div className="hint">Folder access (read-only unless marked rw)</div>
+      {list.map((m) => (
+        <div key={m.path} className="row gap mount">
+          <code>{m.path}</code>
+          <span className={`pbadge ${m.mode === 'rw' ? 'warn' : ''}`}>{m.mode}</span>
+          <span className="muted">{MOUNT_SOURCE[m.source] || m.source}</span>
+          {m.refused ? (
+            <span className="field-err">never mounted: {m.refused}</span>
+          ) : m.source === 'grant' ? (
+            <span className="pbadge ok">granted</span>
+          ) : m.approved ? (
+            <>
+              <span className="pbadge ok">approved</span>
+              <button
+                type="button"
+                className="ghost"
+                disabled={!writable}
+                onClick={() => change({ revoke: [m.path] })}
+              >
+                Revoke
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={!writable}
+              title={m.mode === 'rw' ? 'The plugin may change and delete files here' : ''}
+              onClick={() => change({ approve: [{ path: m.path, mode: m.mode }] })}
+            >
+              Approve{m.mode === 'rw' ? ' read-write' : ''}
+            </button>
+          )}
+        </div>
+      ))}
+      {msg && <div className="hint">{msg}</div>}
+    </div>
+  )
+}
+
 /**
  * One plugin: enable toggle, status, and its settings form.
  *
@@ -281,12 +350,18 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
         </button>
         {!hasSettings && <span className="pbadge off">no settings</span>}
         <span className={`pbadge ${cls}`}>{text}</span>
+        {(p.mounts || []).some((m) => !m.approved && !m.refused) && (
+          <span className="pbadge warn" title="Folders this plugin asks for are not mounted yet">
+            folder access to approve
+          </span>
+        )}
         {p.enabled !== (p.status !== 'disabled') && (
           <span className="pbadge warn">restart to {p.enabled ? 'enable' : 'disable'}</span>
         )}
       </div>
       <div className="pdesc">{p.description}</div>
       <Deps p={p} />
+      <FolderAccess p={p} writable={writable} onSaved={onSaved} />
       {(p.problems || []).map((x) => (
         <div key={x} className="field-err">
           {x}

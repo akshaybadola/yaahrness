@@ -8,11 +8,13 @@
  *   {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"Echo text"}]}}
  */
 import { spawn } from 'node:child_process'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.js'
 import { kernelMethods } from './remote.js'
 import { pluginEnv } from './sandboxenv.js'
+import { confinement, mounts, bwrapCommand, bwrapBin, refusedMount } from './confine.js'
 
 /** The Python SDK shipped with the kernel (put on PYTHONPATH of every process plugin). */
 const PY_SDK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdk', 'python')
@@ -35,13 +37,47 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
     PYTHONPATH: PY_SDK,
     HARNESS_PLUGIN_ID: manifest.id,
   })
+  const log = kernel.logger.scope(manifest.id)
+  const conf = await confinement(kernel, manifest)
+  let argv = [cmd, args]
+  if (conf.mode === 'bwrap') {
+    const m = mounts(kernel, manifest, { dataDir: k.dataDir, sdk: PY_SDK, cmd, config })
+    for (const p of [...m.ro, ...m.rw]) {
+      const why = refusedMount(kernel, p, k.dataDir)
+      if (why) {
+        throw new Error(`refusing to mount "${path.resolve(p)}": ${why}`)
+      }
+    }
+    const b = bwrapCommand({
+      cmd,
+      args,
+      cwd: manifest.dir,
+      ...m,
+      home: k.dataDir,
+      bin: bwrapBin(kernel),
+    })
+    argv = [b.cmd, b.args]
+    manifest.confinement = { mode: 'bwrap', ro: m.ro, rw: m.rw, net: m.net, pending: m.pending }
+    for (const r of m.pending) {
+      log.warn(`not mounted until approved in Settings: ${r.path} (${r.mode}, from ${r.source})`)
+    }
+  } else {
+    manifest.confinement = { mode: 'none', why: conf.why }
+    log.warn(`running unconfined: ${conf.why}`)
+  }
   kernel.log.debug(`starting process plugin "${manifest.id}"`, {
     command: manifest.command,
     cwd: manifest.dir,
     env: Object.keys(env).join(','),
+    confinement: manifest.confinement,
   })
-  const child = spawn(cmd, args, { cwd: manifest.dir, stdio: ['pipe', 'pipe', 'pipe'], env })
+  const child = spawn(argv[0], argv[1], {
+    cwd: manifest.dir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env,
+  })
   kernel.log.debug(`process plugin "${manifest.id}" spawned`, { pid: child.pid })
+  manifest.pid = child.pid // host pid (bwrap's when confined; the plugin sees its own pid namespace)
   const peer = new Peer({
     name: 'kernel',
     /** Send one JSON-lines message to the plugin (ignored once its stdin is closed). */
@@ -56,7 +92,6 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       resolve: () => ({ id: manifest.id, k, manifest, config }),
     }),
   })
-  const log = kernel.logger.scope(manifest.id)
   const tail = [] // last stderr lines, attached to exit and start-up errors
   child.on('error', (e) => {
     log.error(`could not start ${JSON.stringify(manifest.command)} in ${manifest.dir}`, e)
@@ -113,6 +148,8 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       config,
       dataDir: k.dataDir,
       home: kernel.home,
+      userHome: os.homedir(),
+      confinement: manifest.confinement,
     }),
     new Promise((_, rej) =>
       setTimeout(

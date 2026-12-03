@@ -6,14 +6,22 @@
  * Two request styles:
  *   - `k.call {plugin?, path, args}`: call `k.<path>(...args)` (the path must be in REMOTE_PATHS).
  *     Functions in args arrive as handles and become async callbacks (see rpc.js).
- *   - named methods (`log.append`, `service.call`, `llm.complete`, ...) for plugins written without
- *     the handle machinery (docs/PLUGIN_PROTOCOL.md).
+ *   - named methods (`log.append`, `service.call`, `llm.complete`, `blobs.put`, ...) for plugins
+ *     written without the handle machinery (docs/PLUGIN_PROTOCOL.md).
  *
  * Example (what a Python plugin sends to publish a notify sender):
  *   {"jsonrpc":"2.0","id":7,"method":"service.call",
  *    "params":{"name":"notify","method":"addSender","args":[{"$fn":"py:1"}]}}
  */
+import crypto from 'node:crypto'
 import { readJson, sendJson } from './util.js'
+
+/** Largest blob one `blobs.put` may carry (bigger ones: blobs.begin / write / commit). */
+export const BLOB_PUT_MAX = 16 << 20
+/** Default cap of one streamed blob (kernel config `plugins.blobs.maxBytes`). */
+export const BLOB_MAX = 512 << 20
+/** Streamed uploads idle longer than this are dropped. */
+const UPLOAD_IDLE_MS = 10 * 60_000
 
 /** `k` paths a remote plugin may call with `k.call`. */
 export const REMOTE_PATHS = new Set([
@@ -169,7 +177,89 @@ export function kernelMethods({ kernel, resolve }) {
       throw new Error(`missing "${key}"`)
     }
   }
+  /** Open streamed uploads of this connection: id -> {writer, plugin, ts}. */
+  const uploads = new Map()
+  /** Check capability "blobs" for the calling plugin and return it. */
+  const blobCaller = (p) => {
+    const r = resolve(p)
+    kernel.caps.gate(r.id, r.manifest, 'blobs')
+    return r
+  }
+  /** Decode a base64 chunk (plain strings are rejected: binary must not be mangled). */
+  const b64 = (p) => {
+    if (typeof p?.base64 !== 'string') {
+      throw new Error('missing "base64"')
+    }
+    return Buffer.from(p.base64, 'base64')
+  }
+  /** The open upload `p.upload` of the calling plugin. */
+  const upload = (p, id) => {
+    const u = uploads.get(String(p?.upload))
+    if (!u || u.plugin !== id) {
+      throw new Error(`no open upload "${p?.upload}"`)
+    }
+    u.ts = Date.now()
+    return u
+  }
+  const maxBytes = () => Number(kernel.config.plugins?.blobs?.maxBytes) || BLOB_MAX
   return {
+    /** Store bytes as a blob in one go: `{base64}` -> `{blob, size}`. Needs capability "blobs". */
+    'blobs.put': (p) => {
+      const r = blobCaller(p)
+      const buf = b64(p)
+      if (buf.length > Math.min(BLOB_PUT_MAX, maxBytes())) {
+        throw new Error(`blob too large for blobs.put (${buf.length} bytes); use blobs.begin`)
+      }
+      const blob = kernel.blobs.put(buf)
+      r.k.logger.debug('blob stored', { blob, size: buf.length })
+      return { blob, size: buf.length }
+    },
+    /** Start a streamed blob: `{}` -> `{upload}`. */
+    'blobs.begin': (p) => {
+      const r = blobCaller(p)
+      for (const [id, u] of uploads) {
+        if (Date.now() - u.ts > UPLOAD_IDLE_MS) {
+          u.writer.abort()
+          uploads.delete(id)
+        }
+      }
+      const id = crypto.randomBytes(8).toString('hex')
+      uploads.set(id, {
+        writer: kernel.blobs.writer({ maxBytes: maxBytes() }),
+        plugin: r.id,
+        ts: Date.now(),
+      })
+      return { upload: id }
+    },
+    /** Append a chunk: `{upload, base64}` -> `{size}` (bytes so far). */
+    'blobs.write': (p) => {
+      const r = blobCaller(p)
+      const u = upload(p, r.id)
+      try {
+        u.writer.write(b64(p))
+      } catch (e) {
+        uploads.delete(String(p.upload))
+        throw e
+      }
+      return { size: u.writer.size }
+    },
+    /** Finish: `{upload}` -> `{blob, size}`. */
+    'blobs.commit': (p) => {
+      const r = blobCaller(p)
+      const u = upload(p, r.id)
+      uploads.delete(String(p.upload))
+      const blob = u.writer.commit()
+      r.k.logger.debug('blob stored', { blob, size: u.writer.size })
+      return { blob, size: u.writer.size }
+    },
+    /** Drop an upload: `{upload}`. */
+    'blobs.abort': (p) => {
+      const r = blobCaller(p)
+      const u = upload(p, r.id)
+      uploads.delete(String(p.upload))
+      u.writer.abort()
+      return null
+    },
     /** Generic: `k.<path>(...args)` on the plugin's own `k`. */
     'k.call': (p, peer) => {
       const { id, k } = resolve(p)
