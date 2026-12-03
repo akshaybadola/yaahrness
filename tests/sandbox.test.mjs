@@ -283,3 +283,32 @@ test('contract: code-exec runs on any sandbox backend (in-memory fake, no podman
     await b.close()
   }
 })
+
+test('sandbox: spawn keeps a process with pipes; it dies with the container', async () => {
+  const b = await bootAllowed({ plugins: P, stub: true })
+  try {
+    const s = newSession(b)
+    const sb = b.kernel.services.get('sandbox').impl
+    const p = await sb.spawn(s, [
+      'python3',
+      '-u',
+      '-c',
+      'import sys\nfor l in sys.stdin: print(l.strip().upper(), flush=True)',
+    ])
+    let out = ''
+    p.stdout.on('data', (d) => (out += d))
+    p.stdin.write('hello\n')
+    await until(() => out.includes('HELLO'), 5000, 'echo')
+    p.stdin.write('again\n')
+    await until(() => out.includes('AGAIN'), 5000, 'second line')
+    await sb.reset(s)
+    const code = await Promise.race([
+      p.exited,
+      new Promise((r) => setTimeout(() => r('alive'), 5000)),
+    ])
+    assert.notEqual(code, 'alive', 'spawned process ends with the container')
+    await assert.rejects(sb.spawn(s, []), /argv/)
+  } finally {
+    await b.close()
+  }
+})

@@ -986,6 +986,56 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   }
 
   /**
+   * Start a long-lived process in the session's container with pipes for stdin/stdout/stderr
+   * (`podman exec -i`, no TTY). It does not take the session lock and has no timeout: the caller
+   * owns it and calls kill(). It dies with the container (idle stop, Restart sandbox, release,
+   * a timed-out exec). Activity on its pipes counts as use for the idle timer.
+   *
+   * @param {string} session
+   * @param {string[]} argv
+   * @param {{env?: Object<string,string>, cwd?: string}} [options]
+   * @returns {Promise<{stdin: import('node:stream').Writable, stdout: import('node:stream').Readable,
+   *   stderr: import('node:stream').Readable, kill: () => void, exited: Promise<number|null>}>}
+   */
+  async function spawnProcess(session, argv, { env = {}, cwd } = {}) {
+    if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) {
+      throw new Error('argv must be a non-empty array of strings')
+    }
+    const workdir = cwd ? inWorkdir(cfg.workdir, cwd) : cfg.workdir
+    await locked(session, () => ensure(session))
+    lastUsed.set(session, Date.now())
+    const args = [
+      'exec',
+      '-i',
+      `--workdir=${workdir}`,
+      ...Object.entries(env).map(([k, v]) => `--env=${k}=${v}`),
+      cname(session),
+      ...argv,
+    ]
+    debug('podman exec (spawn)', { session, argv: argv.join(' ') })
+    const child = spawn(cfg.podman, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    const touch = () => lastUsed.has(session) && lastUsed.set(session, Date.now())
+    child.stdout.on('data', touch)
+    child.stdin.on('error', () => {})
+    const write = child.stdin.write.bind(child.stdin)
+    child.stdin.write = (...a) => {
+      touch()
+      return write(...a)
+    }
+    const exited = new Promise((resolve) => {
+      child.on('error', () => resolve(-1))
+      child.on('close', (code) => resolve(code))
+    })
+    return {
+      stdin: child.stdin,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      kill: () => child.kill('SIGKILL'),
+      exited,
+    }
+  }
+
+  /**
    * Stop a session's container but keep its files (archived chats).
    *
    * @param {string} session
@@ -1001,6 +1051,7 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
     release,
     restartAll,
     exec,
+    spawn: spawnProcess,
     writeFile,
     readFile,
     listFiles,

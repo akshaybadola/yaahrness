@@ -19,7 +19,13 @@ sandbox.release?(session)         // stop processes, keep files (archived chats;
 sandbox.restartAll?()             // kill every running container, keep files; they start again with
                                   // the current settings on next use (POST /api/config/sandbox/restart)
 sandbox.fork(from, to)            // copy a session's files (on session fork)
+sandbox.spawn?(session, argv, {env?, cwd?})     // long-lived process with pipes (optional)
+                                  → { stdin, stdout, stderr, kill(), exited: Promise<code> }
 ```
+`spawn` is for processes a plugin keeps running and talks to over stdio (a language kernel, a
+console helper): no session lock, no timeout, no file tracking; it dies with the sandbox's
+processes (reset, release, restartAll). Backends: podman/docker `exec -i`, systemd-run `--pipe`.
+Node streams cannot cross a plugin-host pipe, so callers must run in-process.
 Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);
 timeout/abort must stop the work; output is capped (`truncated:true`); `files` in an exec result lists what the command
 wrote (may be `[]` if the backend cannot tell). Network: none, unless the backend enforces the `egress` service's proxy.

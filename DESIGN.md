@@ -206,7 +206,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 **Testing**
 
-- `npm test`: 132 unit and integration tests pass (real-Podman tests are skipped without Podman), including capability checks, the same plugin run in-process and in a host, the egress proxy, and the style test. Podman is replaced by a stub; LLMs by a scripted fake.
+- `npm test`: 133 unit and integration tests pass (real-Podman tests are skipped without Podman), including capability checks, the same plugin run in-process and in a host, the egress proxy, and the style test. Podman is replaced by a stub; LLMs by a scripted fake.
 - Property test: every model request equals `rebuildRequest(log, seq)`.
 - Docs-vs-runtime test: each plugin's README lists everything it registers.
 - `REAL_PODMAN=1 npm run test:podman`: the same boundaries against real rootless Podman.
@@ -255,6 +255,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-03 | Sandbox | `sandbox.spawn?(session, argv, {env, cwd})` in the sandbox contract: a long-lived process with stdio pipes (no lock, no timeout; dies with the sandbox's processes). sandbox-podman implements it with `podman exec -i`. For plugins that keep a process running in the sandbox (language kernels, consoles); callers must run in-process. Test: tests/sandbox.test.mjs. |
 | 2026-12-03 | Harness | Plugins on in new chats (agent-loop `sessionPlugins`, live; `GET /agent-loop/plugins`; pinned on a session's first run) edited in Config → General. Config and env file locations editable (`PUT /config/locations`, `<home>/locations.json`, shell `HARNESS_CONFIG`/`HARNESS_ENV_FILE` win; restart warning, optional copy). Tests added. |
 | 2026-12-02 | Harness | Settings: Chat and Environment tabs merged into a sectioned Config tab (sidebar General/Server/Kernel/Provider/Sandbox/Sandbox-Egress, `settings.section`); env fields declare `default` and show source `default`. Field `apply: live\|sandbox` + `k.settings.onChange` apply plugin settings without a restart; `POST /config/sandbox/restart` + sandbox `restartAll()` and a "Restart sandbox" button. Help and examples for sandbox-git roots and data folder roots. Data folders: one naming rule (`as`, else sub-folder, else root name); a whole root mounts under its root name. Tests: live settings, restartAll, tests/mounts.test.mjs, config UI e2e. |
 | 2026-11-30 | Harness | Read-only data folders (sandbox-podman `mountRoots`, `sandbox-podman.mounts`, routes, context) and the `sandbox-git` plugin (repo_import APPROVE / repo_export READ, user-only apply route, export card, "Data & repos" panel). Worktrees and RO-mounted repos rejected: a worktree needs the host `.git` writable and shares its hooks/config. Tests: tests/sandbox-git.test.mjs (podman stub + real git). |
