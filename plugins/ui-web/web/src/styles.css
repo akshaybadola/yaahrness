@@ -1604,3 +1604,42 @@ label.check .hint {
   margin: 0 0 10px;
   line-height: 1.6;
 }
+
+/* request modal: tool approvals from other chats and folder access requests (Requests.jsx) */
+.modal.requests p {
+  margin: 8px 0;
+}
+.modal.requests .muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+.modal.requests .req-code,
+.modal.requests .req-args {
+  background: rgba(127, 127, 127, 0.12);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 6px 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 30vh;
+  overflow: auto;
+  font-size: 12.5px;
+}
+.modal.requests .req-effects {
+  margin: 10px 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.modal.requests label.check {
+  margin: 10px 0;
+  color: inherit;
+}
+.modal.requests .row {
+  margin-top: 14px;
+}
+.modal.requests button.danger {
+  border-color: #d6453d;
+  color: #d6453d;
+  background: transparent;
+}

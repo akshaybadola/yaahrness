@@ -10,6 +10,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import Markdown from './Markdown.jsx'
 import * as api from './api.js'
 import ConfigEditor from './config/ConfigEditor.jsx'
+import Requests from './Requests.jsx'
 import { fold, usageStats } from './events.js'
 import { useSession } from './session.js'
 
@@ -2337,6 +2338,13 @@ export default function App() {
             state={paneState}
           />
         )}
+
+        <Requests
+          activeId={activeId}
+          hidden={showSettings}
+          ready={!!hello}
+          onOpenSession={setActiveId}
+        />
 
         {showSettings && (
           <ConfigEditor

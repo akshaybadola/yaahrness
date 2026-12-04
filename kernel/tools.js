@@ -42,7 +42,7 @@ export class Tools {
     this.k = kernel
     this.specs = new Map()
     this.policies = []
-    this.pending = new Map() // `${session}:${callId}` -> { resolve }
+    this.pending = new Map() // `${session}:${callId}` -> { resolve, request }
   }
 
   /**
@@ -313,7 +313,22 @@ export class Tools {
         }
         /** The run was cancelled while waiting: treat it as a system denial. */
         const onAbort = () => done({ granted: false, by: 'system', reason: 'cancelled' })
-        this.pending.set(key, { resolve: done })
+        this.pending.set(key, {
+          resolve: done,
+          // what GET /approvals shows (the modal for requests outside the open chat)
+          request: {
+            session: sessionId,
+            call_id: call.id,
+            tool: spec.name,
+            owner: spec.owner,
+            description: spec.description,
+            tier: spec.tier,
+            args: call.args,
+            reason: approve,
+            actor,
+            ts: Date.now() / 1000,
+          },
+        })
         signal?.addEventListener('abort', onAbort, { once: true })
       })
       if (decision.by === 'system') {

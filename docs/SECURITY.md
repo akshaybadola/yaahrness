@@ -83,7 +83,9 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
   user picks them in the UI; the plugin cannot widen them at run time, and changes need a restart.
 - **Consent.** Folders a plugin asks for beyond its own (`capabilities.fs.read` / `fs.write`,
   `mounts`) are mounted only once approved: kernel config `plugins.approvedMounts.<id>` =
-  `[{path, mode}]`, written by Settings → Plugins → "Folder access" (`POST /config/mounts/:id`).
+  `[{path, mode}]`, written by Settings → Plugins → "Folder access" or the request modal that
+  pops up for new requests (`POST /config/mounts/:id`). A denial is kept in
+  `plugins.deniedMounts.<id>` only so the modal does not ask again; it mounts nothing.
   An approval covers sub-folders and `rw` covers `ro`; a manifest that later asks for more gets
   nothing until approved. Operator grants (`plugins.grants.<id>.fs`) and `plugins.confine.ro` count
   as approved. Unapproved requests are listed in `confinement.pending` and the plugin starts

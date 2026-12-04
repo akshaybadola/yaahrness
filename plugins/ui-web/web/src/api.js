@@ -186,8 +186,19 @@ export const getConfig = () =>
 /** Save a plugin's settings: `{values: {key: value|null}}` or `{config: {...}}`. */
 export const savePluginConfig = (id, body) => post(`/api/config/plugins/${id}`, body, 'PUT')
 
-/** Approve or revoke folders a plugin asks for: `{approve: [{path, mode?}], revoke: [path] | 'all'}`. */
+/**
+ * Approve, deny or revoke folders a plugin asks for:
+ * `{approve: [{path, mode?}], deny: [{path}], revoke: [path] | 'all'}`. A denial mounts nothing; it
+ * only stops the request modal from asking again.
+ */
 export const setPluginMounts = (id, body) => post(`/api/config/mounts/${id}`, body)
+
+/** Tool calls waiting for approval in every session, oldest first (`{approvals: [...]}`). */
+export const pendingApprovals = () => fetch('/api/approvals').then(json)
+
+/** Folder access plugins ask for that is neither approved nor denied (`{plugins: [...]}`). */
+export const accessRequests = () =>
+  fetch('/api/access-requests', { headers: { 'x-harness-token': token } }).then(json)
 
 /** Enable or disable a plugin (applies after a restart). */
 export const setPluginEnabled = (id, enabled, opts = {}) =>

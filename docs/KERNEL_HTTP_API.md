@@ -27,6 +27,8 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `POST /sessions/:id/fork` `{at, title?}` | token | `{id}`; runs `session.forked` hooks |
 | `GET /sessions/:id/stream?since=N` | none | SSE. `event: event` (id = seq, resumable via `Last-Event-ID`) and `event: ephemeral` |
 | `GET /stream` | none | SSE ping `{session, seq, kind}` per persisted event (sidebar refresh) |
+| `GET /approvals` | none | Tool calls waiting for a human in every session, oldest first: `{approvals: [{session, title, call_id, tool, owner, description, tier, args, reason, actor, ts}]}`; `actor`: who dispatched it (`agent`, a plugin id). Used by the UI's request modal. |
+| `GET /access-requests` | token | Folder access plugins ask for that is neither approved nor denied: `{plugins: [{plugin, description, where, requests: [{path, mode, source}]}]}` |
 | `POST /approvals/:callId` `{session, granted, reason?, remember?, args?}` | token | appends `approval`, resumes the paused dispatch (404 if nothing is pending). `args`: arguments edited by the approver, validated against the tool schema (400 if invalid), logged on the `approval` event and re-checked by every policy before the tool runs; response `{ok, edited}` |
 | `GET /blobs/:sha?mime=image/png&token=` | query | blob bytes (only image mimes are echoed; CSP-sandboxed) |
 | `GET /contributions?point=` | none | extension-point data from plugins |
@@ -50,7 +52,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `GET /code-exec/health` | none | code-exec — sandbox health `{ok, problems, warnings}` |
 | `GET /code-exec/file?session&path&token=` | query | code-exec — a file from the session's workspace (CSP `sandbox`, nosniff, traversal/symlink-safe, 10 MB) |
 | `POST /ui-web/import` `{conversations}` | token | ui-web — turn old chats into sessions |
-| `POST /config/mounts/:id` `{approve?: [{path, mode?}], revoke?: [path] \| "all"}` | token | approve or revoke folders a plugin asks for (`plugins.approvedMounts`; only requested paths, never wider than requested, never `/` or the data dir) → `{approved, mounts, restartNeeded}`. `GET /config` lists them per plugin as `mounts: [{path, mode, source, approved, refused?}]` |
+| `POST /config/mounts/:id` `{approve?: [{path, mode?}], deny?: [{path}], revoke?: [path] \| "all"}` | token | approve, deny or revoke folders a plugin asks for (`plugins.approvedMounts`; only requested paths, never wider than requested, never `/` or the data dir). `deny` records the answer in `plugins.deniedMounts` (nothing is mounted either way; the request modal stops asking; approving later clears it) → `{approved, mounts, restartNeeded}`. `GET /config` lists them per plugin as `mounts: [{path, mode, source, approved, refused?, denied?}]` |
 | `GET /fs-attach/roots`, `GET /fs-attach/complete?prefix=` | token | fs-attach — configured roots / path candidates `{items:[{path, dir}]}` (only inside the roots) |
 | `POST /fs-attach/attach` `{path, session?}` | token | fs-attach — store a file from a root as a blob → `{blob, name, size, mime, path}`; logs `fs-attach.attached` when `session` is given |
 

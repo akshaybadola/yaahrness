@@ -354,14 +354,21 @@ function FolderAccess({ p, writable, onSaved }) {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              disabled={!writable}
-              title={m.mode === 'rw' ? 'The plugin may change and delete files here' : ''}
-              onClick={() => change({ approve: [{ path: m.path, mode: m.mode }] })}
-            >
-              Approve{m.mode === 'rw' ? ' read-write' : ''}
-            </button>
+            <>
+              {m.denied && (
+                <span className="pbadge off" title="You denied this request; it is not mounted">
+                  denied
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={!writable}
+                title={m.mode === 'rw' ? 'The plugin may change and delete files here' : ''}
+                onClick={() => change({ approve: [{ path: m.path, mode: m.mode }] })}
+              >
+                Approve{m.mode === 'rw' ? ' read-write' : ''}
+              </button>
+            </>
           )}
         </div>
       ))}
@@ -509,7 +516,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
         {!hasSettings && <span className="pbadge off">no settings</span>}
         <span className={`pbadge ${cls}`}>{text}</span>
         <WhereBadge where={p.where} />
-        {(p.mounts || []).some((m) => !m.approved && !m.refused) && (
+        {(p.mounts || []).some((m) => !m.approved && !m.refused && !m.denied) && (
           <span className="pbadge warn" title="Folders this plugin asks for are not mounted yet">
             folder access to approve
           </span>

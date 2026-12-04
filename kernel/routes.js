@@ -322,6 +322,44 @@ export function coreRoutes(k) {
       }),
     ),
 
+    // Tool calls waiting for a human, in every session, oldest first (the UI's request modal)
+    R('GET', '/approvals', (req, res) =>
+      sendJson(res, 200, {
+        approvals: [...k.tools.pending.values()]
+          .map((p) => p.request)
+          .filter(Boolean)
+          .map((r) => ({ ...r, title: k.store.open(r.session)?.title || '' }))
+          .sort((a, b) => a.ts - b.ts),
+      }),
+    ),
+    // Folder access plugins ask for that the user has neither approved nor denied (SECURITY.md)
+    R(
+      'GET',
+      '/access-requests',
+      (req, res) => {
+        const file = readConfigFile(k)
+        const out = []
+        for (const p of k.plugins.values()) {
+          if (!p.manifest?.dir || p.status === 'disabled') {
+            continue
+          }
+          const asked = mountsView(k, p.manifest, file).filter(
+            (r) => !r.approved && !r.refused && !r.denied,
+          )
+          if (asked.length) {
+            out.push({
+              plugin: p.manifest.id,
+              description: p.manifest.description || '',
+              where: whereOf(k, p),
+              requests: asked,
+            })
+          }
+        }
+        sendJson(res, 200, { plugins: out })
+      },
+      'token',
+    ),
+
     // Approvals are log events: the request was appended by the dispatcher, the answer is appended here.
     R('POST', '/approvals/:callId', async (req, res, { params, json }) => {
       const b = await json()
@@ -461,6 +499,16 @@ export function coreRoutes(k) {
         const file = readConfigFile(k)
         const asked = mountsView(k, p.manifest, file)
         let list = normaliseApprovals(k, file.plugins?.approvedMounts?.[params.id])
+        let denied = normaliseApprovals(k, file.plugins?.deniedMounts?.[params.id])
+        for (const d of b.deny || []) {
+          const r = asked.find((x) => x.path === path.resolve(k.root, expandHome(d.path ?? d)))
+          if (!r) {
+            return fail(res, 400, `${params.id} does not ask for "${d.path ?? d}"`)
+          }
+          denied = denied.filter((x) => x.path !== r.path)
+          denied.push({ path: r.path, mode: r.mode })
+          list = list.filter((x) => x.path !== r.path)
+        }
         for (const a of b.approve || []) {
           const r = asked.find((x) => x.path === path.resolve(k.root, expandHome(a.path)))
           if (!r) {
@@ -475,6 +523,7 @@ export function coreRoutes(k) {
           }
           list = list.filter((x) => x.path !== r.path)
           list.push({ path: r.path, mode })
+          denied = denied.filter((x) => x.path !== r.path)
         }
         const revoke = b.revoke === 'all' ? null : (b.revoke || []).map((x) => x.path ?? x)
         list = revoke
@@ -487,8 +536,18 @@ export function coreRoutes(k) {
         } else {
           delete file.plugins.approvedMounts[params.id]
         }
+        // a denial only stops the request from being asked again; it mounts nothing either way
+        file.plugins.deniedMounts ||= {}
+        if (denied.length) {
+          file.plugins.deniedMounts[params.id] = denied
+        } else {
+          delete file.plugins.deniedMounts[params.id]
+        }
+        if (!Object.keys(file.plugins.deniedMounts).length) {
+          delete file.plugins.deniedMounts
+        }
         writeConfigFile(k, file)
-        k.log.info(`folder access for ${params.id} changed`, { approved: list })
+        k.log.info(`folder access for ${params.id} changed`, { approved: list, denied })
         sendJson(res, 200, {
           ok: true,
           approved: list,
@@ -937,7 +996,8 @@ function confinementOf(kernel, p) {
 
 /**
  * A plugin's folder requests as the config editor shows them, from the config file on disk (the
- * kernel's copy may be older): `[{path, mode, source, approved, refused?}]`.
+ * kernel's copy may be older): `[{path, mode, source, approved, refused?, denied?}]`; `denied`:
+ * the user said no (`plugins.deniedMounts`), so the request modal does not ask again.
  *
  * @param {object} kernel
  * @param {object} m  manifest
@@ -950,7 +1010,13 @@ function mountsView(kernel, m, file) {
     approvals: file.plugins?.approvedMounts?.[m.id] || [],
   }).map((r) => {
     const refused = refusedMount(kernel, r.path)
-    return refused ? { ...r, approved: false, refused } : r
+    if (refused) {
+      return { ...r, approved: false, refused }
+    }
+    const denied = normaliseApprovals(kernel, file.plugins?.deniedMounts?.[m.id]).some(
+      (d) => d.path === r.path,
+    )
+    return !r.approved && denied ? { ...r, denied: true } : r
   })
 }
 

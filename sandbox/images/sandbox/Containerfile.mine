@@ -1,0 +1,16 @@
+# Thin layer over a local image that already has Python and Node installed via nvm (no downloads).
+#   podman build --pull=never -f sandbox/images/sandbox/Containerfile.local \
+#     --build-arg BASE_IMAGE=YOUR_IMAGE_NAME -t localhost/chat-sandbox:latest sandbox/images/sandbox
+#   SANDBOX_INIT=podman   (no tini in the image)
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+# root only for this build step; the plugin runs the container with --user=<your uid>:<gid>
+RUN pip install accelerate aiohttp aiosignal asttokens boto3 cffi cloudpickle datasets scikit-learn soundfile tokenizers starlette uvicorn websockets
+USER root
+RUN if [ -f /etc/shinit_v2 ] && grep -q "rm -f /etc/shinit_v2" /etc/shinit_v2; then \
+      sed -i -E 's!rm -f(.+)!rm -f\1 2>/dev/null!' /etc/shinit_v2; \
+    fi
+COPY bundle-react.mjs /opt/sandbox/bundle-react.mjs
+ENV PYTHONUNBUFFERED=1
+USER ubuntu
+WORKDIR /work
