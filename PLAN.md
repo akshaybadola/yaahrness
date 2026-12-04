@@ -84,6 +84,12 @@ Estimate: about 45 min agent for all three; a check on your machine.
 - [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user
       machine.
 
+### Plugin runtimes
+- [ ] Python helper: ordered output callbacks for `sandbox.spawn` (callbacks run in a thread
+      each today), so process plugins can hold a sandbox process as easily as Node ones.
+- [ ] Move the rest of the trusted plugins that do not need the kernel's privileges into plugin
+      hosts (sandbox-console can go now; check code-exec, sandbox-files, trajectory, notify).
+
 ### Carried over
 - [ ] `maxSteps` per session (the other session settings are done).
 - [ ] `sandbox-git` roots apply live (needs the root list moved from the `repo_import` description

@@ -25,7 +25,13 @@ sandbox.spawn?(session, argv, {env?, cwd?})     // long-lived process with pipes
 `spawn` is for processes a plugin keeps running and talks to over stdio (a language kernel, a
 console helper): no session lock, no timeout, no file tracking; it dies with the sandbox's
 processes (reset, release, restartAll). Backends: podman/docker `exec -i`, systemd-run `--pipe`.
-Node streams cannot cross a plugin-host pipe, so callers must run in-process.
+Callers may run anywhere. The kernel keeps the process; a remote caller (plugin host or process
+plugin) passes callbacks and gets a handle (`kernel/remote.js` `withRemoteSpawn`):
+`spawn(session, argv, {env, cwd, onStdout(bytes), onStderr(bytes), onExit(code)})` →
+`{id, write(data), end(), kill()}`. In a Node plugin host `k.services.get('sandbox')` turns that
+back into the stream form above (`kernel/host/remote-k.js` `localSpawn`), so plugin code is the
+same in-process and in a host. No backpressure (interactive traffic); the kernel kills a remote
+caller's processes when it stops or when a callback fails because the plugin is gone.
 Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);
 timeout/abort must stop the work; output is capped (`truncated:true`); `files` in an exec result lists what the command
 wrote (may be `[]` if the backend cannot tell). Network: none, unless the backend enforces the `egress` service's proxy.

@@ -20,6 +20,7 @@
  *   const budget = await k.services.get('budget')
  *   await budget.record('vm_hours', 0.5)
  */
+import { PassThrough, Writable } from 'node:stream'
 import fs from 'node:fs'
 import { describeError } from '../errors.js'
 
@@ -69,6 +70,28 @@ export function remoteK(peer, init, state) {
       list: () => call('log.list'),
       fork: (sid, at, opts) => call('log.fork', sid, at, opts),
       open: unavailable('log.open'),
+      /**
+       * The blob store, async here (in-process it is synchronous: `await` works for both).
+       * Needs capability "blobs".
+       */
+      blobs: {
+        put: async (data) =>
+          (
+            await peer.call('blobs.put', {
+              plugin: id,
+              base64: Buffer.from(data).toString('base64'),
+            })
+          ).blob,
+        get: async (sha) => {
+          const r = await peer.call('blobs.get', { plugin: id, blob: sha })
+          return r ? Buffer.from(r.base64, 'base64') : null
+        },
+        getText: async (sha) => {
+          const r = await peer.call('blobs.get', { plugin: id, blob: sha })
+          return r ? Buffer.from(r.base64, 'base64').toString('utf8') : null
+        },
+        has: async (sha) => !!(await peer.call('blobs.get', { plugin: id, blob: sha })),
+      },
     },
     events: {
       on: (kind, fn) => reg('events.on', kind, fn),
@@ -118,8 +141,8 @@ export function remoteK(peer, init, state) {
     },
     services: {
       provide: (name, impl) => reg('services.provide', name, impl),
-      get: (name) => call('services.get', name),
-      optional: (name) => call('services.optional', name),
+      get: async (name) => localSpawn(await call('services.get', name)),
+      optional: async (name) => localSpawn(await call('services.optional', name)),
       has: (name) => call('services.has', name),
     },
     http: {
@@ -234,4 +257,56 @@ export function hostLogger(peer, id) {
   f.error = (...a) => send('error', a)
   f.isDebug = () => false
   return f
+}
+
+/**
+ * Give a remote service's `spawn` the same stream form as in-process: the kernel keeps the process
+ * and calls back with its output (kernel/remote.js withRemoteSpawn); here that becomes stdout and
+ * stderr streams, a writable stdin, kill() and an `exited` promise, so plugin code is the same in
+ * both runtimes.
+ *
+ * Example:
+ *   const sb = await k.services.get('sandbox')
+ *   const p = await sb.spawn(session, ['python3', '-u', 'bridge.py'])
+ *   p.stdout.on('data', …); p.stdin.write('{"op":"ping"}\n'); await p.exited
+ *
+ * @param {object|null} svc  decoded service (its methods are remote functions)
+ * @returns {object|null}
+ */
+export function localSpawn(svc) {
+  if (!svc || typeof svc.spawn !== 'function') {
+    return svc
+  }
+  const remote = svc.spawn
+  return {
+    ...svc,
+    /** Spawn in the kernel; streams here. */
+    spawn: async (session, argv, opts = {}) => {
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      let done
+      const exited = new Promise((resolve) => (done = resolve))
+      const h = await remote(session, argv, {
+        env: opts.env,
+        cwd: opts.cwd,
+        onStdout: (b) => {
+          stdout.write(b)
+        },
+        onStderr: (b) => {
+          stderr.write(b)
+        },
+        onExit: (code) => {
+          stdout.end()
+          stderr.end()
+          done(code)
+        },
+      })
+      const stdin = new Writable({
+        write: (chunk, _enc, cb) => h.write(chunk).then(() => cb(), cb),
+        final: (cb) => h.end().then(() => cb(), cb),
+      })
+      stdin.on('error', () => {})
+      return { id: h.id, stdin, stdout, stderr, kill: () => h.kill(), exited }
+    },
+  }
 }

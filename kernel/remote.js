@@ -153,13 +153,105 @@ function adapt(path, args, peer, pluginId) {
  *
  * @param {string} path
  * @param {any} v
+ * @param {{kernel: object, pluginId: string}} ctx
  * @returns {any}
  */
-function plain(path, v) {
+function plain(path, v, ctx) {
   if (path === 'log.create' || path === 'log.fork') {
     return v ? { id: v.id, title: v.title, parent: v.parent ?? null } : null
   }
+  if ((path === 'services.get' || path === 'services.optional') && typeof v?.spawn === 'function') {
+    return withRemoteSpawn(v, ctx)
+  }
   return v
+}
+
+/**
+ * A service object whose `spawn` works across the plugin pipe: the kernel keeps the process and
+ * the remote plugin gets callbacks for its output and a handle to write to and kill it. Every
+ * other method is passed on as it is (bound to the service).
+ *
+ * Remote form (kernel/host/remote-k.js turns it back into the stream form for Node hosts):
+ *   const p = await sandbox.spawn(session, argv, {env, cwd, onStdout(buf), onStderr(buf), onExit(code)})
+ *   await p.write('line\n'); await p.end(); await p.kill()   // p.id names it in the kernel log
+ *
+ * Output callbacks are called in order and not awaited (no backpressure: meant for interactive
+ * traffic such as a language kernel). The process is killed when the kernel stops, or when a
+ * callback fails because the plugin's connection is gone.
+ *
+ * @param {object} svc  the service implementation
+ * @param {{kernel: object, pluginId: string}} ctx
+ * @returns {object}
+ */
+export function withRemoteSpawn(svc, { kernel, pluginId }) {
+  const out = {}
+  for (let o = svc; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+    for (const key of Object.getOwnPropertyNames(o)) {
+      if (key !== 'constructor' && !(key in out)) {
+        const v = svc[key]
+        out[key] = typeof v === 'function' ? v.bind(svc) : v
+      }
+    }
+  }
+  const procs = (kernel.remoteProcs ||= new Map())
+  if (!kernel.remoteProcsStopper) {
+    kernel.remoteProcsStopper = true
+    kernel.stoppers.push(() => {
+      for (const p of procs.values()) {
+        p.proc.kill()
+      }
+      procs.clear()
+    })
+  }
+  /** Spawn for a remote caller: callbacks in, a small handle out. */
+  out.spawn = async (session, argv, o = {}) => {
+    const { onStdout, onStderr, onExit, ...opts } = o || {}
+    if (typeof svc.spawn !== 'function') {
+      throw new Error('this sandbox backend has no spawn (it cannot keep a process running)')
+    }
+    const proc = await svc.spawn(session, argv, opts)
+    const id = `${pluginId}:${crypto.randomBytes(4).toString('hex')}`
+    procs.set(id, { proc, plugin: pluginId })
+    const log = kernel.logger.scope(pluginId)
+    log.debug('remote spawn', { id, session, argv: argv.join(' ') })
+    /** Forward a callback; a failure means the plugin is gone, so the process goes too. */
+    const fire = (fn, ...a) => {
+      if (typeof fn === 'function') {
+        Promise.resolve(fn(...a)).catch((e) => {
+          if (procs.has(id)) {
+            log.warn(`spawned process ${id} killed: its plugin stopped answering (${e.message})`)
+            procs.delete(id)
+            proc.kill()
+          }
+        })
+      }
+    }
+    proc.stdout?.on('data', (d) => fire(onStdout, d))
+    proc.stderr?.on('data', (d) => fire(onStderr, d))
+    Promise.resolve(proc.exited).then((code) => {
+      procs.delete(id)
+      fire(onExit, code ?? null)
+    })
+    return {
+      id,
+      /** Write to the process's stdin (string or bytes). */
+      write: (data) =>
+        new Promise((resolve, reject) =>
+          proc.stdin.write(data, (e) => (e ? reject(e) : resolve(null))),
+        ),
+      /** Close its stdin. */
+      end: () => {
+        proc.stdin.end()
+        return null
+      },
+      /** Kill it. */
+      kill: () => {
+        proc.kill()
+        return null
+      },
+    }
+  }
+  return out
 }
 
 /**
@@ -260,6 +352,16 @@ export function kernelMethods({ kernel, resolve }) {
       u.writer.abort()
       return null
     },
+    /** Read a blob: `{blob}` -> `{base64}` or null when it does not exist. Needs "blobs". */
+    'blobs.get': (p) => {
+      blobCaller(p)
+      const sha = String(p?.blob || '')
+      if (!kernel.blobs.has(sha)) {
+        return null
+      }
+      const buf = kernel.blobs.get(sha)
+      return { base64: buf.toString('base64'), size: buf.length }
+    },
     /** Generic: `k.<path>(...args)` on the plugin's own `k`. */
     'k.call': (p, peer) => {
       const { id, k } = resolve(p)
@@ -271,7 +373,7 @@ export function kernelMethods({ kernel, resolve }) {
       const owner = parts.slice(0, -1).reduce((o, key) => o[key], k)
       const fn = owner[parts.at(-1)]
       return Promise.resolve(fn(...adapt(p.path, p.args || [], peer, id))).then((v) =>
-        plain(p.path, v),
+        plain(p.path, v, { kernel, pluginId: id }),
       )
     },
     /** Call a method of a service the plugin may use: `{name, method, args}`. */
@@ -279,9 +381,13 @@ export function kernelMethods({ kernel, resolve }) {
       const { k } = resolve(p)
       need(p, 'name')
       need(p, 'method')
-      const impl = k.services.get(p.name)
+      let impl = k.services.get(p.name)
       if (typeof impl?.[p.method] !== 'function') {
         throw new Error(`service "${p.name}" has no method "${p.method}"`)
+      }
+      if (p.method === 'spawn') {
+        // a process cannot cross the pipe: callbacks and a handle instead (withRemoteSpawn)
+        impl = withRemoteSpawn(impl, { kernel, pluginId: resolve(p).id })
       }
       return impl[p.method](...(p.args || []))
     },

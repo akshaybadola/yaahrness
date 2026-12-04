@@ -143,6 +143,90 @@ function Deps({ p }) {
   return parts.length ? <div className="pdeps">{parts.join(' · ')}</div> : null
 }
 
+/**
+ * Where a plugin runs (in the kernel, its own plugin host, a process under bwrap or not), with
+ * the config that decided it in the tooltip. Read-only: set in harness.config.json.
+ *
+ * @param {{where?: {mode: string|null, reason: string, confinement: object|null}}} props
+ */
+function WhereBadge({ where }) {
+  if (!where?.mode) {
+    return null
+  }
+  const c = where.confinement
+  const [text, cls] =
+    where.mode === 'inproc'
+      ? ['in-process', 'warn']
+      : where.mode.startsWith('host:')
+        ? ['plugin host', '']
+        : c?.mode === 'bwrap'
+          ? ['process · bwrap', 'ok']
+          : c
+            ? ['process · unconfined', 'warn']
+            : ['process', '']
+  const tip = [
+    where.mode === 'inproc'
+      ? 'Runs inside the kernel with its full privileges.'
+      : where.mode.startsWith('host:')
+        ? `Runs in plugin host "${where.mode.slice(5)}" (Node permission model).`
+        : 'Runs as its own process.',
+    `Why: ${where.reason}.`,
+    c?.why ? `Confinement: ${c.why}.` : '',
+    'Change it in harness.config.json (plugins.trusted, plugins.runtime, plugins.confine).',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return (
+    <span className={`pbadge ${cls}`} title={tip}>
+      {text}
+    </span>
+  )
+}
+
+/**
+ * Read-only summary of where plugins run: trusted (in-process) folders, per-plugin runtimes and
+ * confinement settings, as the kernel uses them.
+ *
+ * @param {{rc?: object, path?: string}} props
+ */
+function RuntimeSummary({ rc, path }) {
+  if (!rc) {
+    return null
+  }
+  const runtimes = Object.entries(rc.runtime || {})
+  const conf = rc.confine || {}
+  return (
+    <div className="runtime-summary hint">
+      <div>
+        <b>In-process</b> (full kernel privileges): plugins in{' '}
+        {rc.trusted.map((t, i) => (
+          <span key={t.path}>
+            {i > 0 && ', '}
+            <code title={t.given}>{t.path}</code>
+          </span>
+        ))}
+        {rc.trustedIsDefault && ' (default)'}. Others run in their own plugin host; process plugins
+        under bwrap (mode <code>{conf.mode || 'auto'}</code>).
+      </div>
+      {runtimes.length > 0 && (
+        <div>
+          Per plugin:{' '}
+          {runtimes.map(([id, mode], i) => (
+            <span key={id}>
+              {i > 0 && ', '}
+              {id} → <code>{mode}</code>
+            </span>
+          ))}
+        </div>
+      )}
+      <div>
+        Edit <code>plugins.trusted</code>, <code>plugins.runtime</code> and{' '}
+        <code>plugins.confine</code> in <code>{path}</code> and restart.
+      </div>
+    </div>
+  )
+}
+
 /** Where a folder request comes from, for the folder access list. */
 const MOUNT_SOURCE = {
   manifest: 'declared by the plugin',
@@ -350,6 +434,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
         </button>
         {!hasSettings && <span className="pbadge off">no settings</span>}
         <span className={`pbadge ${cls}`}>{text}</span>
+        <WhereBadge where={p.where} />
         {(p.mounts || []).some((m) => !m.approved && !m.refused) && (
           <span className="pbadge warn" title="Folders this plugin asks for are not mounted yet">
             folder access to approve
@@ -1043,6 +1128,7 @@ export default function ConfigEditor({ onClose, llm, focus = null }) {
             <p className="hint">
               Saved in <code>{data.configPath}</code>. Click a plugin to edit its settings.
             </p>
+            <RuntimeSummary rc={data.runtimeConfig} path={data.configPath} />
             {plugins.map((p) => (
               <PluginCard
                 key={p.id}

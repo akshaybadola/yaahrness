@@ -23,7 +23,7 @@ Core plugins (`plugins/`):
 
 Application plugins live in their own repos and are loaded via `pluginDirs` (e.g. the trainer and train-ops plugins
 in the trainer repo's `harness/plugins/`, paper discovery in the discovery repo, whose tests run against this repo:
-`REPO=<this repo> npm test` there). Design principles and the changelog: `DESIGN.md`.
+`REPO=<this repo> npm test` there). Design principles, status and the changelog: `DESIGN.md`. Planned work and open questions: `PLAN.md`. Security model: `docs/SECURITY.md`.
 
 UIs (web, Emacs) can post plugin-declared events with `POST /api/sessions/:id/events`. Process plugins with capability `llm` call models through the kernel (`llm.complete`, logged as `llm_call`).
 Every plugin declares its **capabilities** (events, sessions, tools, secrets, hosts, …); the kernel checks each `k` call
@@ -77,6 +77,11 @@ Old browser-stored chats are offered for import on first load.
                "config": { "sandbox-podman": { "mountRoots": [{ "name": "data", "path": "/mnt/data" }] },
                            "sandbox-git":    { "roots":      [{ "name": "src",  "path": "~/src" }] } } } }
 ```
+Where plugins run (read-only in Settings → Plugins; edit the file): `plugins.trusted` (folders whose plugins run
+in-process with full kernel privileges; default `["plugins"]`, the harness's own), `plugins.runtime.<id>`
+(`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins: `mode`
+`auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`; `docs/SECURITY.md`). Node plugins outside the trusted folders run in
+their own plugin host; process plugins run as their own process.
 Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOSTS` (extra Host header values), `PORT`/`HOST` (`npm start`),
 `SANDBOX_*` (see `plugins/sandbox-podman/README.md`), `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`).
 
@@ -86,7 +91,7 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
 - **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a per-process token for writes; files from the sandbox are served with a CSP sandbox.
-- Node plugins run with full privileges in the kernel process — install only plugins you trust. Process plugins get a minimal environment.
+- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Every plugin's browser code holds the API token. Details and gaps: `docs/SECURITY.md`.
 
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)

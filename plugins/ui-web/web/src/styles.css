@@ -1590,3 +1590,9 @@ label.check .hint {
 .pcard .mount .muted {
   color: var(--muted);
 }
+
+/* config editor: where plugins run (read-only summary above the plugin list) */
+.runtime-summary {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}

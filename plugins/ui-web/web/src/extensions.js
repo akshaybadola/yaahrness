@@ -5,7 +5,8 @@
  * Points:
  *   ui.renderer {kind, module, also?}  draws events of `kind` in the chat; `also` lists kinds that
  *                                      attach to an existing block (module exports `foldKey`)
- *   ui.panel    {id, title, icon?, order?, module}  a tab in the side pane, always shown; mounted
+ *   ui.panel    {id, title, icon?, order?, module}  a tab in the side pane, shown unless its plugin
+ *               is switched off in the chat (agent-loop.plugins); mounted
  *                                      the first time it is shown (props may be {})
  *   ui.toolcard {tools: [...], module}      drawn inside the tool cards of those tools
  *   ui.toolbar  {id, title, icon?, panel?}  a button above the composer; opens `panel` or calls

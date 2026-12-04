@@ -48,7 +48,7 @@ errors as they are (their cause chain and a hint are written). Lines go to stder
 | `readAll(session)` | events along the branch (a fork's inherited prefix + its own) |
 | `latest(session, kind)` | newest event of a kind, or `null` |
 | `create({title})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management |
-| `blobs.put(bufOrString)`, `.get(sha)`, `.getText(sha)`, `.putDataUrl(url)`, `.getDataUrl({blob,mime})` | content-addressed blob store (large outputs, images) |
+| `blobs.put(bufOrString)`, `.get(sha)`, `.getText(sha)`, `.putDataUrl(url)`, `.getDataUrl({blob,mime})` | content-addressed blob store (large outputs, images). In a plugin host `put`, `get`, `getText` and `has` return Promises (capability `blobs`): write `await k.log.blobs.put(…)` and it works in both runtimes |
 
 Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`, `myplugin.thing`). Core kinds are listed in EVENTS.md.
 
@@ -122,7 +122,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins). A private address only when named literally (`"127.0.0.1"`) |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
-| `blobs` | out-of-process plugins store bytes in the blob store (`blobs.put`, `blobs.begin/write/commit/abort`; PLUGIN_PROTOCOL.md) |
+| `blobs` | out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
 | `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
 
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as

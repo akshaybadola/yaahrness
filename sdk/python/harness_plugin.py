@@ -289,13 +289,17 @@ class Plugin:
             sys.stdout.flush()
 
     def _encode(self, v):
-        """Replace callables with function handles."""
+        """Replace callables with function handles and bytes with ``{"$b64": …}``."""
         if callable(v):
             with self._out:
                 fid = f"py:{self._next_fn}"
                 self._next_fn += 1
             self._fns[fid] = v
             return {"$fn": fid}
+        if isinstance(v, (bytes, bytearray)):
+            import base64
+
+            return {"$b64": base64.b64encode(bytes(v)).decode()}
         if isinstance(v, dict):
             return {k: self._encode(x) for k, x in v.items()}
         if isinstance(v, (list, tuple)):
@@ -303,11 +307,15 @@ class Plugin:
         return v
 
     def _decode(self, v):
-        """Turn kernel function handles into Python callables (blocking calls)."""
+        """Turn kernel function handles into Python callables (blocking calls), ``$b64`` into bytes."""
         if isinstance(v, dict):
             if set(v) == {"$fn"}:
                 fid = v["$fn"]
                 return lambda *args: self.request("fn.call", {"id": fid, "args": list(args)})
+            if set(v) == {"$b64"}:
+                import base64
+
+                return base64.b64decode(v["$b64"])
             return {k: self._decode(x) for k, x in v.items()}
         if isinstance(v, list):
             return [self._decode(x) for x in v]

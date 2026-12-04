@@ -13,7 +13,7 @@ import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
 import { env, fail, readJsonFile, sendJson, validateArgs } from './util.js'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
-import { KERNEL_VERSION } from './plugins.js'
+import { KERNEL_VERSION, runtimeOf } from './plugins.js'
 import {
   applyValues,
   checkSchema,
@@ -841,6 +841,7 @@ function configView(k) {
       reload: s.reload || 'kernel',
       fields: s.fields || [],
       mounts: mountsView(k, m, file),
+      where: whereOf(k, p),
       schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
       config: file.plugins?.config?.[m.id] || {},
       effective: effectiveOf(k, m.id),
@@ -862,6 +863,16 @@ function configView(k) {
         },
     pluginsFromEnv: env('HARNESS_PLUGINS') || null,
     enabledListed: !!listed,
+    // where plugins run (read-only here: edit harness.config.json); values as the kernel uses them
+    runtimeConfig: {
+      trusted: (k.config.plugins?.trusted || ['plugins']).map((d) => ({
+        path: path.resolve(k.root, d),
+        given: d,
+      })),
+      trustedIsDefault: !k.config.plugins?.trusted,
+      runtime: k.config.plugins?.runtime || {},
+      confine: k.config.plugins?.confine || {},
+    },
     kernelVersion: KERNEL_VERSION,
     plugins,
     envFields,
@@ -941,4 +952,40 @@ function mountsView(kernel, m, file) {
     const refused = refusedMount(kernel, r.path)
     return refused ? { ...r, approved: false, refused } : r
   })
+}
+
+/**
+ * Where a plugin runs and why, for the config editor: `{mode, reason, confinement}`.
+ * `mode`: inproc | host:<group> | process; computed for disabled plugins too (what enabling
+ * them would give).
+ *
+ * @param {object} kernel
+ * @param {{manifest: object, mode?: string}} p  a kernel.plugins entry
+ * @returns {{mode: string|null, reason: string, confinement: object|null}}
+ */
+function whereOf(kernel, p) {
+  const m = p.manifest
+  if (!m.dir) {
+    return { mode: null, reason: 'broken manifest', confinement: null }
+  }
+  let mode = p.mode && p.mode !== 'invalid' ? p.mode : null
+  try {
+    mode ||= runtimeOf(kernel, m)
+  } catch (e) {
+    return { mode: null, reason: e.message, confinement: null }
+  }
+  const cfg = kernel.config.plugins || {}
+  const reason =
+    mode === 'process'
+      ? 'process plugin (runtime: "process" in its plugin.json)'
+      : cfg.runtime?.[m.id]
+        ? `plugins.runtime.${m.id}`
+        : mode === 'inproc'
+          ? `inside a trusted folder (plugins.trusted${cfg.trusted ? '' : ', default: plugins'})`
+          : 'outside the trusted folders (plugins.trusted)'
+  return {
+    mode,
+    reason,
+    confinement: p.status === 'loaded' ? confinementOf(kernel, { ...p, mode }) : null,
+  }
 }

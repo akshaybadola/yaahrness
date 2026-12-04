@@ -2,6 +2,9 @@
  * TEST-ONLY sandbox backend that keeps files in memory and "runs" a tiny command language.
  * If code-exec works on top of it, nothing above the sandbox contract depends on Podman.
  *
+ * spawn: runs argv as a real local process (test only: ['cat'] echoes stdin, which is enough to
+ * check that a long-lived process with pipes works, including across the plugin-host pipe).
+ *
  * Commands: ['rm', '-f', '--', <file>] deletes it; ['python3', '-u', <file>] prints "ran <file>: <first line>"; ['bash', '-c', 'cat <f>']
  * prints the file; ['bash', '-c', 'echo <text> > <f>'] writes it. Anything else exits 127.
  *
@@ -10,6 +13,8 @@
  *   await sb.writeFile('s1', 'main.py', 'print(1)')
  *   await sb.exec({ session: 's1', argv: ['python3', '-u', 'main.py'] })  // stdout 'ran main.py: print(1)\n'
  */
+import { spawn } from 'node:child_process'
+
 export default {
   /**
    * Register the in-memory "sandbox" service.
@@ -65,6 +70,23 @@ export default {
         }))
       },
       /** Contract: run a command. */
+      /** Contract (optional): a long-lived process with pipes. */
+      async spawn(session, argv) {
+        calls.push(['spawn', session, argv.join(' ')])
+        const child = spawn(argv[0], argv.slice(1), { stdio: ['pipe', 'pipe', 'pipe'] })
+        child.stdin.on('error', () => {})
+        const exited = new Promise((resolve) => {
+          child.on('error', () => resolve(-1))
+          child.on('close', (code) => resolve(code))
+        })
+        return {
+          stdin: child.stdin,
+          stdout: child.stdout,
+          stderr: child.stderr,
+          kill: () => child.kill('SIGKILL'),
+          exited,
+        }
+      },
       async exec({ session, argv, onOutput = () => {} }) {
         calls.push(['exec', session, argv])
         const f = files(session)

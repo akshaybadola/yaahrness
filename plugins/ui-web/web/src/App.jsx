@@ -404,10 +404,11 @@ function RetryNote({ r }) {
  * prompt blocks. Unchecked plugins are left out of the model's context from the next model call
  * (stored as an `agent-loop.plugins` event, so it is per session and survives reloads).
  *
- * @param {{session: string|null, version: number, running: boolean, onNotice: Function}} props
- *   version: seq of the session's newest `agent-loop.plugins` event (refetch when it changes)
+ * @param {{session: string|null, version: number, running: boolean, onNotice: Function,
+ *   onChange?: Function}} props  version: seq of the session's newest `agent-loop.plugins` event
+ *   (refetch when it changes); onChange(disabledIds) right after a switch, before the server echo
  */
-function SessionPlugins({ session, version, running, onNotice }) {
+function SessionPlugins({ session, version, running, onNotice, onChange }) {
   const [list, setList] = useState(null)
   const [open, setOpen] = useState(() => load(KEYS.pluginsOpen, false))
   useEffect(() => {
@@ -433,6 +434,7 @@ function SessionPlugins({ session, version, running, onNotice }) {
   const toggle = (id) => {
     const next = off.includes(id) ? off.filter((x) => x !== id) : [...off, id]
     setList((l) => l.map((p) => (p.id === id ? { ...p, enabled: !next.includes(id) } : p)))
+    onChange?.(next)
     api.setSessionPlugins(session, next).catch((e) => onNotice(e.message))
   }
 
@@ -1284,6 +1286,7 @@ export default function App() {
   // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
   const extRef = useRef(ext)
   extRef.current = ext
+  const sessionOffRef = useRef(new Set()) // plugins off in the active chat (set further down)
   /** The pane state of a chat (created on demand), most recently touched last. */
   const paneOf = (session) => {
     const all = paneRef.current
@@ -1323,6 +1326,11 @@ export default function App() {
     (id, props = {}, session = activeIdRef.current) => {
       if (!extRef.current.panels[id]) {
         setNotice(`No plugin provides the panel "${id}"`)
+        return
+      }
+      const owner = extRef.current.panels[id].plugin
+      if (session === activeIdRef.current && sessionOffRef.current.has(owner)) {
+        setNotice(`${owner} is switched off in this chat (Plugins, in the sidebar)`)
         return
       }
       const st = paneOf(session)
@@ -1505,6 +1513,24 @@ export default function App() {
     () => events.findLast((e) => e.kind === 'agent-loop.plugins')?.seq ?? 0,
     [events],
   )
+  // plugins switched off in this chat: their side-pane tabs and toolbar buttons are hidden too
+  // (the switch is per session; renderers and tool cards stay so old events still display)
+  const [sessionOff, setSessionOff] = useState(() => new Set())
+  useEffect(() => {
+    setSessionOff(new Set())
+    if (!known || !activeId) {
+      return
+    }
+    let gone = false
+    api
+      .sessionPlugins(activeId)
+      .then((r) => !gone && setSessionOff(new Set(r.disabled || [])))
+      .catch(() => {}) // no agent-loop: nothing is switched off
+    return () => {
+      gone = true
+    }
+  }, [known, activeId, pluginsVersion])
+  sessionOffRef.current = sessionOff
 
   // per-session settings: the session's own (log, or a just-posted change) over browser defaults
   const stored = useMemo(() => sessionSettingsOf(events), [events])
@@ -1910,8 +1936,12 @@ export default function App() {
       ? `Missing environment variables for ${settings.provider === 'azure' ? 'Azure OpenAI' : 'OpenAI-compatible'}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
       : '')
 
-  // side pane: tabs are all registered panels; mount each lazily, keep it mounted per chat
-  const tabs = Object.values(ext.panels).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  // side pane: tabs are the registered panels of plugins on in this chat; mount each lazily,
+  // keep it mounted per chat
+  const tabs = Object.values(ext.panels)
+    .filter((t) => !sessionOff.has(t.plugin))
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  const toolbar = ext.toolbar.filter((t) => !sessionOff.has(t.plugin))
   const paneState = paneRef.current[activeId] || { props: {}, saved: {} }
   const activePanel = tabs.some((t) => t.id === paneState.active) ? paneState.active : tabs[0]?.id
   let mounted = mountedRef.current.get(activeId)
@@ -2067,6 +2097,7 @@ export default function App() {
               version={pluginsVersion}
               running={running}
               onNotice={setNotice}
+              onChange={(off) => setSessionOff(new Set(off))}
             />
             <button className="ghost" onClick={() => setShowSettings(true)}>
               ⚙ Settings
@@ -2274,7 +2305,7 @@ export default function App() {
             <StatsBar stats={stats} session={activeId} running={running} onNotice={setNotice} />
           )}
           <Composer
-            toolbar={ext.toolbar}
+            toolbar={toolbar}
             onToolbar={runToolbar}
             streaming={running}
             prefill={prefillValue}
