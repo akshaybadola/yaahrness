@@ -366,5 +366,10 @@ export default {
       module: 'panel.js',
       icon: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 6"/></svg>',
     })
+    k.contribute('ui.command', {
+      name: 'repos',
+      help: 'open the Data & repos panel',
+      module: 'command.js',
+    })
   },
 }

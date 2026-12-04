@@ -1643,3 +1643,62 @@ label.check .hint {
   color: #d6453d;
   background: transparent;
 }
+
+/* slash commands: the `/` popup above the message box and the output box (/help, /cost…) */
+.box {
+  position: relative;
+}
+.cmd-popup {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 100%;
+  margin: 0 0 6px;
+  padding: 4px;
+  list-style: none;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  z-index: 20;
+}
+.cmd-popup li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.cmd-popup li.sel {
+  background: var(--panel);
+}
+.cmd-popup .cmd-name {
+  font-family: ui-monospace, monospace;
+  white-space: nowrap;
+}
+.cmd-popup .cmd-help {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmd-out {
+  position: relative;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 6px 40px 6px 16px;
+  max-height: 40vh;
+  overflow-y: auto;
+  font-size: 13px;
+  border-top: 1px solid var(--border);
+}
+.cmd-out > button {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+}

@@ -24,10 +24,10 @@ Modules are plain ES modules (no framework, no build step). The UI loads every c
 | `ui.panel` | `{id, title, icon?, order?, module}` | a tab in the side pane. Every registered panel has a tab (sorted by `order`, then registration), except in a chat where its plugin is switched off (Plugins in the sidebar, `agent-loop.plugins`): then its tab and its `ui.toolbar` buttons are hidden and `openPanel` refuses with a notice. Renderers and tool cards stay, so earlier events still display. Mounted the first time its tab is shown, then kept mounted (also while the pane is collapsed); remounted per chat. **Must handle `props = {}`** (nothing opened yet). Props must be JSON. | `{session, props, api}` |
 | `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
 | `ui.toolbar` | `{id, title, label?, icon?, panel?, module?}` | a button in the composer bar showing `icon` + `label` (default `title`; the text always shows, since emoji need an emoji font): opens `panel`, or calls the module's `run(ctx)` | `{api}` |
-| `ui.command` (planned: the composer side is not built yet) | `{name, aliases?, args?, help?, module}` | a `/name` command in the composer with completion | module exports `run({argv, api, ui})` and optionally `complete({argv, api})` → `[{value, help?, keepOpen?}]` |
+| `ui.command` | `{name, aliases?, args?, help?, module}` | a `/name` command in the composer, listed by `/help` and completed in the `/` popup. Built-in names win a clash; the plugin's command stays reachable as `/plugin:name`. Not run while its plugin is off in the chat | module exports `run({argv, rest, api, ui})` and optionally `complete({argv, rest, api, ui})` → `[{value, label?, help?, keepOpen?}]` or strings. `argv` is shell-split, `rest` the raw text after the name; a completion `value` replaces the argument being typed, `keepOpen` adds a space for the next one. `ui.notice(text)` and `ui.show(markdown)` report back; errors thrown by `run` become a notice |
 | `ui.link` | `{title, href}` | a link in the sidebar (`/…` or `http(s):`) | – |
 
-Every module but a toolbar one exports
+Every module but a toolbar or command one exports
 ```js
 export function mount(host /* HTMLElement */, ctx) {
   // draw into host
@@ -48,8 +48,12 @@ A module that throws shows a one-line error in its place.
 | `openSettings(pluginId)` | open Settings → Plugins with that plugin's card expanded (e.g. a panel whose roots are not configured yet) |
 | `closePanel(id?)` | collapse the pane if that panel (default: the caller) is the tab on screen |
 | `savePanelState(state)` | panels only: remember JSON state for this chat. Not passed to `update`; the next mount (page reload, switching back to the chat) gets `{...lastOpenProps, ...state}` as props |
+| `sendMessage(text, {images?, meta?, interrupt?})` | send a user message as if typed in the composer: the chat's current settings, a new chat if none is open. Idle it starts a run; during a run it waits for the current tool step unless `interrupt` stops that step. A failed send puts the text back in the box |
 | `composer.attach({text?, images?, meta?})`, `composer.focus()` | add to the message box: text after what is typed, images as data URLs, `meta` = provenance chips sent with the message and recorded on the `user` event (never shown to the model) |
 | `theme(name)` | a CSS variable of the app theme, e.g. `theme('muted')` |
+
+### Slash commands
+Typing `/` in the composer opens a popup of commands (↑/↓, Tab picks, Enter picks or runs, Escape closes). A command runs in the browser and is never sent to the model; images and uploads stay in the box. `//text` sends `/text` as a message; an unknown `/name` stays in the box with a notice. Built-ins (`web/src/builtins.js`): `/help`, `/new` (`/clear`), `/fork`, `/title`, `/archive`, `/export`, `/model`, `/effort`, `/tools`, `/plugins`, `/compact`, `/context`, `/cost`, `/retry`, `/regen`, `/stop`, `/now`, `/upload`, `/approve`, `/deny`. Example plugin command: `plugins/sandbox-git/ui/command.js` (`/repos`).
 
 Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
 

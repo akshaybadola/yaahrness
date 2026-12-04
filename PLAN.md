@@ -11,21 +11,18 @@ and try it.
 
 ## Next
 
-### Composer: slash commands and an editor
-- [ ] `ui.command` contribution: `{name, aliases?, args?, help?, module}`; the module exports
-      `run({argv, api, ui})` and optionally `complete({argv, api})` → `[{value, help?, keepOpen?}]`.
-      Built-in names win a clash, plugin ones stay reachable as `/plugin:name`.
+### Composer: editor and more commands
 - [ ] Composer on CodeMirror 6: markdown with highlighted fenced code, Shift-Enter, paste and drop
-      ported from the textarea; the same autocomplete drives the `/` popup (and later `@path`).
-- [ ] Built-ins on existing routes and events: `/help`, `/fork`, `/compact [k]`, `/clear`,
-      `/model x`, `/tools ask|auto|off`, `/plugins`, `/upload` (file picker), `/paste`,
-      `/title`, `/archive`, `/export`, `/cost`, `/context`, `/retry`, `/undo`, `/steer <msg>`.
+      ported from the textarea; its autocomplete takes over the `/` popup (`commands.js`
+      `complete`) and later `@path`.
 - [ ] `/attach <path>`: the composer side of `fs-attach` (blob attachments on a `user` event,
       `ui.pickFiles`, `composer.attach({files})`). The backend and `web/attach.js` exist.
 - [ ] `/pause` / `/resume`: a new `agent-loop.pause` event that stops after the current tool call
       and can continue later (unlike Stop).
-- [ ] Plugin commands: `/sh` (sandbox-console), `/py` (jupyter), `/git`, `/approve` / `/deny`,
-      `/files`, `/open`, `/egress allow|deny`, `/paper`, `/cite`, `/trace`, `/alias`.
+- [ ] `/undo` (fork before the last `user` event, or a truncate route), `/paste` (clipboard images).
+- [ ] Plugin commands: `/sh` (sandbox-console), `/py` (jupyter), `/git`, `/files`, `/open`,
+      `/egress allow|deny`, `/paper`, `/cite`, `/trace`, `/alias`.
+- [ ] Scope `sendMessage` (and `/approve`) once plugin-scoped UI tokens exist (Security below).
 
 Estimate: about 1 h agent; review plus a browser check.
 

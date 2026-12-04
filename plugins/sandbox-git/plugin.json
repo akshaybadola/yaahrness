@@ -82,7 +82,8 @@
     "exec": true,
     "contribute": [
       "ui.renderer",
-      "ui.panel"
+      "ui.panel",
+      "ui.command"
     ],
     "assets": true
   }

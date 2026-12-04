@@ -48,7 +48,15 @@ const fmtBytes = (n) =>
 const isNarrow = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(max-width: 720px)').matches
 
-const EMPTY_EXT = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolbar: [], links: [] }
+const EMPTY_EXT = {
+  renderers: {},
+  attach: {},
+  panels: {},
+  toolcards: {},
+  toolbar: [],
+  links: [],
+  commands: [],
+}
 
 /** Seconds with one decimal. */
 const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
@@ -176,6 +184,15 @@ import { ExtContext, loadExtensions, makeApi } from './extensions.js'
 import { MAX_IMAGES, fileToDataUrl } from './images.js'
 import { exportJson, exportMarkdown, parseImport } from './exportImport.js'
 import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.js'
+import {
+  applyArg,
+  buildRegistry,
+  complete,
+  resolve,
+  run as runCommand,
+  unescape,
+} from './commands.js'
+import { BUILTINS } from './builtins.js'
 
 /**
  * Normalise saved settings (unknown values fall back to defaults).
@@ -837,14 +854,61 @@ function Composer({
   toolbar = [],
   onToolbar,
   onUpload,
+  onCommand,
+  onComplete,
+  pickerRef,
 }) {
   const [input, setInput] = useState('')
+  const [sugg, setSugg] = useState([]) // `/` popup: suggestions for what is typed
+  const [sel, setSel] = useState(0)
+  const [dismissed, setDismissed] = useState(null) // text the popup was closed for (Escape)
+  const suggSeq = useRef(0)
+  const popupRef = useRef(null)
   const [images, setImages] = useState([])
   const [meta, setMeta] = useState([]) // provenance attached by plugins (e.g. a PDF selection)
   const [uploads, setUploads] = useState([]) // files sent to the sandbox: {key, name, size, status, path?, error?}
   const [drag, setDrag] = useState(false)
   const ref = useRef(null)
   const fileRef = useRef(null)
+  if (pickerRef) {
+    pickerRef.current = () => fileRef.current?.click() // /upload
+  }
+
+  // `/` popup: ask for suggestions whenever the text looks like a command being typed
+  useEffect(() => {
+    const seq = ++suggSeq.current
+    const t = input.trimStart()
+    if (!onComplete || !t.startsWith('/') || t.startsWith('//') || t.includes('\n')) {
+      setSugg([])
+      return
+    }
+    onComplete(input).then((list) => {
+      if (seq === suggSeq.current) {
+        setSugg(list)
+        setSel(0)
+      }
+    })
+  }, [input, onComplete])
+
+  const popup = sugg.length > 0 && dismissed !== input
+  useEffect(() => {                                   // 3. new, after `popup`
+    popupRef.current?.children[sel]?.scrollIntoView({ block: 'nearest' })
+  }, [sel, popup])
+  /** Is the command name still being typed (no space yet)? */
+  const typingName = /^\s*\/\S*$/.test(input)
+  /** The box text after picking a suggestion. */
+  const picked = (s) => (typingName ? s.value : applyArg(input, s.value, s.keepOpen))
+
+  /** Put a suggestion in the box; `runIt`: run the command if nothing more is expected. */
+  function accept(s, runIt = false) {
+    const next = picked(s)
+    if (runIt && !s.keepOpen) {
+      submit({ text: next })
+      return
+    }
+    setInput(next)
+    ref.current?.focus()
+  }
 
   // text handed back (a failed send, a message taken out of the queue): put it in the box
   useEffect(() => {
@@ -912,11 +976,25 @@ function Composer({
    * Send the typed text and attached images, then clear the box. While the agent runs the message
    * is queued. A failed send hands the text back through `prefill`, so nothing has to be retyped.
    */
-  const submit = ({ interrupt = false } = {}) => {
+  const submit = ({ interrupt = false, text: boxText = input } = {}) => {
+    // a slash command runs here and never reaches the model; attachments stay in the box
+    const done = onCommand?.(boxText)
+    if (done === 'ran') {
+      setInput('')
+      setSugg([])
+      if (ref.current) {
+        ref.current.style.height = 'auto'
+      }
+      return
+    }
+    if (done === 'unknown') {
+      setInput(boxText)
+      return // the notice explains; the text stays to be fixed
+    }
     if (uploading) {
       return // wait until every file is in the sandbox
     }
-    const typed = input.trim()
+    const typed = unescape(boxText.trim()) // `//text` sends `/text`
     if (!typed && !images.length && !uploaded.length) {
       return
     }
@@ -977,7 +1055,7 @@ function Composer({
           placeholder={
             streaming
               ? 'Add a message… (the agent reads it after its current step)'
-              : 'Message…  (Enter to send, Shift+Enter for newline; paste or drop images and files)'
+              : 'Message…  (Enter to send, Shift+Enter for newline, / for commands; paste or drop images and files)'
           }
           onChange={(e) => {
             setInput(e.target.value)
@@ -992,6 +1070,31 @@ function Composer({
             }
           }}
           onKeyDown={(e) => {
+            if (popup && !e.nativeEvent.isComposing) {
+              const s = sugg[Math.min(sel, sugg.length - 1)]
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const d = e.key === 'ArrowDown' ? 1 : -1
+                setSel((i) => (i + d + sugg.length) % sugg.length)
+                return
+              }
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                accept(s)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setDismissed(input)
+                return
+              }
+              // Enter picks the suggestion unless the box already says it; then it runs
+              if (e.key === 'Enter' && !e.shiftKey && picked(s).trim() !== input.trim()) {
+                e.preventDefault()
+                accept(s, true)
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               // Ctrl/Cmd+Enter while the agent works: stop its current step and send now
@@ -999,6 +1102,26 @@ function Composer({
             }
           }}
         />
+        {popup && (
+          <ul className="cmd-popup" role="listbox" ref={popupRef}>
+            {sugg.map((s, i) => (
+              <li
+                key={`${s.value}:${i}`}
+                role="option"
+                aria-selected={i === sel}
+                className={i === sel ? 'sel' : ''}
+                onMouseEnter={() => setSel(i)}
+                onMouseDown={(e) => {
+                  e.preventDefault() // keep focus in the box
+                  accept(s)
+                }}
+              >
+                <span className="cmd-name">{s.label || s.value.trim()}</span>
+                {s.help && <span className="cmd-help">{s.help}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
         {uploads.length > 0 && (
           <div className="meta-chips uploads">
             {uploads.map((u) => (
@@ -1282,6 +1405,7 @@ export default function App() {
   )
   const [notice, setNotice] = useState('')
   const [prefillValue, setPrefillValue] = useState(null) // text handed back to the composer
+  const [cmdOut, setCmdOut] = useState(null) // markdown a slash command showed (/help, /cost…)
   const setPrefill = (v) => setPrefillValue({ ...v }) // new object each time: re-applies
 
   // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
@@ -1378,13 +1502,30 @@ export default function App() {
     setSettingsFocus(pluginId || null)
     setShowSettings(true)
   }, [])
+  const sendRef = useRef() // send() of the latest render (set below)
+  /** Host API sendMessage: the composer's send path (settings, queueing, a new chat if needed). */
+  const sendMessage = useCallback(
+    (text, { images = [], meta = [], interrupt = false } = {}) =>
+      sendRef.current(text, images, meta, { interrupt }),
+    [],
+  )
   const extValue = useMemo(
     () => ({
       ...ext,
+      /** The host API (ctx.api) for a chat, and for a panel when `panel` is given. */
       makeApi: (session, panel) =>
-        makeApi({ session, panel, openPanel, closePanel, savePanelState, composer, openSettings }),
+        makeApi({
+          session,
+          panel,
+          openPanel,
+          closePanel,
+          savePanelState,
+          composer,
+          openSettings,
+          sendMessage,
+        }),
     }),
-    [ext, openPanel, closePanel, savePanelState, composer, openSettings],
+    [ext, openPanel, closePanel, savePanelState, composer, openSettings, sendMessage],
   )
   /**
    * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
@@ -1631,6 +1772,7 @@ export default function App() {
   useEffect(() => {
     stickRef.current = true
     setAtBottom(true)
+    setCmdOut(null)
   }, [activeId])
 
   // a search hit was opened: scroll to the message and flash it
@@ -1726,6 +1868,8 @@ export default function App() {
       setPrefill({ text, images, meta })
     }
   }
+
+  sendRef.current = send
 
   /** Run the agent again where the session stands (after an error, or a run cut short). */
   async function retry() {
@@ -1930,6 +2074,83 @@ export default function App() {
       exportJson([conv], `${active.title.slice(0, 30)}.json`)
     }
   }
+
+  /** Fork the chat at its latest event and switch to the copy. */
+  async function forkHere(title) {
+    const at = events[events.length - 1]?.seq ?? 0
+    const id = await api.forkSession(activeId, at, title || active?.title)
+    created.current.add(id)
+    await refreshSessions()
+    setActiveId(id)
+  }
+
+  // ---- slash commands (commands.js, builtins.js): built-ins plus plugins' ui.command
+  const commands = useMemo(() => buildRegistry(BUILTINS, ext.commands), [ext.commands])
+  const runningRef = useRef(running)
+  runningRef.current = running
+  const cmdUiRef = useRef(null)
+  const pickerRef = useRef(null) // the composer's file picker (/upload)
+  // rebuilt every render so commands see current state; methods read refs where they await
+  cmdUiRef.current = {
+    notice: setNotice,
+    show: (md) => setCmdOut(String(md)),
+    session: () => activeIdRef.current,
+    ensureSession,
+    running: () => runningRef.current,
+    events: () => events,
+    stats: () => stats,
+    settings: () => ({ ...settingsRef.current, model }),
+    models: () => models,
+    effortOptions: EFFORT_OPTIONS,
+    setModel: (m) => setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } })),
+    setEffort: (e) => setSettings((s) => ({ ...s, effort: e })),
+    setTools: (t) => setSettings((s) => ({ ...s, tools: t })),
+    newChat: addChat,
+    fork: forkHere,
+    archive: () => archiveChat(activeIdRef.current),
+    rename: (t) => renameChat(activeIdRef.current, t),
+    exportChat: exportActive,
+    retry,
+    regenerate,
+    stop: () => api.stop(activeIdRef.current),
+    pickFiles: () => pickerRef.current?.(),
+    pluginOff: (id) => sessionOffRef.current.has(id),
+    commands: () => commands,
+  }
+  /**
+   * Composer text was submitted: run it if it is a command.
+   *
+   * @param {string} text
+   * @returns {'ran' | 'unknown' | null}  null: not a command, send it as a message
+   */
+  const onCommand = useCallback(
+    (text) => {
+      const hit = resolve(text, commands)
+      if (!hit) {
+        return null
+      }
+      if (!hit.cmd) {
+        setNotice(
+          `Unknown command /${hit.name}: /help lists them; start with // to send it as text`,
+        )
+        return 'unknown'
+      }
+      setCmdOut(null)
+      const ui = cmdUiRef.current
+      runCommand(hit, { api: extValue.makeApi(ui.session()), ui })
+      return 'ran'
+    },
+    [commands, extValue],
+  )
+  /** Suggestions for the composer's `/` popup. */
+  const onComplete = useCallback(
+    (text) =>
+      complete(text, commands, {
+        api: extValue.makeApi(activeIdRef.current),
+        ui: cmdUiRef.current,
+      }),
+    [commands, extValue],
+  )
 
   const envError =
     configError ||
@@ -2302,6 +2523,14 @@ export default function App() {
               ))}
             </div>
           )}
+          {cmdOut && (
+            <div className="cmd-out">
+              <button className="ghost" title="Close" onClick={() => setCmdOut(null)}>
+                ✕
+              </button>
+              <Markdown>{cmdOut}</Markdown>
+            </div>
+          )}
           {agentAvailable && (
             <StatsBar stats={stats} session={activeId} running={running} onNotice={setNotice} />
           )}
@@ -2323,6 +2552,9 @@ export default function App() {
             onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
             toolsAvailable={toolsAvailable}
             onUpload={async (file) => api.uploadFile(await ensureSession(), file)}
+            onCommand={onCommand}
+            onComplete={onComplete}
+            pickerRef={pickerRef}
           />
         </main>
 

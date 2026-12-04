@@ -12,6 +12,9 @@
  *   ui.toolbar  {id, title, icon?, panel?}  a button above the composer; opens `panel` or calls
  *                                           the module's `run(ctx)`
  *   ui.link     {title, href}               a link in the sidebar
+ *   ui.command  {name, aliases?, args?, help?, module}  a `/name` command in the composer; the
+ *                                           module exports `run({argv, rest, api, ui})` and
+ *                                           optionally `complete(...)` (commands.js)
  *
  * Every module exports `mount(host, ctx)` -> {update(ctx), destroy()} (toolbar modules: `run`).
  *
@@ -30,6 +33,7 @@ export const ExtContext = createContext({
   toolcards: {},
   toolbar: [],
   links: [],
+  commands: [],
   /** Host API for a session (the real one is set by App). */
   makeApi: () => ({}),
 })
@@ -53,12 +57,20 @@ async function load(c) {
  * Fetch and import every UI contribution.
  *
  * @returns {Promise<{renderers: object, attach: object, panels: object, toolcards: object,
- *   toolbar: object[], links: object[]}>}
+ *   toolbar: object[], links: object[], commands: object[]}>}
  */
 export async function loadExtensions() {
   const all = await contributions('').catch(() => [])
   const of = (point) => all.filter((c) => c.point === point)
-  const out = { renderers: {}, attach: {}, panels: {}, toolcards: {}, toolbar: [], links: [] }
+  const out = {
+    renderers: {},
+    attach: {},
+    panels: {},
+    toolcards: {},
+    toolbar: [],
+    links: [],
+    commands: [],
+  }
   for (const c of of('ui.renderer')) {
     const mod = await load(c)
     if (mod?.mount && c.data.kind) {
@@ -84,6 +96,12 @@ export async function loadExtensions() {
     const mod = c.data.module ? await load(c) : null
     out.toolbar.push({ ...c.data, mod, plugin: c.plugin })
   }
+  for (const c of of('ui.command')) {
+    const mod = await load(c)
+    if (typeof mod?.run === 'function' && c.data.name) {
+      out.commands.push({ plugin: c.plugin, data: c.data, mod }) // buildRegistry validates names
+    }
+  }
   for (const c of of('ui.link')) {
     if (typeof c.data.href === 'string' && /^(\/|https?:)/.test(c.data.href)) {
       out.links.push({ title: c.data.title || c.data.href, href: c.data.href, plugin: c.plugin })
@@ -106,7 +124,8 @@ export function tokenUrl(path) {
  * Host API handed to plugin modules as `ctx.api`.
  *
  * @param {{session: string|null, panel?: string, openPanel: Function, closePanel: Function,
- *   savePanelState: Function, composer: object, openSettings?: Function}} host
+ *   savePanelState: Function, composer: object, openSettings?: Function,
+ *   sendMessage?: Function}} host
  * @returns {object}
  */
 export function makeApi({
@@ -117,6 +136,7 @@ export function makeApi({
   savePanelState,
   composer,
   openSettings,
+  sendMessage,
 }) {
   return {
     session,
@@ -145,6 +165,15 @@ export function makeApi({
      * gets it merged into props. Does not call update(). Cleared when openPanel sends new props.
      */
     savePanelState: (state) => (panel ? savePanelState(panel, state, session) : undefined),
+    /**
+     * Send a user message to the agent, as if typed: sendMessage(text, {images?, meta?, interrupt?}).
+     * Idle, it starts a run; during a run it is queued for after the current tool step, unless
+     * `interrupt` stops that step. Uses the chat's current settings; opens a chat if none is.
+     */
+    sendMessage: (text, opts = {}) =>
+      sendMessage
+        ? sendMessage(text, opts)
+        : Promise.reject(new Error('sending is not available here')),
     /** The message box: attach({text, images, meta}) adds to it, focus() focuses it. */
     composer,
     /** A theme CSS variable, e.g. theme('muted'). */

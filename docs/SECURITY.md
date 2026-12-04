@@ -39,9 +39,10 @@ Does **not** protect against:
 ### UI token
 
 `ctx.api.fetch` (UI_CONTRACT.md) adds the API token to every request, for every plugin's browser
-module: renderers, panels, tool cards, toolbar buttons and (planned) `ui.command` modules. A
+module: renderers, panels, tool cards, toolbar buttons and `ui.command` modules. A
 plugin's UI code can therefore call **any** token route: other plugins' routes, `/config`,
-`/config/restart`, approvals. This holds whatever runtime the plugin's backend uses: a plugin whose
+`/config/restart`, approvals. `ctx.api.sendMessage` likewise lets any module send a message to
+the agent as the user. This holds whatever runtime the plugin's backend uses: a plugin whose
 Node code runs in a locked-down host, or whose process runs under bwrap, still ships browser code
 with full user rights. Install UI contributions only from plugins you trust as much as the kernel.
 
