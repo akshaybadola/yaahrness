@@ -29,30 +29,6 @@ and try it.
 
 Estimate: about 1 h agent; review plus a browser check.
 
-### Setup
-- [ ] `npm run setup` also runs `npm install` in every plugin folder of `pluginDirs` that has its
-      own `package.json` (discovery's pdf.js vendor files were missing after a fresh unzip).
-
-Estimate: about 10 min agent.
-
-## Pinned
-
-### Confinement usability
-Running everything under bwrap works, but a missing mount fails with errors that do not mention
-the sandbox (an editable install outside the mounts showed up as "trainer_client not found,
-trainer plugin not configured").
-- [ ] Show what a plugin's sandbox contains in its plugin card: read-only and read-write mounts,
-      network on or off, pending requests, and where each mount comes from.
-- [ ] Mount a Python plugin's import folders automatically: probe the plugin's own interpreter
-      (unconfined, once) for `sys.path` and setuptools editable finders, mount the existing folders
-      read-only (same refusal rules), report them as source `interpreter`; switch
-      `plugins.confine.python: false`. Decide first: this exposes the source of every package in
-      that environment to the plugin, read-only.
-- [ ] Plugins report import errors as such: trainer (and discovery) catch `ImportError` apart from
-      config errors and say which interpreter, where the module resolves, and that it is not
-      mounted.
-
-Estimate: about 45 min agent for all three; a check on your machine.
 
 ## Later
 
@@ -62,6 +38,8 @@ Estimate: about 45 min agent for all three; a check on your machine.
       collapsed long output), an `In [n]` gutter, a stylesheet on the app's CSS variables (dark
       mode), and keyed in-place updates instead of a full redraw per poll (flicker, lost focus and
       scroll). About 1–1.5 h agent, after the composer editor.
+- [ ] discovery: on `ImportError`, report it as such with `harness_plugin.describe_import_error`
+      (the trainer plugin does; interpreter, location outside the sandbox, mounted or not).
 - [ ] discovery: `latex_of` logs why it fell back to the PDF and does not memoize errors (proxy
       refusals, unapproved `cacheDir`, s2cache down, rate limits); same review for
       `discovery_resolve_citations` and `discovery_extract`.
@@ -87,8 +65,9 @@ Estimate: about 45 min agent for all three; a check on your machine.
 ### Plugin runtimes
 - [ ] Python helper: ordered output callbacks for `sandbox.spawn` (callbacks run in a thread
       each today), so process plugins can hold a sandbox process as easily as Node ones.
-- [ ] Move the rest of the trusted plugins that do not need the kernel's privileges into plugin
-      hosts (sandbox-console can go now; check code-exec, sandbox-files, trajectory, notify).
+- [ ] Move the trusted plugins that do not need the kernel's privileges into plugin hosts (check
+      code-exec, sandbox-files, trajectory, notify; sandbox-console already runs in a host, being
+      outside `plugins/`).
 
 ### Carried over
 - [ ] `maxSteps` per session (the other session settings are done).
@@ -112,5 +91,3 @@ Estimate: about 45 min agent for all three; a check on your machine.
       example huggingface.co).
 - [ ] Notification channel to enable by default: Telegram, email or both (`notify` takes a sender;
       the channels live in the messaging repo).
-- [ ] Automatic interpreter mounts for Python plugins (Pinned above): convenience against exposing
-      the environment's package sources.

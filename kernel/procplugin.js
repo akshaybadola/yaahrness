@@ -14,7 +14,15 @@ import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.js'
 import { kernelMethods } from './remote.js'
 import { pluginEnv } from './sandboxenv.js'
-import { confinement, mounts, bwrapCommand, bwrapBin, refusedMount } from './confine.js'
+import {
+  confinement,
+  mounts,
+  bwrapCommand,
+  bwrapBin,
+  refusedMount,
+  interpreterMounts,
+  commandRoots,
+} from './confine.js'
 
 /** The Python SDK shipped with the kernel (put on PYTHONPATH of every process plugin). */
 const PY_SDK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdk', 'python')
@@ -41,7 +49,24 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
   const conf = await confinement(kernel, manifest)
   let argv = [cmd, args]
   if (conf.mode === 'bwrap') {
-    const m = mounts(kernel, manifest, { dataDir: k.dataDir, sdk: PY_SDK, cmd, config })
+    const interpreter = await interpreterMounts(kernel, manifest, {
+      cmd,
+      env,
+      skip: [manifest.dir, PY_SDK, ...commandRoots(cmd, manifest.dir)],
+    })
+    if (interpreter?.error) {
+      log.warn(interpreter.error)
+    }
+    for (const r of interpreter?.refused || []) {
+      log.warn(`interpreter folder not mounted: ${r.path} (${r.why})`)
+    }
+    const m = mounts(kernel, manifest, {
+      dataDir: k.dataDir,
+      sdk: PY_SDK,
+      cmd,
+      config,
+      interpreter,
+    })
     for (const p of [...m.ro, ...m.rw]) {
       const why = refusedMount(kernel, p, k.dataDir)
       if (why) {
@@ -57,7 +82,21 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       bin: bwrapBin(kernel),
     })
     argv = [b.cmd, b.args]
-    manifest.confinement = { mode: 'bwrap', ro: m.ro, rw: m.rw, net: m.net, pending: m.pending }
+    manifest.confinement = {
+      mode: 'bwrap',
+      ro: m.ro,
+      rw: m.rw,
+      net: m.net,
+      pending: m.pending,
+      mounts: m.list,
+      interpreter: interpreter && {
+        python: interpreter.python,
+        version: interpreter.version,
+        editable: interpreter.editable,
+        refused: interpreter.refused,
+        ...(interpreter.error ? { error: interpreter.error } : {}),
+      },
+    }
     for (const r of m.pending) {
       log.warn(`not mounted until approved in Settings: ${r.path} (${r.mode}, from ${r.source})`)
     }

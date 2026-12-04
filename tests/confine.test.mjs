@@ -357,3 +357,122 @@ test(
     }
   },
 )
+
+test('mounts: every mount carries its source; rw upgrades ro; missing folders dropped', async () => {
+  const { mounts } = await import('../kernel/confine.js')
+  const root = tmp('mnt-')
+  const mk = (p) => (fs.mkdirSync(path.join(root, p), { recursive: true }), path.join(root, p))
+  const [dir, sdk, data, ops, corpus, src] = ['plug', 'sdk', 'data', 'ops', 'corpus', 'src'].map(mk)
+  const kernel = {
+    root,
+    home: path.join(root, 'hd'),
+    config: {
+      plugins: { confine: { ro: [ops] }, approvedMounts: { x: [{ path: corpus, mode: 'ro' }] } },
+    },
+  }
+  const m = mounts(
+    kernel,
+    { id: 'x', dir, capabilities: { fs: { read: [corpus, path.join(root, 'gone')] } } },
+    { dataDir: data, sdk, cmd: '/bin/sh', interpreter: { mounts: [src, ops] } },
+  )
+  assert.deepEqual(
+    m.list.map((x) => [path.basename(x.path), x.mode, x.source]),
+    [
+      ['plug', 'ro', 'plugin'],
+      ['sdk', 'ro', 'sdk'],
+      ['ops', 'ro', 'operator'],
+      ['corpus', 'ro', 'manifest'],
+      ['src', 'ro', 'interpreter'],
+      ['data', 'rw', 'data'],
+    ],
+  )
+  assert.deepEqual(m.ro, [dir, sdk, ops, corpus, src])
+  assert.deepEqual(m.rw, [data])
+  assert.equal(m.pending.length, 1, 'the unapproved (missing) folder stays pending')
+})
+
+test('interpreterMounts: sys.path and editable targets, minus covered and refused folders', async () => {
+  const { interpreterMounts, isPython } = await import('../kernel/confine.js')
+  const root = fs.realpathSync(tmp('interp-'))
+  const mk = (p) => (fs.mkdirSync(path.join(root, p), { recursive: true }), path.join(root, p))
+  const dir = mk('plug')
+  const bin = mk('env/bin')
+  const site = mk('elsewhere/site-packages')
+  const repo = mk('repo/src/trainer_client')
+  const nested = mk('elsewhere/site-packages/sub')
+  const hd = mk('hd')
+  const py = path.join(bin, 'python3')
+  const info = {
+    executable: py,
+    version: '3.12.1',
+    path: [dir, site, nested, '/usr/lib/python3', path.join(root, 'missing'), hd, 'rel'],
+    editable: { trainer_client: repo },
+  }
+  fs.writeFileSync(py, `#!/bin/sh\necho 'noise'\necho '${JSON.stringify(info)}'\n`, { mode: 0o755 })
+  const kernel = { root, home: hd, config: { plugins: {} } }
+  assert.equal(isPython(py, dir), true)
+  assert.equal(isPython('/bin/sh', dir), false)
+  const r = await interpreterMounts(
+    kernel,
+    { id: 'x', dir },
+    { cmd: py, env: process.env, skip: [dir] },
+  )
+  assert.deepEqual(r.mounts, [site, repo])
+  assert.equal(r.python, py)
+  assert.deepEqual(r.editable, { trainer_client: repo })
+  assert.deepEqual(
+    r.refused.map((x) => x.path),
+    [hd],
+  )
+  assert.match(r.refused[0].why, /harness data dir/)
+  // cached: a changed interpreter output is not seen again in this kernel
+  fs.writeFileSync(py, '#!/bin/sh\necho broken\n', { mode: 0o755 })
+  assert.deepEqual(
+    (await interpreterMounts(kernel, { id: 'x', dir }, { cmd: py, env: process.env, skip: [dir] }))
+      .mounts,
+    [site, repo],
+  )
+  // a fresh kernel reports a broken probe instead of failing the start
+  const k2 = { root, home: hd, config: { plugins: {} } }
+  assert.match(
+    (await interpreterMounts(k2, { id: 'x', dir }, { cmd: py, env: process.env })).error,
+    /probe failed/,
+  )
+  // switched off
+  const k3 = { root, home: hd, config: { plugins: { confine: { python: false } } } }
+  assert.equal(await interpreterMounts(k3, { id: 'x', dir }, { cmd: py, env: process.env }), null)
+})
+
+test('describe_import_error: unconfined, unmounted editable, refused, not on the path', () => {
+  const py = (conf) =>
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import json,sys\nfrom harness_plugin import describe_import_error\n' +
+          'try:\n  import trainer_client_nope\nexcept ImportError as e:\n' +
+          '  print(describe_import_error(e, json.loads(sys.argv[1])))',
+        JSON.stringify(conf),
+      ],
+      { env: { ...process.env, PYTHONPATH: path.join(REPO, 'sdk/python') }, encoding: 'utf8' },
+    )
+  assert.match(py({ mode: 'none' }), /not confined.*not installed for this interpreter/)
+  const where = '/home/joe/src/x/trainer_client_nope'
+  const base = { mode: 'bwrap', mounts: [{ path: '/plug', mode: 'ro' }] }
+  assert.match(
+    py({ ...base, interpreter: { editable: { trainer_client_nope: where }, refused: [] } }),
+    /resolves to \/home\/joe\/src\/x\/trainer_client_nope, which is not mounted\./,
+  )
+  assert.match(
+    py({
+      ...base,
+      interpreter: {
+        editable: { trainer_client_nope: where },
+        refused: [{ path: '/home/joe', why: 'it is your home folder' }],
+      },
+    }),
+    /\/home\/joe is refused \(it is your home folder\)/,
+  )
+  assert.match(py({ ...base, interpreter: { editable: {} } }), /probably not installed/)
+  assert.match(py(base), /did not probe/)
+})

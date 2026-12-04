@@ -1591,6 +1591,14 @@ label.check .hint {
   color: var(--muted);
 }
 
+/* config editor: what a confined plugin's sandbox contains */
+.pcard .sandbox {
+  margin: 6px 0;
+}
+.pcard .sandbox summary {
+  cursor: pointer;
+}
+
 /* config editor: where plugins run (read-only summary above the plugin list) */
 .runtime-summary {
   margin: 0 0 10px;

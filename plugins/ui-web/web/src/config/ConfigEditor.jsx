@@ -234,6 +234,80 @@ const MOUNT_SOURCE = {
   grant: 'operator grant (plugins.grants)',
 }
 
+/** Where a mount inside a plugin's sandbox comes from, for the sandbox view. */
+const SANDBOX_SOURCE = {
+  plugin: 'plugin folder',
+  sdk: 'harness Python SDK',
+  command: 'interpreter install',
+  operator: 'plugins.confine.ro',
+  data: 'its data dir',
+  interpreter: 'interpreter import path',
+  manifest: 'declared by the plugin, approved',
+  config: 'from its settings, approved',
+  grant: 'operator grant (plugins.grants)',
+}
+
+/**
+ * What a confined (bwrap) plugin's sandbox contains, as the kernel built it at start: mounts with
+ * their source, network, folder requests still pending and what the interpreter probe found.
+ * Besides these and the system folders (/usr, /etc, ...), nothing on the machine is visible.
+ *
+ * @param {{c?: object}} props  `c`: the plugin's confinement report (GET /config, where.confinement)
+ */
+function SandboxView({ c }) {
+  if (c?.mode !== 'bwrap') {
+    return null
+  }
+  const list = c.mounts || [
+    ...(c.ro || []).map((path) => ({ path, mode: 'ro' })),
+    ...(c.rw || []).map((path) => ({ path, mode: 'rw' })),
+  ]
+  const rw = list.filter((m) => m.mode === 'rw').length
+  const pending = c.pending || []
+  const it = c.interpreter
+  return (
+    <details className="sandbox">
+      <summary className="hint">
+        Sandbox: {list.length - rw} read-only, {rw} read-write · network{' '}
+        {c.net ? 'on (host network, egress proxy)' : 'off'}
+        {pending.length > 0 && ` · ${pending.length} pending`}
+        {it?.refused?.length > 0 && ` · ${it.refused.length} import folder(s) not mounted`}
+      </summary>
+      {list.map((m) => (
+        <div key={m.path} className="row gap mount">
+          <code>{m.path}</code>
+          <span className={`pbadge ${m.mode === 'rw' ? 'warn' : ''}`}>{m.mode}</span>
+          {m.source && <span className="muted">{SANDBOX_SOURCE[m.source] || m.source}</span>}
+        </div>
+      ))}
+      <div className="hint">
+        Plus the system folders (/usr, /etc, ...), a private /tmp, and nothing else.
+      </div>
+      {pending.map((r) => (
+        <div key={r.path} className="row gap mount">
+          <code>{r.path}</code>
+          <span className="pbadge warn">not mounted</span>
+          <span className="muted">waits for approval in Folder access</span>
+        </div>
+      ))}
+      {it && (
+        <div className="hint">
+          Interpreter <code>{it.python || '?'}</code>
+          {it.version ? ` (Python ${it.version})` : ''}
+          {Object.keys(it.editable || {}).length > 0 &&
+            ` · editable installs: ${Object.keys(it.editable).join(', ')}`}
+          {it.error && <div className="field-err">{it.error}</div>}
+          {(it.refused || []).map((r) => (
+            <div key={r.path} className="field-err">
+              not mounted: <code>{r.path}</code> ({r.why})
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
+  )
+}
+
 /**
  * Folders a plugin asks for (capabilities.fs, mounts from its settings) and whether each is
  * approved: unapproved ones are not mounted. Approve / revoke write `plugins.approvedMounts` and
@@ -446,6 +520,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
       </div>
       <div className="pdesc">{p.description}</div>
       <Deps p={p} />
+      <SandboxView c={p.where?.confinement} />
       <FolderAccess p={p} writable={writable} onSaved={onSaved} />
       {(p.problems || []).map((x) => (
         <div key={x} className="field-err">

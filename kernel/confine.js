@@ -16,6 +16,7 @@
  *   none   never confine
  *   ro     extra read-only folders for every confined plugin (interpreters outside /usr)
  *   bwrap  path of the bwrap binary (default: "bwrap" on PATH)
+ *   python false: do not mount a Python plugin's import folders (see interpreterMounts)
  * A manifest with `"confine": "required"` never starts unconfined, whatever the config says.
  * A manifest can mount folders named in its own config (`"mounts": {"ro": ["config:roots"]}`):
  * the user picks them in the plugin's settings, the plugin cannot widen them at run time.
@@ -34,6 +35,7 @@
  *   spawn(cmd, args, { env })
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
 import { declared } from './caps.js'
@@ -201,12 +203,12 @@ export function probe(kernel) {
  */
 export const bwrapBin = (kernel) => kernel.config.plugins?.confine?.bwrap || 'bwrap'
 
-/** Run a command and collect its output (never rejects). */
-function run(cmd, args) {
+/** Run a command and collect its output (never rejects; killed after 20 s). */
+function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     let out = ''
     let err = ''
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, ...opts })
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
     child.on('error', (e) => resolve({ code: -1, out, err: e.message }))
@@ -351,32 +353,167 @@ export function covers(approvals, p, mode) {
 }
 
 /**
- * The folders a confined plugin sees: its own (always) plus the approved requests.
+ * The folders a confined plugin sees: its own (always), the approved requests and the folders its
+ * interpreter imports from (when probed), each with where it comes from.
+ *
+ * Sources: `plugin` (its folder), `sdk`, `command` (the interpreter's install prefix), `operator`
+ * (plugins.confine.ro), `data` (its data dir), `interpreter` (sys.path / editable installs, see
+ * interpreterMounts) and, for approved requests, theirs (`manifest`, `config`, `grant`).
  *
  * @param {object} kernel
  * @param {object} manifest
- * @param {{dataDir: string, sdk: string, cmd: string, config?: object}} o  `config`: plugin config
- * @returns {{ro: string[], rw: string[], net: boolean, pending: object[]}}  `pending`: requests
- *   not mounted because the user has not approved them
+ * @param {{dataDir: string, sdk: string, cmd: string, config?: object,
+ *   interpreter?: {mounts: string[]}}} o  `config`: plugin config; `interpreter`: probe result
+ * @returns {{ro: string[], rw: string[], net: boolean, pending: object[],
+ *   list: {path: string, mode: 'ro'|'rw', source: string}[]}}  `pending`: requests not mounted
+ *   because the user has not approved them; `list`: every mount (existing folders, de-duplicated)
  */
-export function mounts(kernel, manifest, { dataDir, sdk, cmd, config = {} }) {
+export function mounts(kernel, manifest, { dataDir, sdk, cmd, config = {}, interpreter }) {
   const cfg = kernel.config.plugins?.confine || {}
   const abs = (p) => path.resolve(kernel.root, expandHome(p))
   const req = requestedMounts(kernel, manifest, { config })
   const ok = req.filter((r) => r.approved)
-  const ro = [
-    manifest.dir,
-    sdk,
-    ...commandRoots(cmd, manifest.dir),
-    ...(cfg.ro || []).map(abs),
-    ...ok.filter((r) => r.mode === 'ro').map((r) => r.path),
-  ]
-  const rw = [dataDir, ...ok.filter((r) => r.mode === 'rw').map((r) => r.path)]
+  const list = []
+  const seen = new Set()
+  /** Add a mount once (first source wins; an rw entry of a path upgrades a ro one). */
+  const add = (p, mode, source) => {
+    const a = path.resolve(p)
+    if (!fs.existsSync(a)) {
+      return
+    }
+    if (seen.has(a)) {
+      const prev = list.find((x) => x.path === a)
+      if (mode === 'rw' && prev.mode === 'ro') {
+        Object.assign(prev, { mode, source })
+      }
+      return
+    }
+    seen.add(a)
+    list.push({ path: a, mode, source })
+  }
+  add(manifest.dir, 'ro', 'plugin')
+  add(sdk, 'ro', 'sdk')
+  commandRoots(cmd, manifest.dir).forEach((p) => add(p, 'ro', 'command'))
+  ;(cfg.ro || []).map(abs).forEach((p) => add(p, 'ro', 'operator'))
+  ok.filter((r) => r.mode === 'ro').forEach((r) => add(r.path, 'ro', r.source))
+  ;(interpreter?.mounts || []).forEach((p) => add(p, 'ro', 'interpreter'))
+  add(dataDir, 'rw', 'data')
+  ok.filter((r) => r.mode === 'rw').forEach((r) => add(r.path, 'rw', r.source))
   return {
-    ro,
-    rw,
+    ro: list.filter((x) => x.mode === 'ro').map((x) => x.path),
+    rw: list.filter((x) => x.mode === 'rw').map((x) => x.path),
     net: (declared(manifest, 'net') || []).length > 0,
     pending: req.filter((r) => !r.approved),
+    list,
+  }
+}
+
+/** Python run by interpreterMounts: where this interpreter imports from (stdlib only). */
+const PY_PROBE = `
+import json, sys
+ed = {}
+for name, mod in list(sys.modules.items()):
+    if name.startswith("__editable__") and hasattr(mod, "MAPPING"):
+        for k, v in dict(getattr(mod, "MAPPING") or {}).items():
+            ed[k] = v
+        for k, v in dict(getattr(mod, "NAMESPACES", None) or {}).items():
+            for x in v:
+                ed.setdefault(k, x)
+print(json.dumps({"executable": sys.executable, "version": sys.version.split()[0],
+                  "path": [p for p in sys.path if p], "editable": ed}))
+`
+
+/**
+ * Is this command a Python interpreter (python, python3, python3.12, ... possibly via a symlink)?
+ *
+ * @param {string} cmd
+ * @param {string} cwd
+ * @returns {boolean}
+ */
+export function isPython(cmd, cwd) {
+  const found = which(cmd, cwd)
+  const names = [cmd, found, found && fs.realpathSync(found)].filter(Boolean)
+  return names.some((n) => /^python[0-9.]*$/.test(path.basename(n)))
+}
+
+/**
+ * Folders a Python plugin imports from, found by running its interpreter once, unconfined, with
+ * the plugin's environment: existing `sys.path` entries and the targets of setuptools editable
+ * finders (`pip install -e`), minus what is mounted anyway (system folders, its own folder, the
+ * SDK, the interpreter prefix) and minus refused folders (the harness data dir, $HOME itself).
+ * Cached per interpreter, folder and PYTHONPATH for the kernel's lifetime.
+ *
+ * Off with `plugins.confine.python: false`. Exposes the source of every package on that
+ * interpreter's path to the plugin, read-only (docs/SECURITY.md).
+ *
+ * Example:
+ *   await interpreterMounts(kernel, manifest, { cmd: 'python3', env, skip: [dir, sdk] })
+ *   // {python: '/opt/conda/bin/python', mounts: ['/home/joe/src/trainer/src'],
+ *   //  editable: {trainer_client: '/home/joe/src/trainer/src/trainer_client'},
+ *   //  refused: [{path: '/home/joe', why: 'it is your home folder'}]}
+ *
+ * @param {object} kernel
+ * @param {object} manifest
+ * @param {{cmd: string, env: object, skip?: string[]}} o  `skip`: folders mounted anyway
+ * @returns {Promise<{python?: string, version?: string, mounts: string[],
+ *   editable: object, refused: {path: string, why: string}[], error?: string}|null>}  null when
+ *   not a Python plugin or switched off
+ */
+export async function interpreterMounts(kernel, manifest, { cmd, env, skip = [] }) {
+  if (kernel.config.plugins?.confine?.python === false || !isPython(cmd, manifest.dir)) {
+    return null
+  }
+  const exe = which(cmd, manifest.dir)
+  const key = [exe && fs.realpathSync(exe), manifest.dir, env?.PYTHONPATH || ''].join('|')
+  kernel.interpreterProbes ||= new Map()
+  if (!kernel.interpreterProbes.has(key)) {
+    kernel.interpreterProbes.set(key, run(cmd, ['-c', PY_PROBE], { cwd: manifest.dir, env }))
+  }
+  const out = await kernel.interpreterProbes.get(key)
+  let info
+  try {
+    info = JSON.parse(out.out.trim().split('\n').at(-1))
+  } catch {
+    const err = (out.err || '').trim().split('\n').at(-1) || `exit ${out.code}`
+    return { mounts: [], editable: {}, refused: [], error: `interpreter probe failed: ${err}` }
+  }
+  const covered = [...SYSTEM_RO, ...skip.map((p) => path.resolve(p))]
+  const inside = (p, d) => p === d || p.startsWith(d.endsWith('/') ? d : d + '/')
+  const userHome = path.resolve(os.homedir())
+  const mounts = []
+  const refused = []
+  const cands = [...(info.path || []), ...Object.values(info.editable || {})]
+  for (const raw of cands) {
+    if (typeof raw !== 'string' || !path.isAbsolute(raw) || !fs.existsSync(raw)) {
+      continue
+    }
+    const p = fs.realpathSync(raw)
+    if (covered.some((d) => inside(p, d)) || mounts.some((d) => inside(p, d))) {
+      continue
+    }
+    const why =
+      refusedMount(kernel, p) ||
+      (p === userHome || userHome.startsWith(p + '/') ? 'it is your home folder' : null)
+    if (why) {
+      if (!refused.some((r) => r.path === p)) {
+        refused.push({ path: p, why })
+      }
+      continue
+    }
+    // a parent replaces the sub-folders already listed
+    for (let i = mounts.length - 1; i >= 0; i -= 1) {
+      if (inside(mounts[i], p)) {
+        mounts.splice(i, 1)
+      }
+    }
+    mounts.push(p)
+  }
+  return {
+    python: info.executable,
+    version: info.version,
+    mounts,
+    editable: info.editable || {},
+    refused,
   }
 }
 

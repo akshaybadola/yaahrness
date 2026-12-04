@@ -65,7 +65,7 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
 `kernel/confine.js`. Kernel config `plugins.confine`:
 
 ```json
-"confine": { "mode": "auto", "plugins": { "my-plugin": "none" }, "ro": ["/opt/conda"], "bwrap": "/usr/bin/bwrap" }
+"confine": { "mode": "auto", "plugins": { "my-plugin": "none" }, "ro": ["/opt/conda"], "bwrap": "/usr/bin/bwrap", "python": true }
 ```
 
 - `mode`: `auto` (default) confines when bwrap works and otherwise runs unconfined with a warning
@@ -91,6 +91,19 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
   apply after a restart. The approve route only accepts paths the plugin asks for, never wider
   than asked, and never refused folders, but any browser module holding the token can call it
   (UI token above).
+- **Python import folders** (`plugins.confine.python`, default on). For a plugin whose command is a
+  python executable, the kernel runs that interpreter once, unconfined, with the plugin's
+  environment and folder, and reads `sys.path` and the targets of setuptools editable finders
+  (`pip install -e`). Existing folders not already covered (system folders, the plugin's folder,
+  the SDK, the interpreter prefix) are mounted read-only with source `interpreter`; refused ones
+  (below, plus `$HOME` itself or a parent of it) are skipped and reported in
+  `confinement.interpreter.refused`. The trade-off: the plugin can read the source of every package
+  on that interpreter's path. Set `"python": false` to mount only what is listed explicitly
+  (`ro`, grants, approvals). Cached per interpreter for the kernel's lifetime: a new editable
+  install needs a kernel restart.
+- `confinement.mounts` lists every mount with its source (`plugin`, `sdk`, `command`, `operator`,
+  `interpreter`, `data`, or the request's `manifest` / `config` / `grant`); Settings → Plugins shows
+  it under "Sandbox" in the plugin card, with network, pending requests and the probe result.
 - Refused mounts: `/`, any folder containing the harness data dir, and anything inside it other
   than the plugin's own data dir. The data dir holds sessions, blobs, `harness.env` and every
   plugin's data.

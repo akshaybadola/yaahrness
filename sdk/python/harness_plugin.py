@@ -503,3 +503,76 @@ def describe(exc):
     text = "; caused by: ".join(parts)
     hint = next((h for needle, h in _HINTS if needle in text), None)
     return f"{text}; hint: {hint}" if hint else text
+
+
+def describe_import_error(exc, confinement=None):
+    """Explain an ``ImportError`` of a plugin: which interpreter, where the module lives outside a
+    bwrap sandbox (when the kernel's interpreter probe saw it) and whether that folder is mounted.
+
+    ``confinement`` is the ``confinement`` of ``initialize`` (``Plugin.confinement``). A missing
+    module in a confined plugin usually means its folder is not mounted (an editable install
+    outside the mounts, or ``plugins.confine.python`` off), not that it is uninstalled.
+
+    Example::
+
+        try:
+            import trainer_client
+        except ImportError as e:
+            error = describe_import_error(e, params.get("confinement"))
+        # -> cannot import trainer_client with /opt/conda/bin/python3 (3.12.1): No module named
+        #    'trainer_client'. The plugin runs under bwrap and sees only its mounted folders; ...
+    """
+    conf = confinement or {}
+    name = getattr(exc, "name", None) or ""
+    top = name.split(".")[0] if name else ""
+    head = (
+        f"cannot import {top or 'a module'} with {sys.executable} "
+        f"({sys.version.split()[0]}): {exc}."
+    )
+    if conf.get("mode") != "bwrap":
+        return (
+            f"{head} The plugin is not confined, so the package is not installed for this "
+            "interpreter: install it there, or set the plugin's command to the interpreter of the "
+            "environment that has it."
+        )
+    it = conf.get("interpreter") or {}
+    mounted = [m.get("path") if isinstance(m, dict) else m for m in conf.get("mounts") or []]
+    mounted = [m for m in mounted if m] or list(conf.get("ro") or []) + list(conf.get("rw") or [])
+
+    def inside(p, d):
+        return p == d or p.startswith(d.rstrip("/") + "/")
+
+    parts = [
+        head,
+        "The plugin runs under bwrap and sees only its mounted folders (listed in its plugin "
+        "card under Sandbox).",
+    ]
+    where = (it.get("editable") or {}).get(top)
+    if where:
+        refused = next((r for r in it.get("refused") or [] if inside(where, r["path"])), None)
+        if any(inside(where, m) for m in mounted):
+            parts.append(f"Its editable install at {where} is mounted; check the import itself.")
+        elif refused:
+            parts.append(
+                f"Outside the sandbox it resolves to {where}, which is not mounted: "
+                f"{refused['path']} is refused ({refused['why']})."
+            )
+        else:
+            parts.append(f"Outside the sandbox it resolves to {where}, which is not mounted.")
+    elif not it:
+        parts.append(
+            "The kernel did not probe this interpreter's import folders (plugins.confine.python is "
+            "false, or the command is not a python executable)."
+        )
+    elif it.get("error"):
+        parts.append(f"The kernel's probe of the interpreter failed: {it['error']}.")
+    else:
+        parts.append(
+            "The kernel's probe did not see it on this interpreter's path either: it is probably "
+            "not installed for this interpreter."
+        )
+    parts.append(
+        "Fix: mount the folder with plugins.confine.ro in harness.config.json, or install the "
+        "package into the plugin's interpreter, then restart."
+    )
+    return " ".join(parts)

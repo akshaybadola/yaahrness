@@ -80,7 +80,7 @@ Old browser-stored chats are offered for import on first load.
 Where plugins run (read-only in Settings → Plugins; edit the file): `plugins.trusted` (folders whose plugins run
 in-process with full kernel privileges; default `["plugins"]`, the harness's own), `plugins.runtime.<id>`
 (`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins: `mode`
-`auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`; `docs/SECURITY.md`). Node plugins outside the trusted folders run in
+`auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`, `python` (mount a Python plugin's import folders, default on); `docs/SECURITY.md`). Node plugins outside the trusted folders run in
 their own plugin host; process plugins run as their own process.
 Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOSTS` (extra Host header values), `PORT`/`HOST` (`npm start`),
 `SANDBOX_*` (see `plugins/sandbox-podman/README.md`), `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`).

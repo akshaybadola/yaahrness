@@ -8,7 +8,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 ## Core routes
 | route | auth | purpose |
 |---|---|---|
-| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?}` (SECURITY.md) |
+| `GET /hello` | none | `{ kernel, token, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?, pending?, mounts?, interpreter?}` (SECURITY.md, PLUGIN_PROTOCOL.md) |
 | `GET /plugins/:id/capabilities` | none | `{id, mode, declared, used, denied, unused, policy, grants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |
 | `GET /logs` | token | recent kernel log lines `{level, file, lines:[{ts, level, scope, text}]}`; `?level=warn&scope=llm&limit=200` |
 | `POST /logs/level` | token | `{level: "debug"\|"info"\|"warn"\|"error"}`: change the log level until restart |

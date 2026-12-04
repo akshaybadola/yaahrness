@@ -26,7 +26,7 @@ Write into the blob store through `blobs.*` below, not the filesystem.
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":2,"id":"my-plugin","config":{},"dataDir":"/…/plugins/my-plugin","home":"/…/harness-data","userHome":"/home/joe","confinement":{"mode":"bwrap","ro":["…"],"rw":["…"],"net":false}}}
 ```
-`userHome` is the user's real home (under bwrap `$HOME` is `dataDir`); `confinement` is how the plugin runs (`{"mode":"none","why":"…"}` when unconfined). The Python helper keeps them as `p.user_home` and `p.confinement`.
+`userHome` is the user's real home (under bwrap `$HOME` is `dataDir`); `confinement` is how the plugin runs (`{"mode":"none","why":"…"}` when unconfined). The Python helper keeps them as `p.user_home` and `p.confinement`. Under bwrap `confinement` also has `mounts` (`[{path, mode, source}]`) and, for Python plugins, `interpreter` (`{python, version, editable: {module: path}, refused: [{path, why}], error?}`, the kernel's probe of the interpreter's import folders). On an `ImportError`, `harness_plugin.describe_import_error(e, p.confinement)` says which interpreter, where the module lives outside the sandbox and whether it is mounted.
 The plugin answers within 10 s with everything it contributes:
 ```json
 {"jsonrpc":"2.0","id":1,"result":{
