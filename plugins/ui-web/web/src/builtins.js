@@ -352,7 +352,9 @@ export const BUILTINS = [
       const r = await http.compact(id, keep)
       ui.notice(
         r.upto
-          ? `Compacted: messages up to #${r.upto} are now a summary`
+          ? `Compacted up to #${r.upto}: context ≈ ${Math.round(r.before / 1000)}k → ` +
+              `${Math.round(r.after / 1000)}k tokens (estimate; the stats line updates after the ` +
+              `next reply)`
           : `Not compacted: ${r.skipped}`,
       )
     },

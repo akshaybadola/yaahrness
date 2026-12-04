@@ -58,6 +58,24 @@
         "label": "Plugins on in new chats",
         "apply": "live",
         "help": "Plugin ids whose tools and system-prompt blocks are on in a new chat (switch them per chat in the sidebar). Unset: every plugin. Edit in Settings → Config → General."
+      },
+      {
+        "key": "summarize",
+        "type": "object",
+        "label": "Compaction",
+        "help": "Rolling summaries. {enabled, triggerMessages (60), triggerTokens (100000, estimated), keepMessages (20), keepTokens (30000)}. Manual compact works when disabled. Cuts at a user message or between tool rounds."
+      },
+      {
+        "key": "hideToolResults",
+        "type": "object",
+        "label": "Hide old tool results",
+        "help": "{enabled (true), triggerChars (120000), keepChars (40000)}. When visible tool output passes triggerChars, older results become a one-line stub (read_result shows them again); the newest keepChars stay. Moves in batches so prompt caching keeps working."
+      },
+      {
+        "key": "dynamicTools",
+        "type": "object",
+        "label": "Dynamic tool definitions",
+        "help": "{enabled (false), unit (\"group\"|\"tool\"), core ([tool names or group ids always loaded]), groups ({group id: description})}. Only loaded tools get full definitions; the rest are listed by name in the system prompt and loaded with load_tools. Unused ones are dropped at compaction."
       }
     ]
   },
@@ -77,7 +95,9 @@
         "inject",
         "llm_call",
         "summary",
-        "agent-loop.plugins"
+        "agent-loop.plugins",
+        "agent-loop.mask",
+        "agent-loop.tools"
       ],
       "emit": [
         "run",
@@ -98,6 +118,10 @@
     "tools": {
       "dispatch": [
         "*"
+      ],
+      "register": [
+        "read_result",
+        "load_tools"
       ]
     },
     "http": {

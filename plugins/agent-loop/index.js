@@ -11,9 +11,14 @@
  *   agent.running(sessionId)                     // false
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
-import { render, rebuildRequest } from './render.js'
+import { render, rebuildRequest, maskUptoOf, MASK_MIN_CHARS } from './render.js'
 import crypto from 'node:crypto'
 const SHA_RE = /^[a-f0-9]{64}$/
+/** Rough token count of anything JSON-able (characters / 3.5; code and logs run below 4). */
+export const estTokens = (x) =>
+  Math.ceil((typeof x === 'string' ? x : JSON.stringify(x ?? '')).length / 3.5)
+/** The agent loop's own tools (offered depending on config, never switched off per session). */
+const OWN_TOOLS = ['read_result', 'load_tools']
 import { fail, sendJson } from '../../kernel/util.js'
 import { describeError } from '../../kernel/errors.js'
 
@@ -151,7 +156,139 @@ export default {
      */
     function activeTools(session) {
       const off = disabledPlugins(session)
-      return k.tools.list().filter((tool) => !off.has(tool.owner))
+      return k.tools.list().filter((tool) => !off.has(tool.owner) && tool.owner !== k.id)
+    }
+
+    /** Config of the context-size features, with defaults. */
+    const hideConf = () => ({
+      enabled: true,
+      triggerChars: 120_000,
+      keepChars: 40_000,
+      ...(k.config?.hideToolResults || {}),
+    })
+    const dynConf = () => ({
+      enabled: false,
+      unit: 'group',
+      core: [],
+      groups: {},
+      ...(k.config?.dynamicTools || {}),
+    })
+
+    /**
+     * Tools loaded in a session (dynamic tool definitions): the newest `agent-loop.tools` event.
+     *
+     * @param {string} session
+     * @returns {{groups: string[], tools: string[]}}
+     */
+    function loadedOf(session) {
+      const p = k.log.latest(session, 'agent-loop.tools')?.payload
+      return { groups: p?.groups || [], tools: p?.tools || [] }
+    }
+
+    /**
+     * Whether a tool's full definition is offered: always without dynamic loading; with it, core
+     * tools/groups and loaded ones.
+     *
+     * @param {object} tool  spec from k.tools.list()
+     * @param {{groups: string[], tools: string[]}} loaded
+     * @returns {boolean}
+     */
+    function offered(tool, loaded) {
+      const dyn = dynConf()
+      if (!dyn.enabled) {
+        return true
+      }
+      const core = new Set(dyn.core || [])
+      return (
+        core.has(tool.name) ||
+        core.has(tool.owner) ||
+        loaded.tools.includes(tool.name) ||
+        loaded.groups.includes(tool.owner)
+      )
+    }
+
+    /**
+     * Load tools into a session (dynamic tool definitions). With unit "group" a tool loads its
+     * whole group. Appends an `agent-loop.tools` event only when something new was loaded.
+     *
+     * @param {string} session
+     * @param {{groups?: string[], tools?: string[]}} want
+     * @returns {{added: string[], unknown: string[]}}  added: group ids / tool names newly loaded
+     */
+    function loadTools(session, want) {
+      const active = activeTools(session)
+      const groups = new Set(active.map((t) => t.owner))
+      const byName = new Map(active.map((t) => [t.name, t]))
+      const cur = loadedOf(session)
+      const next = { groups: new Set(cur.groups), tools: new Set(cur.tools) }
+      const added = []
+      const unknown = []
+      const unit = dynConf().unit
+      for (const g of want.groups || []) {
+        if (!groups.has(g)) {
+          unknown.push(g)
+        } else if (!next.groups.has(g)) {
+          next.groups.add(g)
+          added.push(g)
+        }
+      }
+      for (const n of want.tools || []) {
+        const t = byName.get(n)
+        if (!t) {
+          unknown.push(n)
+        } else if (unit === 'group' && !next.groups.has(t.owner)) {
+          next.groups.add(t.owner)
+          added.push(t.owner)
+        } else if (unit !== 'group' && !next.groups.has(t.owner) && !next.tools.has(n)) {
+          next.tools.add(n)
+          added.push(n)
+        }
+      }
+      if (added.length) {
+        k.log.append(
+          session,
+          'agent-loop.tools',
+          { groups: [...next.groups].sort(), tools: [...next.tools].sort() },
+          { actor: 'agent' },
+        )
+      }
+      return { added, unknown }
+    }
+
+    /**
+     * The tool index added to the system prompt with dynamic loading: every group and tool with a
+     * few words. It changes only when the set of tools changes (not when tools are loaded).
+     *
+     * @param {string} session
+     * @returns {string}
+     */
+    function toolIndex(session) {
+      const dyn = dynConf()
+      const byGroup = new Map()
+      for (const t of activeTools(session)) {
+        byGroup.set(t.owner, [...(byGroup.get(t.owner) || []), t])
+      }
+      const short = (d) => {
+        const first = String(d || '')
+          .split(/(?<=[.!?])\s|\n/)[0]
+          .trim()
+        return first.length > 90 ? first.slice(0, 87) + '...' : first
+      }
+      const lines = [
+        '## Tools',
+        'Only some tools have full definitions in this request. All tools are listed below by ' +
+          'group. To use one that you cannot call yet, call load_tools with its group (or the ' +
+          'tool names); it can be called from your next step. Load only what the task needs.',
+      ]
+      for (const [g, tools] of [...byGroup].sort(([a], [b]) => a.localeCompare(b))) {
+        const about = dyn.groups?.[g]
+        lines.push('', `### ${g} (${tools.length} tools)${about ? ': ' + about : ''}`)
+        for (const t of tools.sort((a, b) => a.name.localeCompare(b.name))) {
+          const d = short(t.description)
+          lines.push(`- ${t.name}${d ? ': ' + d : ''}`)
+        }
+      }
+      return lines.join('\n')
     }
 
     /**
@@ -181,7 +318,12 @@ export default {
       const toolsOn = settings.tools !== 'off' && activeTools(session).length > 0
       const all = await k.context.collect(session, { tools: toolsOn })
       const context = all.filter((c) => !off.has(c.plugin))
-      const text = [String(settings.systemPrompt || '').trim(), ...context.map((c) => c.text)]
+      const index = toolsOn && dynConf().enabled ? toolIndex(session) : ''
+      const text = [
+        String(settings.systemPrompt || '').trim(),
+        ...context.map((c) => c.text),
+        index,
+      ]
         .filter(Boolean)
         .join('\n\n')
       const current = k.log.latest(session, 'system')
@@ -199,7 +341,16 @@ export default {
      * @returns {object[]}
      */
     function toolDefinitions(session) {
-      return activeTools(session).map((tool) => ({
+      const loaded = loadedOf(session)
+      const own = k.tools
+        .list()
+        .filter((t) => t.owner === k.id)
+        .filter(
+          (t) =>
+            // always: long results are truncated (kernel) and their stubs/notes point to it
+            t.name === 'read_result' || (t.name === 'load_tools' && dynConf().enabled),
+        )
+      return [...own, ...activeTools(session).filter((t) => offered(t, loaded))].map((tool) => ({
         type: 'function',
         function: { name: tool.name, description: tool.description, parameters: tool.parameters },
       }))
@@ -352,6 +503,16 @@ export default {
     async function runTools(session, parsed, signal) {
       const off = disabledPlugins(session)
       const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
+      if (dynConf().enabled) {
+        // a call to a known tool that was not loaded yet (some models guess from the index): load it
+        const loaded = loadedOf(session)
+        const missing = activeTools(session)
+          .filter((t) => !offered(t, loaded) && parsed.some((c) => c.name === t.name))
+          .map((t) => t.name)
+        if (missing.length) {
+          loadTools(session, { tools: missing })
+        }
+      }
       for (const call of parsed) {
         if (!signal.aborted) {
           const owner = owners.get(call.name)
@@ -381,21 +542,32 @@ export default {
     }
 
     /**
-     * Rolling summary: when the rendered context exceeds `summarize.triggerMessages`, ask the
-     * model to summarize everything before the last `summarize.keepMessages` messages and log
-     * it as a `summary` event (render.js then uses it in place of those events). The cut is
-     * placed on a `user` or `inject` event so no tool loop is split. Off unless
-     * `summarize.enabled`.
+     * Rolling summary: when the rendered context exceeds `summarize.triggerMessages` messages or
+     * `summarize.triggerTokens` (estimated), ask the model to summarize the older part and log it
+     * as a `summary` event (render.js then uses it in place of those events).
+     *
+     * The cut goes on a safe boundary: a `user`/`inject` event, or the start of a tool round (an
+     * assistant reply after the previous round's results), never between a call and its result.
+     * It keeps the most that fits in `keepMessages` and `keepTokens`; when even the last round is
+     * bigger, it keeps just that, so a long tool loop can still be compacted. Automatic summaries
+     * are off unless `summarize.enabled`; a manual compact (force) always tries.
      *
      * @param {string} session
      * @param {object} settings
      * @param {AbortSignal} signal
      * @param {{force?: boolean, keep?: number}} [opts]  force: summarize now (manual compact),
-     *   ignoring `enabled` and `triggerMessages`; keep: messages to keep verbatim
-     * @returns {Promise<{upto: number}|{skipped: string}>}
+     *   ignoring `enabled` and the triggers; keep: messages to keep verbatim
+     * @returns {Promise<{upto: number, kept: number, before: number, after: number}|{skipped: string}>}
+     *   before/after: estimated tokens of the rendered context
      */
     async function maybeSummarize(session, settings, signal, { force = false, keep } = {}) {
-      const conf = { triggerMessages: 60, keepMessages: 20, ...(k.config?.summarize || {}) }
+      const conf = {
+        triggerMessages: 60,
+        keepMessages: 20,
+        triggerTokens: 100_000,
+        keepTokens: 30_000,
+        ...(k.config?.summarize || {}),
+      }
       if (keep) {
         conf.keepMessages = keep
       }
@@ -404,29 +576,21 @@ export default {
       }
       const events = k.log.readAll(session)
       const msgs = render(events, { blobs: k.log.blobs })
-      if (!force && msgs.length <= conf.triggerMessages) {
+      const before = estTokens(msgs)
+      if (!force && msgs.length <= conf.triggerMessages && before <= conf.triggerTokens) {
         return { skipped: 'below trigger' }
       }
       const prev = events.findLast((e) => e.kind === 'summary')
       const live = events.filter((e) => !prev || e.seq > prev.payload.upto)
-      // walk back from the end to the earliest user/inject boundary that keeps <= keepMessages
-      let cut = -1
-      for (let i = live.length - 1; i > 0; i -= 1) {
-        if (!['user', 'inject'].includes(live[i].kind)) {
-          continue
-        }
-        if (render(live.slice(i), { blobs: k.log.blobs }).length > conf.keepMessages) {
-          break
-        }
-        cut = i
-      }
+      const cut = cutPoint(live, conf, maskUptoOf(events))
       if (cut <= 0) {
         return { skipped: 'nothing old enough to summarize' }
       }
       const upto = live[cut - 1].seq
+      // flat: tool rounds as text, so the request needs no tool definitions
       const older = render(
         events.filter((e) => e.seq <= upto),
-        { blobs: k.log.blobs },
+        { blobs: k.log.blobs, maskUpto: maskUptoOf(events), flat: true },
       )
       const ask = [
         ...older.filter((m) => m.role !== 'system'),
@@ -475,9 +639,151 @@ export default {
           },
           { actor: 'agent' },
         )
-        return { upto }
+        evictUnused(session, live)
+        const after = estTokens(render(k.log.readAll(session), { blobs: k.log.blobs }))
+        return { upto, kept: live.length - cut, before, after }
       }
       return { skipped: 'empty summary' }
+    }
+
+    /**
+     * Where to cut a log for a summary: the index in `live` of the first event kept verbatim.
+     * Candidates are safe boundaries (see maybeSummarize); the earliest one whose kept part fits
+     * the limits wins, else the last one.
+     *
+     * @param {object[]} live  events after the previous summary
+     * @param {{keepMessages: number, keepTokens: number}} conf
+     * @param {number} maskUpto  hide mark (hidden results count as their stub)
+     * @returns {number}  -1 when there is no boundary with something before it
+     */
+    function cutPoint(live, conf, maskUpto) {
+      const open = new Set()
+      const callSeq = new Map()
+      const bounds = []
+      const size = new Array(live.length).fill(0) // estimated tokens per event
+      const count = new Array(live.length).fill(0) // rendered messages per event
+      live.forEach((e, i) => {
+        const p = e.payload || {}
+        if (['user', 'inject', 'assistant'].includes(e.kind) && i > 0 && open.size === 0) {
+          bounds.push(i)
+        }
+        if (e.kind === 'assistant') {
+          for (const c of p.tool_calls || []) {
+            open.add(c.id)
+            callSeq.set(c.id, e.seq)
+          }
+          size[i] = estTokens({ t: p.text, c: p.tool_calls })
+          count[i] = 1
+        } else if (e.kind === 'tool_result') {
+          open.delete(p.call_id)
+          const len = String(p.content ?? '').length
+          const hidden = (callSeq.get(p.call_id) ?? Infinity) <= maskUpto && len > MASK_MIN_CHARS
+          size[i] = hidden ? 40 : estTokens(p.content)
+          count[i] = 1
+        } else if (e.kind === 'user' || e.kind === 'inject') {
+          size[i] = estTokens(p.text ?? p.data)
+          count[i] = 1
+        }
+      })
+      if (!bounds.length) {
+        return -1
+      }
+      const sufSize = new Array(live.length + 1).fill(0)
+      const sufCount = new Array(live.length + 1).fill(0)
+      for (let i = live.length - 1; i >= 0; i -= 1) {
+        sufSize[i] = sufSize[i + 1] + size[i]
+        sufCount[i] = sufCount[i + 1] + count[i]
+      }
+      const fits = bounds.find(
+        (i) => sufSize[i] <= conf.keepTokens && sufCount[i] <= conf.keepMessages,
+      )
+      return fits ?? bounds.at(-1)
+    }
+
+    /**
+     * Dynamic tool definitions: after a compaction (the prompt cache is rebuilt anyway), drop the
+     * loaded groups/tools not used since the previous compaction.
+     *
+     * @param {string} session
+     * @param {object[]} live  events since the previous summary
+     */
+    function evictUnused(session, live) {
+      if (!dynConf().enabled) {
+        return
+      }
+      const used = new Set()
+      for (const e of live) {
+        if (e.kind === 'assistant') {
+          for (const c of e.payload.tool_calls || []) {
+            used.add(c.name)
+          }
+        }
+      }
+      const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
+      const usedGroups = new Set([...used].map((n) => owners.get(n)).filter(Boolean))
+      const cur = loadedOf(session)
+      const next = {
+        groups: cur.groups.filter((g) => usedGroups.has(g)),
+        tools: cur.tools.filter((n) => used.has(n)),
+      }
+      if (next.groups.length !== cur.groups.length || next.tools.length !== cur.tools.length) {
+        k.log.append(session, 'agent-loop.tools', { ...next, evicted: true }, { actor: 'system' })
+      }
+    }
+
+    /**
+     * Hidden tool results: when the visible tool output (results after the hide mark, longer than
+     * the stub) exceeds `hideToolResults.triggerChars`, move the mark forward so only the newest
+     * results totalling at most `keepChars` stay visible (the newest one always does). Moving in
+     * batches keeps the rendered prefix stable between moves, for the prompt cache.
+     *
+     * @param {string} session
+     * @returns {number|null}  the new mark, or null when unchanged
+     */
+    function maybeHide(session) {
+      const conf = hideConf()
+      if (!conf.enabled) {
+        return null
+      }
+      const events = k.log.readAll(session)
+      const prevSummary = events.findLast((e) => e.kind === 'summary')
+      const from = Math.max(maskUptoOf(events), prevSummary?.payload.upto ?? -1)
+      const callSeq = new Map()
+      const visible = [] // [{seq of the call, chars}]
+      for (const e of events) {
+        if (e.kind === 'assistant') {
+          for (const c of e.payload.tool_calls || []) {
+            callSeq.set(c.id, e.seq)
+          }
+        } else if (e.kind === 'tool_result') {
+          const seq = callSeq.get(e.payload.call_id)
+          const len = String(e.payload.content ?? '').length
+          if (seq != null && seq > from && len > MASK_MIN_CHARS) {
+            visible.push({ seq, len })
+          }
+        }
+      }
+      const total = visible.reduce((a, v) => a + v.len, 0)
+      if (total <= conf.triggerChars || visible.length < 2) {
+        return null
+      }
+      // keep the newest results within keepChars (at least the newest call's results)
+      let kept = 0
+      let upto = null
+      const newest = visible.at(-1).seq
+      for (let i = visible.length - 1; i >= 0; i -= 1) {
+        const v = visible[i]
+        if (v.seq !== newest && kept + v.len > conf.keepChars) {
+          upto = v.seq
+          break
+        }
+        kept += v.len
+      }
+      if (upto == null) {
+        return null
+      }
+      k.log.append(session, 'agent-loop.mask', { upto }, { actor: 'system' })
+      return upto
     }
 
     /**
@@ -499,10 +805,12 @@ export default {
       const runT0 = Date.now()
       try {
         const toolsOn = await ensureSystem(session, settings)
-        const tools = toolsOn ? ensureTools(session) : undefined
         const maxSteps = settings.maxSteps || Number(k.config?.maxSteps) || MAX_STEPS
         for (let step = 0; step < maxSteps; step += 1) {
           await maybeSummarize(session, settings, signal)
+          maybeHide(session)
+          // per step: load_tools (dynamic definitions) or a compaction may have changed the set
+          const tools = toolsOn ? ensureTools(session) : undefined
           const reply = await streamReply(session, settings, tools, signal)
           const parsed = parseCalls(reply.calls)
           if (reply.text || reply.reasoning || parsed.length || reply.failure) {
@@ -728,6 +1036,86 @@ export default {
         return runs.has(session)
       },
     }
+    k.tools.register({
+      name: 'read_result',
+      tier: 'READ',
+      description:
+        'Show a tool result that is hidden in your context (shown there as "[hidden: result of ' +
+        '...]"). offset/length page through long results.',
+      parameters: {
+        type: 'object',
+        properties: {
+          call_id: { type: 'string', description: 'call_id from the hidden-result stub' },
+          offset: { type: 'integer', minimum: 0, description: 'start character (default 0)' },
+          length: { type: 'integer', minimum: 1, maximum: 16000, description: 'default 12000' },
+        },
+        required: ['call_id'],
+      },
+      /** Return (a page of) the full result, from the log or its stored blob. */
+      run: async ({ call_id: id, offset = 0, length = 12000 }, ctx) => {
+        const r = k.log
+          .readAll(ctx.session)
+          .findLast((e) => e.kind === 'tool_result' && e.payload.call_id === id)?.payload
+        if (!r) {
+          return { isError: true, content: `No tool result with call_id "${id}" in this session.` }
+        }
+        let full = String(r.content ?? '')
+        if (r.full_ref) {
+          try {
+            full = k.log.blobs.getText(r.full_ref)
+          } catch {
+            // blob gone: the inline (truncated) copy is all there is
+          }
+        }
+        const page = full.slice(offset, offset + length)
+        const rest = full.length - offset - page.length
+        return (
+          page +
+          (rest > 0
+            ? `\n…[${rest} more characters; read_result with offset ${offset + page.length}]`
+            : '')
+        )
+      },
+    })
+
+    k.tools.register({
+      name: 'load_tools',
+      tier: 'READ',
+      description:
+        'Load tools listed in the tool index of the system prompt so you can call them from your ' +
+        'next step. Give whole groups or tool names.',
+      parameters: {
+        type: 'object',
+        properties: {
+          groups: { type: 'array', items: { type: 'string' }, description: 'group ids' },
+          tools: { type: 'array', items: { type: 'string' }, description: 'tool names' },
+        },
+      },
+      /** Add groups/tools to the session's loaded set. */
+      run: async ({ groups = [], tools = [] }, ctx) => {
+        if (!dynConf().enabled) {
+          return 'All tools are already available.'
+        }
+        if (!groups.length && !tools.length) {
+          return { isError: true, content: 'Give groups or tools to load.' }
+        }
+        const { added, unknown } = loadTools(ctx.session, { groups, tools })
+        const known = [...new Set(activeTools(ctx.session).map((t) => t.owner))].sort()
+        const parts = []
+        if (added.length) {
+          parts.push(`Loaded ${added.join(', ')}; callable from your next step.`)
+        } else if (!unknown.length) {
+          parts.push('Already loaded.')
+        }
+        if (unknown.length) {
+          parts.push(`Unknown: ${unknown.join(', ')} (groups: ${known.join(', ')}).`)
+        }
+        return unknown.length && !added.length
+          ? { isError: true, content: parts.join(' ') }
+          : parts.join(' ')
+      },
+    })
+
     k.services.provide('agent', agent)
 
     /**
@@ -869,31 +1257,40 @@ export default {
       sendJson(res, 200, r)
     })
 
-    // GET -> rough size of what the model sees, by part: {system, tools, summary, history, messages}
-    // (characters / 4, an estimate; the stats line shows the provider's real total)
+    // GET -> rough size of what the model would see now, by part:
+    // {system, tools, summary, history, messages, hidden, loaded} (estimated tokens, chars / 3.5;
+    // the stats line shows the provider's real total as of the last reply)
     k.http.route('GET', '/sessions/:id/context', (req, res, { params }) => {
       const session = ensure(params.id)
       const events = k.log.readAll(session.id)
-      const est = (x) => Math.ceil(JSON.stringify(x ?? '').length / 4)
       const msgs = render(events, { blobs: k.log.blobs })
       const tools = events.findLast((e) => e.kind === 'tools')?.payload
       const summary = events.findLast((e) => e.kind === 'summary')
       let system = 0
       let history = 0
+      let hidden = 0
       for (const m of msgs) {
         if (m.role === 'system') {
-          system += est(m.content)
+          system += estTokens(m.content)
         } else {
-          history += est(m)
+          history += estTokens(m)
+          if (m.role === 'tool' && /^\[hidden: result of /.test(m.content)) {
+            hidden += 1
+          }
         }
       }
       sendJson(res, 200, {
         system,
-        tools: tools ? est(tools) : 0,
-        summary: summary ? est(summary.payload.text) : 0,
+        tools: tools ? estTokens(tools.tools) : 0,
+        toolCount: tools?.tools?.length ?? 0,
+        summary: summary ? estTokens(summary.payload.text) : 0,
         history,
+        total: system + history + (tools ? estTokens(tools.tools) : 0),
         messages: msgs.length,
         summarizedUpto: summary?.payload.upto ?? null,
+        hidden,
+        hiddenUpto: maskUptoOf(events) >= 0 ? maskUptoOf(events) : null,
+        ...(dynConf().enabled ? { loaded: loadedOf(session.id) } : {}),
       })
     })
 

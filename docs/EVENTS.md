@@ -31,6 +31,8 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `sandbox-git.export` | sandbox-git | `{ repo, origin, base, head, uncommitted, stat, files, commits, bundle, patch }` — agent changes packed for review (blobs) |
 | `sandbox-git.applied` | sandbox-git (user route) | `{ seq, root, path, branch, head, created }` — an export fetched into a host repo as a new branch |
 | `summary` | agent-loop (rolling summaries, manual compact) | `{ upto, text, model, manual? }` — render uses `text` in place of every event with seq ≤ `upto` (the system prompt stays) |
+| `agent-loop.mask` | agent-loop (hideToolResults) | `{ upto }` — render shows a stub instead of each tool result (over 400 chars) whose call was made at or before seq `upto` (latest wins) |
+| `agent-loop.tools` | agent-loop (dynamicTools: load_tools, auto-load, eviction at compaction) | `{ groups:[plugin ids], tools:[names], evicted? }` — tools with full definitions in this session besides `core` (latest wins) |
 | `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |

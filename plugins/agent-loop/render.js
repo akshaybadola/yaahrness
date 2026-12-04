@@ -14,8 +14,78 @@
  *     { kind: 'user', payload: { text: 'hi' } },
  *   ])
  *   // [ {role:'system', content:'Be brief.'}, {role:'user', content:'hi'} ]
+ *
+ * Hidden tool results: the latest `agent-loop.mask` event `{upto}` replaces every tool result whose
+ * call was made at or before seq `upto` with a one-line stub (name, size, how to read it back with
+ * `read_result`). The agent loop moves `upto` forward in batches, so the rendered prefix stays the
+ * same between moves (prompt caching). Results shorter than MASK_MIN_CHARS stay as they are.
  */
 const INTERRUPTED = 'Interrupted before it finished.'
+/** Results at most this long are never hidden (the stub would be about as long). */
+export const MASK_MIN_CHARS = 400
+
+/**
+ * The stub shown in place of a hidden tool result.
+ *
+ * Example: stubOf({id:'c1', name:'trainer_status', args:{vm:'a'}}, {content:'...', ok:true})
+ *   // '[hidden: result of trainer_status({"vm":"a"}), 5230 chars. read_result {"call_id":"c1"} shows it]'
+ *
+ * @param {{id: string, name: string, args?: any}} call
+ * @param {{content?: string, ok?: boolean, truncated?: boolean}} result
+ * @returns {string}
+ */
+export function stubOf(call, result) {
+  let args = typeof call.args === 'string' ? call.args : JSON.stringify(call.args ?? {})
+  if (args.length > 120) {
+    args = args.slice(0, 117) + '...'
+  }
+  const size = String(result.content ?? '').length
+  const status = result.ok === false ? ', failed' : ''
+  return (
+    `[hidden: result of ${call.name}(${args})${status}, ${size} chars. ` +
+    `read_result {"call_id":"${call.id}"} shows it]`
+  )
+}
+
+/** The kernel's note at the end of a truncated tool result (kernel/tools.js). */
+const TRUNC_RE = /\n…\[truncated; (\d+) more characters stored\]$/
+
+/**
+ * A truncated result with the kernel's note replaced by how to read the rest (read_result).
+ *
+ * Example: withReadHint({id:'c1'}, {truncated:true, content:'abc\n…[truncated; 9 more characters stored]'})
+ *   // 'abc\n…[truncated; 9 more characters. read_result {"call_id":"c1","offset":3} shows the rest]'
+ *
+ * @param {{id: string}} call
+ * @param {{content?: string, truncated?: boolean}} result
+ * @returns {string|undefined}
+ */
+export function withReadHint(call, result) {
+  const content = result.content
+  if (!result.truncated || typeof content !== 'string') {
+    return content
+  }
+  const m = TRUNC_RE.exec(content)
+  if (!m) {
+    return content
+  }
+  const offset = m.index
+  return (
+    content.slice(0, offset) +
+    `\n…[truncated; ${m[1]} more characters. read_result ` +
+    `{"call_id":"${call.id}","offset":${offset}} shows the rest]`
+  )
+}
+
+/**
+ * The latest hide mark of a log: tool results of calls made at or before this seq are hidden.
+ *
+ * @param {object[]} events
+ * @returns {number}  -1 when nothing is hidden
+ */
+export function maskUptoOf(events) {
+  return events.findLast((e) => e.kind === 'agent-loop.mask')?.payload.upto ?? -1
+}
 
 /**
  * Turn log events into chat messages. Every tool call is answered (a missing result becomes
@@ -23,10 +93,14 @@ const INTERRUPTED = 'Interrupted before it finished.'
  * `summary` event (rolling summaries) stands in for every event up to its `upto` seq.
  *
  * @param {object[]} events  events along a session branch
- * @param {{blobs?: object}} [options]  blob store, needed to inline stored images
+ * @param {{blobs?: object, maskUpto?: number, flat?: boolean}} [options]  blobs: blob store,
+ *   needed to inline stored images; maskUpto: hide mark (default: from the events' latest
+ *   `agent-loop.mask`); flat: tool calls and results as plain text (no tool roles), for a request
+ *   sent without tool definitions (the summary call)
  * @returns {object[]} OpenAI-style messages
  */
-export function render(events, { blobs } = {}) {
+export function render(events, { blobs, maskUpto, flat = false } = {}) {
+  maskUpto ??= maskUptoOf(events)
   // a rolling summary replaces every event up to its `upto` seq (the system prompt stays)
   const summary = events.findLast((e) => e.kind === 'summary')
   if (summary) {
@@ -39,7 +113,11 @@ export function render(events, { blobs } = {}) {
       role: 'user',
       content: `[summary of the earlier conversation] ${summary.payload.text}`,
     }
-    return [...head, note, ...render(rest, { blobs }).filter((m) => m.role !== 'system')]
+    return [
+      ...head,
+      note,
+      ...render(rest, { blobs, maskUpto, flat }).filter((m) => m.role !== 'system'),
+    ]
   }
   let sys = null
   let lastUser = -1
@@ -58,6 +136,11 @@ export function render(events, { blobs } = {}) {
       results.set(e.payload.call_id, e.payload)
     }
   }
+  /** What the model sees of one result: the content, or a stub when its call is hidden. */
+  const shown = (e, c, r) =>
+    e.seq <= maskUpto && String(r.content ?? '').length > MASK_MIN_CHARS
+      ? stubOf(c, r)
+      : withReadHint(c, r)
 
   const out = sys?.payload.text ? [{ role: 'system', content: sys.payload.text }] : []
   /** Image reference (data URL string or stored blob) -> data URL. */
@@ -85,6 +168,24 @@ export function render(events, { blobs } = {}) {
             `<untrusted source="${p.source || 'external'}">\n${body}\n</untrusted>`
           : `${tag} ${body}`,
       })
+    } else if (e.kind === 'assistant' && flat) {
+      // no tool roles: calls and results become text the model can read without tool definitions
+      const calls = p.tool_calls || []
+      const lines = calls.map((c) => {
+        const r = results.get(c.id)
+        let body = r ? String(shown(e, c, r) ?? '') : INTERRUPTED
+        if (body.length > 2000) {
+          body = body.slice(0, 2000) + `\n…[${body.length - 2000} more characters]`
+        }
+        const a = typeof c.args === 'string' ? c.args : JSON.stringify(c.args ?? {})
+        return `[tool call ${c.name}(${a.length > 300 ? a.slice(0, 297) + '...' : a})${
+          r && !r.ok ? ' failed' : ''
+        }]\n${body}`
+      })
+      const text = [p.text, ...lines].filter(Boolean).join('\n\n')
+      if (text) {
+        out.push({ role: 'assistant', content: text })
+      }
     } else if (e.kind === 'assistant') {
       const calls = p.tool_calls || []
       if (!p.text && !calls.length) {
@@ -112,7 +213,7 @@ export function render(events, { blobs } = {}) {
         out.push({
           role: 'tool',
           tool_call_id: c.id,
-          content: r ? r.content : INTERRUPTED,
+          content: r ? shown(e, c, r) : INTERRUPTED,
           ...(r && !r.ok ? { is_error: true } : {}),
         })
       }
