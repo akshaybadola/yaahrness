@@ -37,6 +37,31 @@ const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/
 const R = (method, p, handler, auth) => compileRoute(method, p, handler, auth, 'kernel')
 
 /**
+ * Extra fields for an event on the global feed (`GET /stream`), so a UI can react without
+ * reading the session: a `notify` event carries `notify: {level, title, text, session?, qid?}`
+ * (texts capped). Other kinds carry nothing extra.
+ *
+ * @param {{kind: string, payload?: object}} ev
+ * @returns {object}
+ */
+export function brief(ev) {
+  if (ev.kind !== 'notify' || !ev.payload) {
+    return {}
+  }
+  const p = ev.payload
+  const cap = (s, n) => String(s ?? '').slice(0, n)
+  return {
+    notify: {
+      level: p.level || 'info',
+      title: cap(p.title, 200),
+      text: cap(p.text, 1000),
+      ...(p.session ? { session: p.session } : {}),
+      ...(p.data?.qid ? { qid: p.data.qid } : {}),
+    },
+  }
+}
+
+/**
  * Build the list of core routes for a kernel.
  *
  * @param {object} k  the kernel
@@ -316,7 +341,7 @@ export function coreRoutes(k) {
       sse(req, res, (send) => {
         /** Tell the UI that a session changed. */
         const on = (ev) =>
-          send(null, 'session', { session: ev.session, seq: ev.seq, kind: ev.kind })
+          send(null, 'session', { session: ev.session, seq: ev.seq, kind: ev.kind, ...brief(ev) })
         k.store.on('event', on)
         return () => k.store.off('event', on)
       }),

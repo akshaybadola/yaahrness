@@ -11,6 +11,7 @@ The browser UI (React + Vite, sources in `web/`). It is a client of the kernel H
 | consumes | `GET /api/hello`, `/sessions*`, `/stream`, `/approvals/:id`, `/blobs/:sha`, `/contributions`, `/assets/*`, `/api/agent-loop/sessions/:id/{message,wake,stop,compact,context,plugins}`, `/api/code-exec/file`, `/api/llm/config` | |
 | consumes (extension points) | `ui.renderer`, `ui.panel`, `ui.toolcard`, `ui.toolbar`, `ui.link` | dynamic `import()` of plugin modules (docs/UI_CONTRACT.md): chat blocks for custom event kinds (grouped by `foldKey`), side-pane panels, parts of tool cards, composer buttons, sidebar links. Modules get `ctx.api` (`extensions.js`) |
 | ephemeral (consumed) | `ui.open` | `{panel, props}`: opens a side-pane panel |
+| toasts | `notify` pings on `GET /stream` | `Toasts.jsx` (model in `toasts.js`): a toast bottom right for each notification in any session, except in the open chat while the page is visible. Info fades after 6 s, warn after 10 s; critical and `ask_user` questions stay until closed. One toast per notification (notify logs it twice when it names a session; the copy in that session wins). Click opens the chat. At most 5 at once |
 | tools / services / policies / context / events / lifecycle | – | |
 | files | `web/src/*` (sources), `dist/` (build output) | |
 

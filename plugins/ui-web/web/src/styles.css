@@ -1714,3 +1714,59 @@ label.check .hint {
   overflow: auto;
   padding: 4px 10px;
 }
+
+/* ---- notification toasts (Toasts.jsx) */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+}
+.toast {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--muted);
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+  cursor: pointer;
+  font-size: 13px;
+}
+.toast-warn {
+  border-left-color: #d29922;
+}
+.toast-critical {
+  border-left-color: var(--accent);
+}
+.toast-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.toast-title {
+  flex: 1;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.toast-close {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.toast-text {
+  margin-top: 4px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8em;
+  overflow: hidden;
+}

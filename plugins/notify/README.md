@@ -25,6 +25,8 @@ k.services.get('notify').addSender(async (n) => postToTelegram(`${n.level}: ${n.
 
 Sender errors are logged and never reach the caller.
 
+Without a sender, notifications still reach the open web UI: ui-web shows a toast for each one (the global feed `GET /api/stream` carries a `notify` brief). A desktop popup while the browser is closed: the separate `notify-desktop` plugin (its own repo; loads through `pluginDirs`) adds a sender that calls `org.freedesktop.Notifications`.
+
 ## Configuration
 
 | key | default | meaning |

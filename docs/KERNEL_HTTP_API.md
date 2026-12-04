@@ -26,7 +26,7 @@ Auth levels: **none** (GET, same-origin only), **token** (`x-harness-token` head
 | `GET /sessions/:id/log` | none | raw JSONL download |
 | `POST /sessions/:id/fork` `{at, title?}` | token | `{id}`; runs `session.forked` hooks |
 | `GET /sessions/:id/stream?since=N` | none | SSE. `event: event` (id = seq, resumable via `Last-Event-ID`) and `event: ephemeral` |
-| `GET /stream` | none | SSE ping `{session, seq, kind}` per persisted event (sidebar refresh) |
+| `GET /stream` | none | SSE ping `{session, seq, kind}` per persisted event (sidebar refresh); a `notify` event also carries `notify: {level, title, text, session?, qid?}` (title ≤200, text ≤1000 chars) for toasts |
 | `GET /approvals` | none | Tool calls waiting for a human in every session, oldest first: `{approvals: [{session, title, call_id, tool, owner, description, tier, args, reason, actor, ts}]}`; `actor`: who dispatched it (`agent`, a plugin id). Used by the UI's request modal. |
 | `GET /access-requests` | token | Folder access plugins ask for that is neither approved nor denied: `{plugins: [{plugin, description, where, requests: [{path, mode, source}]}]}` |
 | `POST /approvals/:callId` `{session, granted, reason?, remember?, args?}` | token | appends `approval`, resumes the paused dispatch (404 if nothing is pending). `args`: arguments edited by the approver, validated against the tool schema (400 if invalid), logged on the `approval` event and re-checked by every policy before the tool runs; response `{ok, edited}` |

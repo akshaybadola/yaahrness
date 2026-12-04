@@ -11,6 +11,7 @@ import Markdown from './Markdown.jsx'
 import * as api from './api.js'
 import ConfigEditor from './config/ConfigEditor.jsx'
 import Requests from './Requests.jsx'
+import Toasts from './Toasts.jsx'
 import { fold, usageStats } from './events.js'
 import { useSession } from './session.js'
 
@@ -2607,6 +2608,8 @@ export default function App() {
             state={paneState}
           />
         )}
+
+        <Toasts activeId={activeId} onOpenSession={setActiveId} />
 
         <Requests
           activeId={activeId}
