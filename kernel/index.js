@@ -92,6 +92,8 @@ class Kernel {
       ...(config.pluginDirs || []).map((d) => path.resolve(root, d)),
     ]
     this.pluginDirs = [...new Set(this.pluginDirs)]
+    // <root>/plugins is scanned by default; a missing one is normal (only configured dirs warn)
+    this.defaultPluginDir = pluginDirs ? null : path.join(root, 'plugins')
     this.token = newToken() // regenerated on every start; handed to same-origin pages by GET /hello
     this.store = new SessionStore({ dir: path.join(home, 'sessions') })
     this.blobs = new Blobs(path.join(home, 'blobs'))
@@ -114,7 +116,7 @@ class Kernel {
     this.logger = createLogger({
       level: env('HARNESS_LOG_LEVEL') || config.log?.level || 'info',
       dir: config.log?.file === false ? null : path.join(home, 'logs'),
-      stderr: config.log?.stderr !== false,
+      console: config.log?.console ?? (config.log?.stderr === false ? false : 'stdout'),
       detailLevel: env('HARNESS_KERNEL_LOG_LEVEL') || config.log?.kernelLevel || 'debug',
       detailFile: config.log?.kernelFile !== false,
     })
@@ -150,6 +152,14 @@ class Kernel {
     this.stoppers.unshift(() => this.netproxy.close())
     this.hosts = new PluginHosts(this)
     await loadPlugins(this)
+    const by = (st) =>
+      [...this.plugins.values()].filter((p) => p.status === st).map((p) => p.manifest.id)
+    const failed = by('failed')
+    this.log[failed.length ? 'warn' : 'info'](
+      `kernel ${KERNEL_VERSION} started in ${Date.now() - t0} ms: ${by('loaded').length} plugins loaded` +
+        (failed.length ? `, ${failed.length} failed (${failed.join(', ')})` : '') +
+        `; logs in ${this.logger.file ? path.dirname(this.logger.file) : '(no files)'}`,
+    )
     this.log.debug('kernel started', {
       ms: Date.now() - t0,
       tools: this.tools.list().length,
@@ -161,7 +171,7 @@ class Kernel {
 
   /** Run every registered stop callback (newest first); errors are logged, not thrown. */
   async stop() {
-    this.log.debug('kernel stopping', { stoppers: this.stoppers.length })
+    this.log.info('kernel stopping', { stoppers: this.stoppers.length })
     for (const fn of this.stoppers.reverse()) {
       try {
         await fn()
@@ -187,7 +197,7 @@ class Kernel {
         }
       }
       if (open.size) {
-        this.log.debug('closing interrupted tool calls', { session: s.id, calls: [...open.keys()] })
+        this.log.info('closing interrupted tool calls', { session: s.id, calls: [...open.keys()] })
       }
       for (const id of open.keys()) {
         s.append('tool_result', {

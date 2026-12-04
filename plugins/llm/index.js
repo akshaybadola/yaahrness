@@ -435,7 +435,10 @@ export async function postWithRetry(url, { headers, body, signal, what, onRetry 
   }
   for (let attempt = 1; ; attempt++) {
     const t0 = Date.now()
-    log.info(`POST ${where} (${what}) attempt ${attempt}`, { bytes: body.length })
+    // the first attempt is routine (debug); a retry is worth seeing
+    log[attempt > 1 ? 'info' : 'debug'](`POST ${where} (${what}) attempt ${attempt}`, {
+      bytes: body.length,
+    })
     try {
       const res = await undiciFetch(url, {
         method: 'POST',
@@ -444,7 +447,9 @@ export async function postWithRetry(url, { headers, body, signal, what, onRetry 
         signal,
         dispatcher: dispatcher(),
       })
-      log.info(`HTTP ${res.status} from ${u.host} after ${Date.now() - t0} ms (${what})`)
+      log[res.ok ? 'debug' : 'warn'](
+        `HTTP ${res.status} from ${u.host} after ${Date.now() - t0} ms (${what})`,
+      )
       const is429 = res.status === 429
       const budget = is429 ? n.retries429 : n.retries
       const used = is429 ? tries429 : triesOther

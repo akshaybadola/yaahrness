@@ -32,8 +32,12 @@ explicit choice: Node plugins in-process (`inproc`, the default for this repo's 
 process (`host:<group>`, the default elsewhere: only declared secrets, Node permission model, egress proxy); process plugins
 (any language; `sdk/python/harness_plugin.py`) get the same limits. `npm run bundle` lints Node plugins for undeclared
 system access and bundles the in-process ones (`node dist-server/harness.mjs`; rebuild after moving the checkout).
-**Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stderr,
-`harness-data/logs/harness.log` and `GET /api/logs?level=warn&scope=llm`. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
+**Logs:** levelled lines from the kernel and every plugin (hosted and process plugins included) go to stdout
+(`log.console`: `"stdout"`, `"stderr"` or `false`), `harness-data/logs/harness.log` and
+`GET /api/logs?level=warn&scope=llm`. `error`: something configured failed (a plugin that did not load, a broken
+manifest, an enabled plugin that does not exist); `warn`: works, but not as configured, or something was skipped or
+refused (a folder in a plugin dir without plugin.json, an unapproved mount, an egress refusal); `info`: start-up
+summary, each plugin loaded, config changes, runs. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
 Every environment variable the harness reads (kernel, server and plugins: `PORT`, `HOST`, `ALLOWED_HOSTS`,
 `HARNESS_*`, `SANDBOX_*`, `SANDBOX_EGRESS_*`, the LLM provider variables) is listed with help text under

@@ -96,6 +96,8 @@ export async function boot({
     ],
     config: {
       ...config,
+      // kernel lines on stderr in tests (stdout is the test runner's channel)
+      log: { console: 'stderr', ...(config.log || {}) },
       plugins: {
         enabled: plugins,
         // test fixtures and examples run in-process like the harness's own plugins

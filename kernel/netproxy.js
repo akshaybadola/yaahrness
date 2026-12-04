@@ -134,6 +134,9 @@ export async function startNetProxy(kernel) {
       })
       req.pipe(up)
     } catch (e) {
+      kernel.logger
+        .scope(e.plugin || 'netproxy')
+        .warn('egress refused', { host: url.hostname, status: e.status || 502, reason: e.message })
       res.writeHead(e.status || 502)
       res.end(e.message)
     }
@@ -154,7 +157,7 @@ export async function startNetProxy(kernel) {
       up.on('error', () => sock.destroy())
       sock.on('error', () => up.destroy())
     } catch (e) {
-      plog.debug('proxy CONNECT refused', { host, status: e.status || 502, reason: e.message })
+      plog.warn('egress refused', { host, status: e.status || 502, reason: e.message })
       sock.end(`HTTP/1.1 ${e.status || 502} ${e.message}\r\n\r\n`)
     }
   })

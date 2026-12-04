@@ -1,14 +1,24 @@
 /**
  * The kernel's logger: levelled, timestamped lines with a scope (kernel, a plugin id, host:<group>),
- * optional key=value fields and full error descriptions (kernel/errors.js). Lines go to stderr, to
- * `<home>/logs/harness.log` (rotated at 10 MB, 3 kept) and to an in-memory ring served by
- * `GET /api/logs`, all at the normal level. Every record at the detail level (default `debug`) also
- * goes to `<home>/logs/kernel.log` only: start-up, plugin loading, registrations, configs, spawned
- * commands. Detail lines never reach stderr or harness.log unless the normal level allows them.
+ * optional key=value fields and full error descriptions (kernel/errors.js). Lines go to the console
+ * (stdout by default), to `<home>/logs/harness.log` (rotated at 10 MB, 3 kept) and to an in-memory
+ * ring served by `GET /api/logs`, all at the normal level. Every record at the detail level (default
+ * `debug`) also goes to `<home>/logs/kernel.log`: start-up, plugin loading, registrations, configs,
+ * spawned commands. Detail lines never reach the console or harness.log unless the normal level
+ * allows them.
+ *
+ * Levels mean: `error` something configured or requested failed and needs the operator (a plugin
+ * that did not load, a broken manifest, an enabled plugin that does not exist); `warn` it works but
+ * not as configured, or something was skipped or refused (a folder in a plugin dir that is not a
+ * plugin, a mount not approved, an egress refusal); `info` lifecycle a user wants to see (kernel
+ * started, each plugin loaded, config changes); `debug` everything else (scans, spawns, policy
+ * decisions, registrations).
  *
  * Level: env `HARNESS_LOG_LEVEL` or kernel config `log.level` (`debug` | `info` | `warn` | `error`,
- * default `info`). `log.file: false` turns harness.log off. Detail: env `HARNESS_KERNEL_LOG_LEVEL`
- * or `log.kernelLevel` (default `debug`); `log.kernelFile: false` turns kernel.log off.
+ * default `info`). `log.file: false` turns harness.log off. `log.console`: `"stdout"` (default),
+ * `"stderr"` or `false` (`log.stderr: false` is the older spelling of false). Detail: env
+ * `HARNESS_KERNEL_LOG_LEVEL` or `log.kernelLevel` (default `debug`); `log.kernelFile: false` turns
+ * kernel.log off.
  *
  * Example:
  *   const log = createLogger({ level: 'debug', dir: '/tmp/logs' })
@@ -95,19 +105,22 @@ function appender(file) {
 /**
  * Create a logger.
  *
- * @param {{level?: string, dir?: string|null, stderr?: boolean, detailLevel?: string,
- *   detailFile?: boolean}} [opts]  detail* = kernel.log (in `dir`)
+ * @param {{level?: string, dir?: string|null, console?: 'stdout'|'stderr'|false,
+ *   stderr?: boolean, detailLevel?: string, detailFile?: boolean}} [opts]  detail* = kernel.log
+ *   (in `dir`); `stderr: false` is the older spelling of `console: false`
  * @returns {{scope: (name: string) => Function, ring: object[], level: string, setLevel: Function,
  *   file: string|null, kernelFile: string|null}}
  */
 export function createLogger({
   level = 'info',
   dir = null,
+  console: sink = 'stdout',
   stderr = true,
   detailLevel = 'debug',
   detailFile = true,
 } = {}) {
   const state = { min: LEVELS[level] ?? LEVELS.info, level }
+  const out = stderr === false || sink === false ? null : process[sink] || process.stdout
   const detailMin = LEVELS[detailLevel] ?? LEVELS.debug
   const ring = []
   if (dir) {
@@ -141,9 +154,7 @@ export function createLogger({
     if (ring.length > RING) {
       ring.shift()
     }
-    if (stderr) {
-      process.stderr.write(line + '\n')
-    }
+    out?.write(line + '\n')
     toFile(line)
   }
   return {

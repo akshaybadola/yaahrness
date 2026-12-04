@@ -1,6 +1,6 @@
 # Harness: Design and Status
 
-Dec 2, 2026 · Joe
+Dec 4, 2026 · Joe
 
 The harness is a small general-purpose agent platform: a Node kernel plus plugins. Applications are plugins built on it and live outside this repo; training ops, the first one, is documented in the trainer repo (`docs/OPS_PLAN.md`). This file describes the harness as it is in the code, at the level of goals, design and status. The contracts are the reference for details:
 
@@ -8,6 +8,9 @@ The harness is a small general-purpose agent platform: a Node kernel plus plugin
 - `docs/PLUGIN_PROTOCOL.md`: process plugins (JSON-RPC over stdio)
 - `docs/SANDBOX_CONTRACT.md`: the sandbox service
 - `docs/EVENTS.md`: event kinds and payloads
+- `docs/SECURITY.md`: what each boundary protects and what it does not
+
+What is planned next, and the open questions, are in `PLAN.md`; this file describes what exists.
 
 ## Goal and principles
 
@@ -214,7 +217,9 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - `tests/e2e/run-ui.sh`: browser end-to-end checks (Playwright, mock LLM).
 - Style: prettier for JS, black (`-l 100`) for Python, one statement per line, braces always, a doc comment on every named function, a header with an `Example:` in every module.
 
-## Harness: remaining work
+## Status
+
+Done so far (open work, priorities and open questions are in `PLAN.md`):
 
 - [x] Sandbox and egress plugins on real Podman: verified 2026-11-28 (egress works).
 - [x] Real Azure calls: verified 2026-11-28.
@@ -231,21 +236,7 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 - [x] Read-only data folders per session (`sandbox-podman.mounts`, confined to `mountRoots`; container restarts on change).
 - [x] Git in/out (`sandbox-git`): one host branch imported as a fresh clone (no host config/hooks/path); agent changes exported as bundle + patch blobs; applied to the host only by the user, as a new branch.
 - [x] Settings reorganised: Config tab with sections and declared env defaults; live / sandbox-restart plugin settings; hints for root lists.
-- [ ] `maxSteps` per session (the other session settings are done).
-- [ ] `sandbox-git` roots apply live (needs the root list moved from the `repo_import` description into a context block); env-file changes still need a kernel restart.
-- [ ] Verify Claude and other non-Azure providers against the real APIs.
 - [x] Process plugins confined with bubblewrap (`kernel/confine.js`, probe, `confinement` in `/hello`); fail closed on request.
-- [ ] Plugin hosts under bwrap; proxy over a Unix socket so plugins with `net` get their own network namespace too (docs/SECURITY.md, Open gaps).
-- [ ] Verify telegram and gmail against the real APIs (tested against fake servers only); optional Gmail inbound polling.
-- [ ] Optional: a pattern allowlist for `bash` (for example `pytest *`), since grants match whole tools.
-- [ ] Style enforcement: deferred; `tests/style.test` stays outside `npm test` until then.
-- [ ] Browser e2e (`tests/e2e/run-ui.sh`) stops after the first scenario: the second `Send` click finds a hidden button. Pre-existing; the approval-card scenario passes on its own (`E2E_ONLY=always_allow`).
-
-## Open questions
-
-- [ ] Whether raw model thinking should be logged.
-- [ ] Default egress allowlist beyond pypi.org, files.pythonhosted.org and registry.npmjs.org (for example huggingface.co).
-- [ ] Notification channel to enable by default: Telegram, email or both (`notify` takes a sender; the channels live in the messaging repo).
 
 ## Decided
 
@@ -257,6 +248,9 @@ The harness repo ships only core plugins (platform, client, example). Applicatio
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-04 | Logging | Levels reclassified: folders in plugin dirs that are not plugins, unreadable configured plugin dirs, symlinks and egress refusals warn (with a hint when a folder's plugins sit one level down); broken manifests, enabled plugins that do not exist and plugins not loaded for dependency reasons are errors; each loaded plugin, operator grants and a start-up summary are info; llm per-request lines moved to debug (HTTP errors warn). Console output goes to stdout (`log.console`). Test: tests/logging.test.mjs. |
+| 2026-12-04 | Docs | `PLAN.md` split from this file: open work, pinned items and open questions live there; "Status" here keeps what is done. |
+| 2026-12-04 | UI | Side-pane tabs (`ui.panel`) and `ui.toolbar` buttons of plugins switched off in a chat are hidden there; `openPanel` refuses with a notice. Renderers and tool cards stay for old events. |
 | 2026-12-03 | Security | `config-dir:<key>` mount entries (the folder of a file setting; a bind-mounted file goes stale when an editor replaces it). Used by discovery 0.2.7 (`emacsExport`, `notesOrgFile`); trainer plugin 0.1.1 mounts `~/.aws` read-only, `config_dir`, `repo_dir`, optional `ssh_dir`. |
 | 2026-12-03 | Security | Folder access needs consent: `capabilities.fs` and `mounts` requests of process plugins and plugin hosts are granted only when listed in `plugins.approvedMounts` (or operator grants); `POST /config/mounts/:id`, `mounts` per plugin in `GET /config`, "Folder access" in the plugin card with Approve / Revoke and a header badge; `confinement.pending`. Tests in tests/confine.test.mjs, tests/fs-attach.test.mjs. |
 | 2026-12-03 | Security | `docs/SECURITY.md` (threat model, per-runtime limits, UI token, gaps). Process plugins run under bwrap (`kernel/confine.js`; `plugins.confine` mode `auto`/`bwrap`/`none`, per-plugin overrides, extra `ro`; manifest `"confine": "required"` and `"mounts": {"ro": ["config:<key>"]}`; probe with a canary; mounts of `/` or the data dir refused); `confinement` in `/hello` and the capability report; `initialize` gets `userHome` and `confinement`. Capability `blobs` with `blobs.put` / `begin` / `write` / `commit` / `abort` (streamed into `Blobs.writer()`), Python `put_blob` / `put_file`. New plugin `fs-attach`. Tests: tests/confine.test.mjs, tests/fs-attach.test.mjs. |

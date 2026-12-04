@@ -39,32 +39,79 @@ export const KERNEL_VERSION = JSON.parse(
 
 const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
 
+/** Folder names in a plugin dir that are never plugins and not worth a warning. */
+const IGNORED = /^(\.|node_modules$|__pycache__$|dist$)/
+
+/**
+ * A hint for a folder without plugin.json: where plugins one or two levels down are, so the user
+ * can point pluginDirs at the right folder (e.g. a repo whose plugins live in <repo>/plugins).
+ *
+ * @param {string} folder
+ * @returns {string}  "" or "; it has plugins in X: add that folder to pluginDirs instead"
+ */
+function nestedHint(folder) {
+  const parents = new Set()
+  const look = (dir, depth) => {
+    let ents = []
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of ents) {
+      if (!e.isDirectory() || IGNORED.test(e.name)) {
+        continue
+      }
+      const p = path.join(dir, e.name)
+      if (fs.existsSync(path.join(p, 'plugin.json'))) {
+        parents.add(dir)
+      } else if (depth < 2) {
+        look(p, depth + 1)
+      }
+    }
+  }
+  look(folder, 1)
+  const list = [...parents]
+  return list.length
+    ? `; it has plugins in ${list.join(', ')}: add ${list.length > 1 ? 'those folders' : 'that folder'} to pluginDirs instead`
+    : ''
+}
+
 /**
  * Scan plugin directories for folders containing plugin.json.
  * Broken manifests are returned under a "!<folder>" key so they can be shown as failed.
  *
  * @param {string[]} dirs
+ * @param {object} [log]  logger (warn: folders that are not plugins; error: broken manifests)
+ * @param {{optional?: string[]}} [o]  dirs that may be missing without a warning (the default one)
  * @returns {Map<string, object>} id -> manifest (with runtime, entry and dir filled in)
  */
-export function discover(dirs, log = null) {
+export function discover(dirs, log = null, { optional = [] } = {}) {
   const found = new Map()
   for (const dir of dirs) {
     let ents = []
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true })
     } catch (e) {
-      log?.debug('plugin dir unreadable, skipped', { dir, error: e.code || e.message })
+      const quiet = e.code === 'ENOENT' && optional.includes(dir)
+      log?.[quiet ? 'debug' : 'warn'](
+        `plugin dir skipped: cannot read ${dir} (${e.code || e.message})`,
+      )
       continue
     }
     log?.debug('scanning plugin dir', { dir, entries: ents.length })
     for (const e of ents) {
-      const mf = path.join(dir, e.name, 'plugin.json')
-      if (!e.isDirectory() || !fs.existsSync(mf)) {
-        if (e.isDirectory() || e.isSymbolicLink()) {
-          log?.debug('not a plugin (no plugin.json, or a symlink)', {
-            path: path.join(dir, e.name),
-          })
-        }
+      const sub = path.join(dir, e.name)
+      const mf = path.join(sub, 'plugin.json')
+      if (e.isSymbolicLink()) {
+        log?.warn(`not loaded: ${sub} is a symlink (plugin dirs do not follow symlinks)`)
+        continue
+      }
+      if (!e.isDirectory() || IGNORED.test(e.name)) {
+        continue
+      }
+      if (!fs.existsSync(mf)) {
+        log?.warn(`not a plugin: ${sub} has no plugin.json${nestedHint(sub)}`)
         continue
       }
       try {
@@ -91,7 +138,7 @@ export function discover(dirs, log = null) {
           dir: path.join(dir, e.name),
         })
       } catch (err) {
-        log?.debug('broken plugin manifest', { path: mf, error: err.message })
+        log?.error(`broken plugin manifest ${mf}: ${err.message}`)
         found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${err.message}` })
       }
     }
@@ -145,7 +192,9 @@ export async function loadPlugins(kernel) {
         .filter(Boolean)
     : cfg.enabled
   const log = kernel.log
-  const found = discover(kernel.pluginDirs, log)
+  const found = discover(kernel.pluginDirs, log, {
+    optional: kernel.defaultPluginDir ? [kernel.defaultPluginDir] : [],
+  })
   log.debug(`discovered plugins \n\t${[...found.keys()].join(',\n\t')}`)
   log.debug('enabled list', {
     from: enabledEnv
@@ -155,6 +204,14 @@ export async function loadPlugins(kernel) {
         : 'manifest defaults',
     enabled: enabledList || null,
   })
+
+  for (const id of enabledList || []) {
+    if (![...found.values()].some((m) => m.id === id)) {
+      log.error(
+        `enabled plugin "${id}" not found in any plugin dir (${kernel.pluginDirs.join(', ')})`,
+      )
+    }
+  }
 
   const todo = new Map()
   for (const [key, m] of found) {
@@ -187,7 +244,7 @@ export async function loadPlugins(kernel) {
       // operator grants extend the declaration explicitly (shown in GET /plugins/:id/capabilities)
       m.capabilities = mergeCaps(m.capabilities, grant)
       m.grants = grant
-      log.debug('operator grant applied', { id: m.id, grant })
+      log.info(`operator grant for "${m.id}" applied`, { grant })
     }
     try {
       m.mode = runtimeOf(kernel, m)
@@ -211,7 +268,7 @@ export async function loadPlugins(kernel) {
   for (const m of [...todo.values()]) {
     const problems = graph.check(m.id, enabledSet)
     if (problems.length) {
-      log.debug('dependency check failed', { id: m.id, problems })
+      log.error(`plugin "${m.id}" not loaded: ${problems.join('; ')}`)
       todo.delete(m.id)
       kernel.plugins.set(m.id, {
         manifest: m,
@@ -241,7 +298,9 @@ export async function loadPlugins(kernel) {
       )
       const missing = needs.filter((s) => !providers.has(s))
       if (missing.length) {
-        log.debug('missing required service', { id: m.id, missing })
+        log.error(
+          `plugin "${m.id}" not loaded: requires service "${missing[0]}" which no enabled plugin provides`,
+        )
         todo.delete(m.id)
         progress = true
         kernel.plugins.set(m.id, {
@@ -275,7 +334,9 @@ export async function loadPlugins(kernel) {
     }
   }
   for (const m of todo.values()) {
-    log.debug('never loaded (cycle or failed dependency)', { id: m.id })
+    log.error(
+      `plugin "${m.id}" not loaded: dependency cycle or failed dependency (${serviceNames(m).requires.join(', ')})`,
+    )
     kernel.plugins.set(m.id, {
       manifest: m,
       status: 'failed',
@@ -334,9 +395,8 @@ async function loadOne(kernel, m, config) {
       }
     }
     entry.status = 'loaded'
-    kernel.log.debug(`plugin "${m.id}" loaded`, {
+    kernel.log.info(`plugin "${m.id}"${m.version ? ' ' + m.version : ''} loaded`, {
       mode: entry.mode,
-      version: m.version,
       ms: Date.now() - t0,
     })
     const eff = kernel.effective.get(m.id)
@@ -347,7 +407,7 @@ async function loadOne(kernel, m, config) {
           redact(await (typeof eff === 'function' ? eff() : eff)),
         )
       } catch (e) {
-        kernel.log.debug(`plugin "${m.id}" effective config unavailable`, { error: e.message })
+        kernel.log.warn(`plugin "${m.id}" effective config unavailable: ${e.message}`)
       }
     }
   } catch (e) {
