@@ -79,7 +79,7 @@ A call with `unavailable: reason` is logged and refused with `reason` as the err
 Tier semantics, enforced in the dispatcher (a plugin cannot opt out):
 - `READ` runs unless a policy denies.
 - `ACT` runs unless a policy denies or asks for approval.
-- `APPROVE` **always** pauses for a human, whatever the policies say.
+- `APPROVE` **always** pauses for a human, whatever the policies say. A policy that returns `{approve: reason}` for it only replaces the generic reason shown on the card (the scheduler shows the next run times this way).
 
 ### Policy — `k.policy.add({ id, check })`
 `check({ session, call, spec, actor, kernel })` → `'allow'` | `{ deny: reason }` | `{ approve: reason }` (sync or async). Any `deny` wins; any `approve`

@@ -11,6 +11,15 @@ and try it.
 
 ## Next
 
+### Scheduler follow-ups
+- [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has
+      approved (needs a way for a plugin to read pending access requests; today the job fails at run
+      time with the plugin's own error).
+- [ ] Persist agent-loop's inject queue (a scheduled prompt queued behind a busy run is lost if the
+      kernel stops before it runs).
+- [ ] A "Scheduled" side panel (list, pause/resume, run now, removed jobs) next to `/schedules`.
+- [ ] Notify senders for `scheduler.failed` (a failed nightly job should reach the phone).
+
 ### Composer: editor and more commands
 - [ ] Composer on CodeMirror 6: markdown with highlighted fenced code, Shift-Enter, paste and drop
       ported from the textarea; its autocomplete takes over the `/` popup (`commands.js`

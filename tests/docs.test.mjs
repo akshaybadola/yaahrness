@@ -23,6 +23,7 @@ const ALL = [
   'echo-py',
   'notify',
   'guard',
+  'scheduler',
 ]
 /** Contents of a plugin's README. */
 const readme = (id) =>

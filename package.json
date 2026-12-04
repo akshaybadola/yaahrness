@@ -1,7 +1,7 @@
 {
   "name": "yaahrness: yet-another-agent-harness",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.4.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -19,6 +19,7 @@
     "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins')"
   },
   "dependencies": {
+    "croner": "^9.1.0",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
     "react": "^18.3.1",

@@ -48,7 +48,8 @@ export async function until(fn, ms = 5000, what = 'condition') {
  * `plugins` = ids to enable; the real plugins/, test fixtures and examples are all discoverable.
  *
  * @param {{plugins?: string[], config?: object, env?: object, stub?: boolean,
- *   pluginDirs?: string[]}} [options]  `pluginDirs`: extra plugin folders (plugins kept in other repos)
+ *   pluginDirs?: string[], home?: string}} [options]  `pluginDirs`: extra plugin folders (plugins kept
+ *   in other repos); `home`: reuse a harness home (to restart a kernel on the same data)
  *   stub=true puts tests/bin/podman first on PATH (no real containers)
  * @returns {Promise<{kernel: object, home: string, stubDir: string, base: string,
  *   api: Function, stubArgv: Function, close: Function}>}
@@ -59,8 +60,8 @@ export async function boot({
   env = {},
   stub = false,
   pluginDirs = [],
+  home = tmp(),
 } = {}) {
-  const home = tmp()
   const stubDir = tmp('stub-')
   const saved = {}
   /** Set (or delete) an environment variable, remembering the old value for close(). */

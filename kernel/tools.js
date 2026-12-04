@@ -238,7 +238,8 @@ export class Tools {
     }
 
     // ---- policy chain (+ the non-negotiable APPROVE tier, + ACT fails closed)
-    let approve = spec.tier === Tier.APPROVE ? `"${spec.name}" always needs approval` : null
+    const tierReason = spec.tier === Tier.APPROVE ? `"${spec.name}" always needs approval` : null
+    let approve = tierReason
     let allowed = false
     for (const p of this.policies) {
       let d
@@ -271,7 +272,9 @@ export class Tools {
           content: `Denied by policy "${p.id}": ${d.deny}`,
         })
       }
-      if (d && d.approve && !approve) {
+      // the first policy reason wins; it also replaces the APPROVE tier's generic one (the call
+      // still needs approval either way, the card just says more)
+      if (d && d.approve && (!approve || approve === tierReason)) {
         approve = d.approve
       }
       if (d && d.allow) {

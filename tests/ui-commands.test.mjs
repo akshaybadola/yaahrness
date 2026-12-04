@@ -125,6 +125,12 @@ test('completion: names, then arguments from the command', async () => {
     ['/mode ', '/model '],
   )
   assert.equal(names[1].keepOpen, true)
+  const p = await complete('/p', t, { api: {}, ui })
+  assert.ok(!p.some((x) => x.value === '/p:mode '), 'no plugin: twin of a short name')
+  assert.ok(
+    (await complete('/p:', t, { api: {}, ui })).some((x) => x.value === '/p:mode '),
+    'unless a colon is typed',
+  )
   assert.deepEqual(await complete('hello', t, { api: {}, ui }), [])
   assert.deepEqual(await complete('//mo', t, { api: {}, ui }), [])
   const models = await complete('/model gpt', t, { api: {}, ui })

@@ -8,7 +8,7 @@
     "llm": "^1.0.0"
   },
   "provides": {
-    "agent": "1.0.0"
+    "agent": "1.1.0"
   },
   "settings": {
     "fields": [

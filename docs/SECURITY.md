@@ -115,6 +115,20 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
 - Linux only. macOS (Seatbelt, `sandbox-exec`) and Windows (AppContainer, or WSL2 with bwrap) have
   no backend yet: there `auto` runs unconfined and `bwrap` / `"required"` refuse to start.
 
+### Scheduled jobs (scheduler plugin)
+
+| Protects | How |
+| --- | --- |
+| A job outliving a revoked permission | Jobs store what to do, never a permission: tools mode, policies, approvals, plugin switches, folder access and capabilities are checked at every run, as if typed then. A missing one fails the run (`scheduler.failed`, with the reason) |
+| An agent scheduling itself into unattended auto-run | `schedule_create` is APPROVE (the card shows the next run times); a job's `tools` can be `chat`, `ask` or `off`, never `auto` (a policy can make a run stricter, `approve`/`deny`, never looser) |
+| Unattended runs piling up waiting approvals | `on_approval`: `deny` (default for repeating tool jobs) aborts the call or stops the run; `timeout` gives up after a while; `wait` leaves the card for later and pings via notify |
+| Runaway schedules | minimum interval, jobs per chat, `max_runs`/`until` required for repeating agent jobs, chain depth (`maxChain`) for scheduled runs that schedule more |
+| Plugin actions without approval | only the user can schedule them; they run inside the registering plugin with its own capabilities and confinement |
+
+Does **not** protect against: a job the user created with `tools: chat` in a chat the user set to
+auto-run (that is the user's choice), or a plugin action that does something unsafe (register only
+what is safe to run unattended).
+
 ### Model sandbox
 
 Rootless Podman, one container per session, read-only root, no capabilities, resource limits,

@@ -702,6 +702,17 @@ export default {
         return { queued: runs.has(session) && queues.has(session), position }
       },
 
+      /**
+       * The settings a run in this session would use, with `patch` applied on top (the same layers
+       * as a message: plugin defaults < latest message < `agent-loop.settings` < patch). The
+       * scheduler uses it to run a job with `{tools: 'ask'}` or `{tools: 'off'}`.
+       *
+       * @param {string} session
+       * @param {object} [patch]  e.g. {tools: 'off'}
+       * @returns {object} full run settings (pass to wake or inject)
+       */
+      settings: (session, patch = {}) => settingsOf({ settings: patch }, session),
+
       /** Number of queued events (injects and user messages) for a session. */
       queued: (session) =>
         (queues.get(session)?.length || 0) + (userQueues.get(session)?.length || 0),

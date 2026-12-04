@@ -194,7 +194,12 @@ export async function complete(text, commands, ctx) {
     const out = []
     for (const n of names) {
       const cmd = commands[n]
-      // one row per command unless the typed text only matches an alias or the plugin: form
+      // `plugin:name` only when typed with a colon or when the short name belongs to another command
+      const short = n.includes(':') ? n.split(':')[1] : null
+      if (short && !q.includes(':') && commands[short] === cmd) {
+        continue
+      }
+      // one row per command unless the typed text only matches an alias
       if (seen.has(cmd) && !n.startsWith(q)) {
         continue
       }

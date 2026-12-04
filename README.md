@@ -18,6 +18,7 @@ Core plugins (`plugins/`):
 | `sandbox-git` | git repos in and out of the sandbox: import a branch, export the agent's work as a reviewed bundle/patch, you apply it as a new branch |
 | `guard` | budgets and approval modes |
 | `notify` | notifications and questions to the user |
+| `scheduler` | jobs in a chat at a set time, after a delay or repeatedly (every N, cron): a prompt, a wake, a tool call or a plugin action; `/schedule`, `schedule_create` (always asks); missed runs, archived and deleted chats handled and logged; jobs carry no permissions of their own (off by default) |
 | `trajectory` | any session as a timeline at `/api/trajectory/` |
 | `ui-web` | the React web UI (chats, archive, side panels, settings) |
 

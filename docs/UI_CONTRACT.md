@@ -53,7 +53,7 @@ A module that throws shows a one-line error in its place.
 | `theme(name)` | a CSS variable of the app theme, e.g. `theme('muted')` |
 
 ### Slash commands
-Typing `/` in the composer opens a popup of commands (↑/↓, Tab picks, Enter picks or runs, Escape closes). A command runs in the browser and is never sent to the model; images and uploads stay in the box. `//text` sends `/text` as a message; an unknown `/name` stays in the box with a notice. Built-ins (`web/src/builtins.js`): `/help`, `/new` (`/clear`), `/fork`, `/title`, `/archive`, `/export`, `/model`, `/effort`, `/tools`, `/plugins`, `/compact`, `/context`, `/cost`, `/retry`, `/regen`, `/stop`, `/now`, `/upload`, `/approve`, `/deny`. Example plugin command: `plugins/sandbox-git/ui/command.js` (`/repos`).
+Typing `/` in the composer opens a popup of commands (↑/↓, Tab picks, Enter picks or runs, Escape closes). A command runs in the browser and is never sent to the model; images and uploads stay in the box. `//text` sends `/text` as a message; an unknown `/name` stays in the box with a notice. Built-ins (`web/src/builtins.js`): `/help`, `/new` (`/clear`), `/fork`, `/title`, `/archive`, `/export`, `/model`, `/effort`, `/tools`, `/plugins`, `/compact`, `/context`, `/cost`, `/retry`, `/regen`, `/stop`, `/now`, `/upload`, `/approve`, `/deny`. Example plugin commands: `plugins/sandbox-git/ui/command.js` (`/repos`), `plugins/scheduler/ui/cmd-*.js` (`/schedule`, `/schedules`, `/unschedule`, with argument completion).
 
 Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
 
