@@ -13,6 +13,7 @@
  *   applyEnvFile('/home/me/harness-data')                        // file values into process.env
  */
 import fs from 'node:fs'
+import { defaultConfigPath } from './configfile.js'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -330,7 +331,7 @@ export function resolveLocations(root, home) {
   } catch {
     /* none yet */
   }
-  const defaults = { config: path.join(root, 'harness.config.json'), env: envFilePath(home) }
+  const defaults = { config: defaultConfigPath(root), env: envFilePath(home) }
   const out = {}
   for (const [key, name] of Object.entries(LOCATION_VARS)) {
     const shell = SHELL_ENV[name]

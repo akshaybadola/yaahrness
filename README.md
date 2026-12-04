@@ -72,7 +72,7 @@ Deleting a chat deletes its log and workspace; archiving keeps both (the contain
 Old browser-stored chats are offered for import on first load.
 
 ## Configuration
-`harness.config.json` (copy `harness.config.example.json`): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`, e.g.
+`harness.config.yaml` (copy `harness.config.example.yaml`; `harness.config.json` still works, and `npm run config:yaml` converts it): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`, e.g.
 ```json
 { "plugins": { "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "sandbox-git", "ui-web"],
                "config": { "sandbox-podman": { "mountRoots": [{ "name": "data", "path": "/mnt/data" }] },

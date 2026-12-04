@@ -12,7 +12,8 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.js'
 import { applyEnvFile, resolveLocations } from './settings.js'
-import { env, readJsonFile } from './util.js'
+import { env } from './util.js'
+import { readConfig } from './configfile.js'
 
 /**
  * Create the host and start the first kernel.
@@ -41,7 +42,7 @@ export async function createHost({ root = process.cwd(), home } = {}) {
       host.configPath = where.config.path
       host.envPath = where.env.path
       applyEnvFile(host.envPath)
-      const config = readJsonFile(host.configPath, {})
+      const config = readConfig(host.configPath, {})
       host.kernel = await createKernel({
         root,
         home,

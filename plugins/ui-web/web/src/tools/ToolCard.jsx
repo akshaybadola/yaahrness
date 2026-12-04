@@ -56,20 +56,26 @@ const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0
  * @param {{files: {path: string, mime?: string, size: number}[], chatId: string}} props
  */
 function Files({ files, chatId }) {
+  // only well-formed entries ({path: string}); other tools' `data.files` can be anything
+  const ok = files.filter((f) => f && typeof f.path === 'string' && f.path)
+  if (!ok.length) {
+    return null
+  }
   return (
     <div className="tool-files">
-      {files.map((f) => {
+      {ok.map((f, i) => {
+        const key = `${i}:${f.path}` // index too: the same path can appear twice
         const url = fileUrl(chatId, f.path)
         if (f.mime?.startsWith('image/')) {
           return (
-            <a key={f.path} href={url} target="_blank" rel="noreferrer" title={f.path}>
+            <a key={key} href={url} target="_blank" rel="noreferrer" title={f.path}>
               <img src={url} alt={f.path} loading="lazy" />
             </a>
           )
         }
         if (f.mime === 'text/html') {
           return (
-            <div key={f.path} className="preview">
+            <div key={key} className="preview">
               <div className="preview-head">
                 <span>{f.path}</span>
                 <a href={url} target="_blank" rel="noreferrer">
@@ -87,7 +93,7 @@ function Files({ files, chatId }) {
           )
         }
         return (
-          <a key={f.path} className="file" href={url} target="_blank" rel="noreferrer">
+          <a key={key} className="file" href={url} target="_blank" rel="noreferrer">
             📄 {f.path} <span>({kb(f.size)})</span>
           </a>
         )

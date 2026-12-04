@@ -12,6 +12,7 @@ import path from 'node:path'
 import { compileRoute } from './router.js'
 import { ID_RE, SHA_RE } from './log.js'
 import { env, fail, readJsonFile, sendJson, validateArgs } from './util.js'
+import { readConfig, writeConfig } from './configfile.js'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
 import { KERNEL_VERSION, runtimeOf } from './plugins.js'
 import {
@@ -835,7 +836,7 @@ function readConfigFile(k) {
       status: 409,
     })
   }
-  return readJsonFile(k.configPath, {})
+  return readConfig(k.configPath, {})
 }
 
 /**
@@ -845,7 +846,7 @@ function readConfigFile(k) {
  * @param {object} data
  */
 function writeConfigFile(k, data, restart = true) {
-  writeJsonAtomic(k.configPath, data)
+  writeConfig(k.configPath, data)
   if (k.host && restart) {
     k.host.restartNeeded = true
   }
@@ -896,7 +897,7 @@ async function applyLive(k, p, fields, current, next) {
  * @returns {object}
  */
 function configView(k) {
-  const file = k.configPath ? readJsonFile(k.configPath, {}) : k.config
+  const file = k.configPath ? readConfig(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
   const envFields = KERNEL_ENV.map((f) => ({ ...f, plugin: 'kernel', section: f.group }))
   const graph = graphOf(k)

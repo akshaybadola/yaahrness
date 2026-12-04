@@ -14,7 +14,8 @@ import { EventEmitter } from 'node:events'
 import { SessionStore, Blobs } from './log.js'
 import { Tools } from './tools.js'
 import { checkRequest, newToken, tokenMatches } from './guard.js'
-import { env, fail, readJson, readJsonFile } from './util.js'
+import { env, fail, readJson } from './util.js'
+import { defaultConfigPath, readConfig } from './configfile.js'
 import { loadPlugins } from './plugins.js'
 import { envFilePath } from './settings.js'
 import { coreRoutes } from './routes.js'
@@ -54,7 +55,7 @@ const RESERVED = new Set([
  *   envPath = the env file (default `<home>/harness.env`)
  *   host = the kernel host (kernel/host.js), which can restart the kernel
  *   root = project directory, home = data directory (default `<root>/harness-data` or $HARNESS_HOME),
- *   config = contents of harness.config.json (read from root when omitted)
+ *   config = contents of the config file (harness.config.yaml or .json in root when omitted)
  * @returns {Promise<Kernel>}
  */
 export async function createKernel({
@@ -69,7 +70,7 @@ export async function createKernel({
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  config ||= readJsonFile(path.join(root, 'harness.config.json'), {})
+  config ||= readConfig(defaultConfigPath(root), {})
   const k = new Kernel({ root, home, config, pluginDirs })
   k.configPath = configPath || null
   k.envPath = envPath || envFilePath(home)

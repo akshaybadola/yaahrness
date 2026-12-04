@@ -95,20 +95,18 @@ aside {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
 }
 .list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
 .item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 8px;
+  padding: 2px 4px;
   border-radius: 8px;
   cursor: pointer;
 }

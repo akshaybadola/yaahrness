@@ -1,7 +1,7 @@
 {
   "name": "yaahrness: yet-another-agent-harness",
   "private": true,
-  "version": "0.4.9",
+  "version": "0.4.10",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,7 @@
     "sandbox:build": "bash scripts/sandbox-build.sh",
     "test": "REPO=$PWD node --test tests/*.test.mjs",
     "start": "node kernel/serve.js",
+    "config:yaml": "node scripts/config-to-yaml.mjs",
     "sandbox:check": "bash scripts/sandbox-check.sh",
     "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs",
     "lint:style": "REPO=$PWD node --test tests/style.test",
@@ -31,7 +32,8 @@
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
     "semver": "^7.8.6",
-    "undici": "^7.30.2"
+    "undici": "^7.30.2",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
