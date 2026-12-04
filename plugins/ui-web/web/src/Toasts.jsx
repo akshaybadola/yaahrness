@@ -1,15 +1,16 @@
 /**
  * Toasts for notifications (`notify` events) in any session, from the global feed
  * (`GET /api/stream`), bottom right. Info and warn toasts fade after a while, critical ones and
- * `ask_user` questions stay until closed. Clicking a toast opens its chat. Toasts are not shown
- * for a notification in the chat that is open and visible (its banner is already on screen).
+ * `ask_user` questions stay until closed. Clicking a toast opens its chat. A notification in the
+ * chat that is open and visible toasts only when it is critical or the browser setting "toast
+ * notifications from the open chat too" is on (`shouldShow`).
  *
  * Example:
  *   <Toasts activeId={activeId} onOpenSession={setActiveId} />
  */
 import { useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
-import { pushToast, toastFor } from './toasts.js'
+import { pushToast, shouldShow, toastAlways, toastFor } from './toasts.js'
 
 /**
  * @param {{activeId: string|null, onOpenSession: (id: string) => void}} props
@@ -37,7 +38,12 @@ export default function Toasts({ activeId, onOpenSession }) {
         return
       }
       const t = toastFor(ping)
-      if (!t || (t.session === active.current && document.visibilityState === 'visible')) {
+      const where = {
+        activeId: active.current,
+        visible: document.visibilityState === 'visible',
+        always: toastAlways(),
+      }
+      if (!shouldShow(t, where)) {
         return
       }
       setToasts((l) => pushToast(l, t))

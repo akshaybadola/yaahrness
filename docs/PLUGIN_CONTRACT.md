@@ -47,7 +47,7 @@ errors as they are (their cause chain and a hint are written). Lines go to stder
 | `read(session, {since, kinds})` | this session's **own** events |
 | `readAll(session)` | events along the branch (a fork's inherited prefix + its own) |
 | `latest(session, kind)` | newest event of a kind, or `null` |
-| `create({title})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management |
+| `create({title, meta?})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management. `meta: {feed: true}` makes a **feed**: a session plugins write to (event streams, notifications) that the UI lists apart from chats, without a composer. A `meta` event `{feed: true\|false}` changes it later (needs `events.append` `meta`); `list()` entries carry `feed` |
 | `blobs.put(bufOrString)`, `.get(sha)`, `.getText(sha)`, `.putDataUrl(url)`, `.getDataUrl({blob,mime})` | content-addressed blob store (large outputs, images). In a plugin host `put`, `get`, `getText` and `has` return Promises (capability `blobs`): write `await k.log.blobs.put(…)` and it works in both runtimes |
 
 Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`, `myplugin.thing`). Core kinds are listed in EVENTS.md.

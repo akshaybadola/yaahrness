@@ -1,6 +1,6 @@
 {
   "id": "notify",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Notifications: the notify service and tool. Logs notify events, emits them live and hands them to registered senders (Telegram, email... plug in with addSender).",
   "runtime": "node",
   "entry": "index.js",
@@ -26,7 +26,8 @@
       "append": [
         "notify",
         "notify.question",
-        "notify.answer"
+        "notify.answer",
+        "meta"
       ],
       "subscribe": [
         "notify.answer"

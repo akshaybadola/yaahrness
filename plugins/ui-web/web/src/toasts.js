@@ -12,6 +12,48 @@
 /** How long a toast stays, by level; 0 = until dismissed. */
 export const TTL_MS = { info: 6000, warn: 10000, critical: 0 }
 
+/** localStorage key: toast notifications from the open chat too ('1'). */
+export const TOAST_ALWAYS_KEY = 'harness.toasts.always'
+
+/** Whether this browser wants toasts from the open chat too. */
+export function toastAlways() {
+  try {
+    return localStorage.getItem(TOAST_ALWAYS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Remember the open-chat toast preference in this browser.
+ *
+ * @param {boolean} on
+ */
+export function setToastAlways(on) {
+  try {
+    localStorage.setItem(TOAST_ALWAYS_KEY, on ? '1' : '0')
+  } catch {
+    // storage unavailable: the default applies
+  }
+}
+
+/**
+ * Whether a toast is shown, given where the user is. A notification in the chat that is open
+ * and visible is already on screen (its card), so it toasts only when it is critical or the
+ * browser asks for toasts from the open chat too.
+ *
+ * @param {object} toast  from toastFor
+ * @param {{activeId: string|null, visible: boolean, always?: boolean}} where
+ * @returns {boolean}
+ */
+export function shouldShow(toast, { activeId, visible, always = false }) {
+  if (!toast) {
+    return false
+  }
+  const here = visible && toast.session === activeId
+  return !here || always || toast.level === 'critical'
+}
+
 /** Most toasts shown at once (oldest dropped). */
 export const MAX_TOASTS = 5
 

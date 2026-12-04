@@ -230,6 +230,19 @@ export class Session {
     }
     return this.header?.payload?.title || 'New chat'
   }
+  /**
+   * A feed: a session plugins write to (event streams, notifications), not a chat. The newest
+   * `meta` event with a boolean `feed` decides, else the header's (`create({meta: {feed: true}})`).
+   */
+  get feed() {
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const e = this.events[i]
+      if (e.kind === 'meta' && typeof e.payload?.feed === 'boolean') {
+        return e.payload.feed
+      }
+    }
+    return this.header?.payload?.feed === true
+  }
 
   /**
    * Append one event: a single line, written and fsync'd, never rewritten.
@@ -408,7 +421,7 @@ export class SessionStore extends EventEmitter {
   /**
    * Summaries of all sessions, newest activity first.
    *
-   * @returns {{id: string, title: string, created: number, updated: number, lastSeq: number, fork: object|null}[]}
+   * @returns {{id: string, title: string, created: number, updated: number, lastSeq: number, fork: object|null, feed: boolean}[]}
    */
   list() {
     return [...this.sessions.values()]
@@ -419,6 +432,7 @@ export class SessionStore extends EventEmitter {
         updated: s.events.at(-1)?.ts ?? 0,
         lastSeq: s.lastSeq,
         fork: s.fork,
+        feed: s.feed,
       }))
       .sort((a, b) => b.updated - a.updated)
   }

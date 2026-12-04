@@ -111,6 +111,22 @@ Estimate: about 1 h agent; review plus a browser check.
 - [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user
       machine.
 
+### Sandbox console (generic) and terminals
+- [ ] Move `sandbox-console` from the trainer repo into `plugins/`, on the `sandbox` service only.
+      Contract: `capabilities().console: 'pty'|'pipe'|'exec'` and optional
+      `sandbox.pty?(session, {argv, cols, rows, env, cwd})` → `{id, write, resize, kill, onData,
+      onExit}`. The page picks its UI from it: xterm.js for `pty`, the command box for `pipe` and
+      `exec` (`exec` keeps cwd/env with a wrapper). Opening a terminal is one dispatched tool call
+      (auto-allowed in the console's session); input lines and capped, coalesced output are logged
+      (`console_input`, `console_output`). `/sh <cmd>` in the composer = `exec` in the chat's sandbox.
+- [ ] sandbox-podman `pty`: node-pty (optional dependency, installed by a script) around
+      `podman exec -it`; fallback `script -qfc` + `stty` for resize.
+- [ ] Kernel streaming for terminals: `k.http.ws(path, onConn)` (WebSocket upgrade in serve.js)
+      and its relay to plugin hosts (routes in hosts are buffered today).
+- [ ] trainer: a `sandbox` service adapter over `trainer_sandbox_*` (`console: 'exec'`); `pty` on
+      the VM is possible later (wrapper `--pty` mode, service WebSocket), not forbidden by its
+      principle 4 (no shell *outside* the sandbox unit).
+
 ### Plugin runtimes
 - [ ] Python helper: ordered output callbacks for `sandbox.spawn` (callbacks run in a thread
       each today), so process plugins can hold a sandbox process as easily as Node ones.

@@ -1770,3 +1770,23 @@ label.check .hint {
   max-height: 8em;
   overflow: hidden;
 }
+
+/* ---- feeds: plugin-written sessions listed apart from chats */
+aside .feeds {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+aside .feeds > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 8px;
+  user-select: none;
+}
+.feed-note {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--border);
+}

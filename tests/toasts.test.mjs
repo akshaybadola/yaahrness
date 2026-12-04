@@ -10,7 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
 import { brief } from '../kernel/routes.js'
-import { MAX_TOASTS, pushToast, toastFor } from '../plugins/ui-web/web/src/toasts.js'
+import { MAX_TOASTS, pushToast, shouldShow, toastFor } from '../plugins/ui-web/web/src/toasts.js'
 
 test('brief: only notify events, texts capped, qid and session kept', () => {
   assert.deepEqual(brief({ kind: 'user', payload: { content: 'x' } }), {})
@@ -124,4 +124,15 @@ test('global feed: notify events carry the brief', async () => {
     ctl.abort()
     await b.close()
   }
+})
+
+test('shouldShow: open, visible chat only for critical or when asked; elsewhere always', () => {
+  const warn = { session: 's1', level: 'warn' }
+  const crit = { session: 's1', level: 'critical' }
+  assert.equal(shouldShow(warn, { activeId: 's1', visible: true }), false)
+  assert.equal(shouldShow(warn, { activeId: 's1', visible: true, always: true }), true)
+  assert.equal(shouldShow(crit, { activeId: 's1', visible: true }), true)
+  assert.equal(shouldShow(warn, { activeId: 's1', visible: false }), true) // tab hidden
+  assert.equal(shouldShow(warn, { activeId: 's2', visible: true }), true)
+  assert.equal(shouldShow(null, { activeId: 's2', visible: true }), false)
 })

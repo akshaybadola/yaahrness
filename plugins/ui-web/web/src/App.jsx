@@ -12,6 +12,7 @@ import * as api from './api.js'
 import ConfigEditor from './config/ConfigEditor.jsx'
 import Requests from './Requests.jsx'
 import Toasts from './Toasts.jsx'
+import { setToastAlways, toastAlways } from './toasts.js'
 import { fold, usageStats } from './events.js'
 import { useSession } from './session.js'
 
@@ -213,6 +214,9 @@ function mergeSettings(s) {
 }
 
 /** Settings remembered per session (sent as `agent-loop.settings` / stored with each message). */
+/** localStorage key: whether the sidebar's Feeds group is open. */
+const FEEDS_OPEN_KEY = 'harness.feeds.open'
+
 const SESSION_KEYS = ['provider', 'model', 'effort', 'temperature', 'tools', 'systemPrompt']
 
 /**
@@ -1316,6 +1320,24 @@ const ENV_HINT = {
  *
  * @param {object} props
  */
+/** Browser setting: toasts for notifications from the open chat too. */
+function ToastSetting() {
+  const [on, setOn] = useState(toastAlways)
+  return (
+    <label className="checkbox">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(e) => {
+          setToastAlways(e.target.checked)
+          setOn(e.target.checked)
+        }}
+      />{' '}
+      Toast notifications from the open chat too (critical ones always toast)
+    </label>
+  )
+}
+
 function LlmBrowserSettings({ settings, onChange, config, configError }) {
   const p = settings.provider
   const c = config?.[p]
@@ -1367,6 +1389,8 @@ function LlmBrowserSettings({ settings, onChange, config, configError }) {
           (services.ai.azure.com/anthropic). Edit them below, then restart. Chats are stored on the
           server as append-only event logs (harness-data/sessions).
         </p>
+        <ToastSetting />
+
         <p className="hint">These settings are kept in this browser.</p>
       </div>
     </fieldset>
@@ -1412,9 +1436,27 @@ export default function App() {
   const [helloError, setHelloError] = useState('')
   const [sessions, setSessions] = useState([])
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  // feeds (sessions plugins write to: event streams, notifications) are listed apart from chats
+  const chats = useMemo(() => sessions.filter((s) => !s.feed), [sessions])
+  const feeds = useMemo(() => sessions.filter((s) => s.feed), [sessions])
+  const [feedsOpen, setFeedsOpen] = useState(() => {
+    try {
+      return localStorage.getItem(FEEDS_OPEN_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(FEEDS_OPEN_KEY, feedsOpen ? '1' : '0')
+    } catch {
+      // storage unavailable: the group just starts collapsed
+    }
+  }, [feedsOpen])
   const autoPicked = useRef(false)
   const created = useRef(new Set()) // ids created here that the list may not show yet
   const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
+  const activeFeed = feeds.some((s) => s.id === activeId)
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   // browser defaults = what the last change was; new chats start from them
@@ -1548,6 +1590,12 @@ export default function App() {
       sendRef.current(text, images, meta, { interrupt }),
     [],
   )
+  /** Host API openChat(id): switch to a chat or feed the kernel has (ignored otherwise). */
+  const openChat = useCallback((id) => {
+    if (typeof id === 'string' && id) {
+      setActiveId(id)
+    }
+  }, [])
   const extValue = useMemo(
     () => ({
       ...ext,
@@ -1562,9 +1610,10 @@ export default function App() {
           composer,
           openSettings,
           sendMessage,
+          openChat,
         }),
     }),
-    [ext, openPanel, closePanel, savePanelState, composer, openSettings, sendMessage],
+    [ext, openPanel, closePanel, savePanelState, composer, openSettings, sendMessage, openChat],
   )
   /**
    * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
@@ -2230,6 +2279,61 @@ export default function App() {
     }
   }
 
+  /** One chat or feed in the sidebar list. */
+  const sessionItem = (s) => (
+    <div
+      key={s.id}
+      className={`item ${s.id === activeId ? 'active' : ''}`}
+      onClick={() => {
+        // runs live on the server: switching chats never stops one
+        setActiveId(s.id)
+        setSidebar(false)
+      }}
+    >
+      <span className="title">
+        {s.fork ? '⑂ ' : ''}
+        <EditableTitle
+          title={s.title}
+          editing={renaming === s.id}
+          onDone={() => setRenaming(null)}
+          onSave={(t) => renameChat(s.id, t)}
+          hint="Double-click (or ✎) to rename"
+          onDoubleClick
+        />
+      </span>
+      <button
+        className="ghost rename"
+        onClick={(e) => {
+          e.stopPropagation()
+          setRenaming(s.id)
+        }}
+        title="Rename"
+      >
+        ✎
+      </button>
+      <button
+        className="ghost"
+        onClick={(e) => {
+          e.stopPropagation()
+          archiveChat(s.id)
+        }}
+        title="Archive (restore it from Archived below)"
+      >
+        ⤓
+      </button>
+      <button
+        className="ghost"
+        onClick={(e) => {
+          e.stopPropagation()
+          deleteChat(s.id)
+        }}
+        title="Delete"
+      >
+        ✕
+      </button>
+    </div>
+  )
+
   return (
     <ExtContext.Provider value={extValue}>
       <div
@@ -2303,59 +2407,19 @@ export default function App() {
             onNotice={setNotice}
           />
           <div className="list" hidden={!!results}>
-            {sessions.map((s) => (
-              <div
-                key={s.id}
-                className={`item ${s.id === activeId ? 'active' : ''}`}
-                onClick={() => {
-                  // runs live on the server: switching chats never stops one
-                  setActiveId(s.id)
-                  setSidebar(false)
-                }}
+            {chats.map((s) => sessionItem(s))}
+            {feeds.length > 0 && (
+              <details
+                className="feeds"
+                open={feedsOpen}
+                onToggle={(e) => setFeedsOpen(e.currentTarget.open)}
               >
-                <span className="title">
-                  {s.fork ? '⑂ ' : ''}
-                  <EditableTitle
-                    title={s.title}
-                    editing={renaming === s.id}
-                    onDone={() => setRenaming(null)}
-                    onSave={(t) => renameChat(s.id, t)}
-                    hint="Double-click (or ✎) to rename"
-                    onDoubleClick
-                  />
-                </span>
-                <button
-                  className="ghost rename"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setRenaming(s.id)
-                  }}
-                  title="Rename"
-                >
-                  ✎
-                </button>
-                <button
-                  className="ghost"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    archiveChat(s.id)
-                  }}
-                  title="Archive (restore it from Archived below)"
-                >
-                  ⤓
-                </button>
-                <button
-                  className="ghost"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    deleteChat(s.id)
-                  }}
-                  title="Delete"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+                <summary title="Sessions plugins write to (event streams, notifications); not chats">
+                  Feeds ({feeds.length})
+                </summary>
+                {feeds.map((s) => sessionItem(s))}
+              </details>
+            )}
           </div>
           <div className="foot">
             <SessionPlugins
@@ -2567,33 +2631,40 @@ export default function App() {
               ))}
             </div>
           )}
-          {agentAvailable && (
+          {agentAvailable && !activeFeed && (
             <StatsBar stats={stats} session={activeId} running={running} onNotice={setNotice} />
           )}
-          <Composer
-            toolbar={toolbar}
-            onToolbar={runToolbar}
-            streaming={running}
-            prefill={prefillValue}
-            onSend={send}
-            onStop={onStop}
-            models={models}
-            model={model}
-            onModel={(m) =>
-              setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } }))
-            }
-            effort={settings.effort}
-            onEffort={(e) => setSettings((s) => ({ ...s, effort: e }))}
-            tools={settings.tools}
-            onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
-            toolsAvailable={toolsAvailable}
-            onUpload={async (file) => api.uploadFile(await ensureSession(), file)}
-            onCommand={onCommand}
-            onComplete={onComplete}
-            pickerRef={pickerRef}
-            output={cmdOut}
-            onCloseOutput={closeCmdOut}
-          />
+          {activeFeed ? (
+            <div className="feed-note">
+              A feed: plugins write here (event streams, notifications). Nothing typed here would
+              reach an agent, so there is no message box. Open a chat to ask about it.
+            </div>
+          ) : (
+            <Composer
+              toolbar={toolbar}
+              onToolbar={runToolbar}
+              streaming={running}
+              prefill={prefillValue}
+              onSend={send}
+              onStop={onStop}
+              models={models}
+              model={model}
+              onModel={(m) =>
+                setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } }))
+              }
+              effort={settings.effort}
+              onEffort={(e) => setSettings((s) => ({ ...s, effort: e }))}
+              tools={settings.tools}
+              onTools={(t) => setSettings((s) => ({ ...s, tools: t }))}
+              toolsAvailable={toolsAvailable}
+              onUpload={async (file) => api.uploadFile(await ensureSession(), file)}
+              onCommand={onCommand}
+              onComplete={onComplete}
+              pickerRef={pickerRef}
+              output={cmdOut}
+              onCloseOutput={closeCmdOut}
+            />
+          )}
         </main>
 
         {tabs.length > 0 && (

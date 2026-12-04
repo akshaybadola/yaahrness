@@ -56,7 +56,7 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 |---|---|---|---|
 | `log.append` | request | `{session, kind, payload, actor?}` | the stored event |
 | `log.read` / `log.readAll` / `log.latest` | request | `{session, since?, kinds?}` / `{session}` / `{session, kind}` | events / event / null |
-| `session.list` / `session.create` | request | `{}` / `{title?}` | list / `{id}` |
+| `session.list` / `session.create` | request | `{}` / `{title?, feed?}` (`feed: true`: a feed session, not a chat) | list (with `feed`) / `{id}` |
 | `events.emit` | request | `{session, type, data}` | null (ephemeral event) |
 | `tools.list` / `tools.dispatch` | request | `{}` / `{session, call:{id,name,args}}` | tools / the logged `tool_result` payload |
 | `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `"permissions": ["llm"]` in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |

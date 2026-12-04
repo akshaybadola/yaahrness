@@ -53,6 +53,38 @@ export function fold(events, live = {}, ext = new Set()) {
       return undefined
     }
   }
+  /**
+   * A plugin block for an event its renderer draws. With a `foldKey`, the block collects
+   * `related` events (kinds in `also`). With `merge` on the contribution, a later event of the
+   * same kind and key joins the existing block instead of adding one: the block's `event` becomes
+   * the newest, `related` keeps all of them in order, and the block moves to the newest position.
+   */
+  const at = new Map() // plugin block -> its index in out (for merges)
+  const pluginBlock = (e) => {
+    const r = renderers[e.kind]
+    const mod = r?.mod
+    const key = keyOf(mod, e)
+    const prev = key !== undefined && r?.merge ? groups.get(mod)?.get(key) : undefined
+    if (prev && prev.kind === e.kind) {
+      out[at.get(prev)] = null // moved to the end below (holes removed before returning)
+      at.set(prev, out.length)
+      prev.event = e
+      prev.seq = e.seq
+      prev.related.push(e)
+      out.push(prev)
+      return
+    }
+    const block = { id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e }
+    if (key !== undefined) {
+      block.related = r?.merge ? [e] : []
+      if (!groups.has(mod)) {
+        groups.set(mod, new Map())
+      }
+      groups.get(mod).set(key, block)
+    }
+    at.set(block, out.length)
+    out.push(block)
+  }
   /** Image reference (data URL string or stored blob) -> URL. */
   const img = (x) => (typeof x === 'string' ? x : blobUrl(x))
   for (const e of events) {
@@ -144,6 +176,10 @@ export function fold(events, live = {}, ext = new Set()) {
         if (p.data?.qid && rendererKinds.has('notify.question')) {
           break // an ask_user question: its own card shows it
         }
+        if (rendererKinds.has('notify')) {
+          pluginBlock(e) // the notify plugin's card (level, time, source, links)
+          break
+        }
       // falls through
       case 'inject':
         out.push({
@@ -164,17 +200,7 @@ export function fold(events, live = {}, ext = new Set()) {
         break
       default:
         if (rendererKinds.has(e.kind)) {
-          const block = { id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e }
-          const mod = renderers[e.kind]?.mod
-          const key = keyOf(mod, e)
-          if (key !== undefined) {
-            block.related = []
-            if (!groups.has(mod)) {
-              groups.set(mod, new Map())
-            }
-            groups.get(mod).set(key, block)
-          }
-          out.push(block)
+          pluginBlock(e)
         } else if (attach[e.kind]) {
           const block = groups.get(attach[e.kind])?.get(keyOf(attach[e.kind], e))
           if (block) {
@@ -186,6 +212,16 @@ export function fold(events, live = {}, ext = new Set()) {
           m.related = [...(m.related || []), e]
         }
     }
+  }
+  // merged plugin blocks left holes where they used to be
+  if (out.includes(null)) {
+    let j = 0
+    for (const m of out) {
+      if (m !== null) {
+        out[j++] = m
+      }
+    }
+    out.length = j
   }
   // live (ephemeral) overlays
   for (const [callId, o] of Object.entries(live.progress || {})) {

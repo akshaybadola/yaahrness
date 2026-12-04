@@ -20,7 +20,7 @@ Modules are plain ES modules (no framework, no build step). The UI loads every c
 
 | point | data | where it shows | module ctx |
 |---|---|---|---|
-| `ui.renderer` | `{kind, module, also?}` | one chat block per event of `kind`. Kinds in `also` attach to an existing block whose module `foldKey(event)` returns the same key (e.g. `notify.answer` onto its `notify.question`) | `{event, related, session, api}` |
+| `ui.renderer` | `{kind, module, also?, merge?}` | one chat block per event of `kind`. Kinds in `also` attach to an existing block whose module `foldKey(event)` returns the same key (e.g. `notify.answer` onto its `notify.question`). `merge: true`: a later event of the same `kind` with the same `foldKey` joins the existing block instead of adding one: `ctx.event` is the newest, `ctx.related` all of them in order (plus `also` kinds), and the block moves to the newest position (a status card updated in place, a run's metrics in one card). Events whose `foldKey` is `undefined` stay separate blocks. A renderer for `notify` replaces the built-in banner (the notify plugin ships one) | `{event, related, session, api}` |
 | `ui.panel` | `{id, title, icon?, order?, module}` | a tab in the side pane. Every registered panel has a tab (sorted by `order`, then registration), except in a chat where its plugin is switched off (Plugins in the sidebar, `agent-loop.plugins`): then its tab and its `ui.toolbar` buttons are hidden and `openPanel` refuses with a notice. Renderers and tool cards stay, so earlier events still display. Mounted the first time its tab is shown, then kept mounted (also while the pane is collapsed); remounted per chat. **Must handle `props = {}`** (nothing opened yet). Props must be JSON. | `{session, props, api}` |
 | `ui.toolcard` | `{tools: [name], module}` | inside the tool cards of those tools. Plugin events with `payload.call_id` of that call arrive in `related` (e.g. `sandbox-files.change`) | `{call, related, session, api}` |
 | `ui.toolbar` | `{id, title, label?, icon?, panel?, module?}` | a button in the composer bar showing `icon` + `label` (default `title`; the text always shows, since emoji need an emoji font): opens `panel`, or calls the module's `run(ctx)` | `{api}` |
@@ -45,6 +45,7 @@ A module that throws shows a one-line error in its place.
 | `fetch(path, init?)` | `fetch` with the API token header |
 | `url(path)` | the path with `?token=` added, for `<img>`, `<iframe>`, pdf.js (no custom headers) |
 | `openPanel(id, props?)` | show that tab, expanding the pane; a mounted panel gets `update` with the new props. Clears what the panel saved |
+| `openChat(sessionId)` | switch the UI to that chat or feed (e.g. a notification card's link to its incident chat) |
 | `openSettings(pluginId)` | open Settings → Plugins with that plugin's card expanded (e.g. a panel whose roots are not configured yet) |
 | `closePanel(id?)` | collapse the pane if that panel (default: the caller) is the tab on screen |
 | `savePanelState(state)` | panels only: remember JSON state for this chat. Not passed to `update`; the next mount (page reload, switching back to the chat) gets `{...lastOpenProps, ...state}` as props |

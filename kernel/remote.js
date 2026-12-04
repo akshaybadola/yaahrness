@@ -418,7 +418,12 @@ export function kernelMethods({ kernel, resolve }) {
     'log.readAll': (p) => resolve(p).k.log.readAll(p.session),
     'log.latest': (p) => resolve(p).k.log.latest(p.session, p.kind),
     'session.list': (p) => resolve(p).k.log.list(),
-    'session.create': (p) => ({ id: resolve(p).k.log.create({ title: p?.title }).id }),
+    'session.create': (p) => ({
+      id: resolve(p).k.log.create({
+        title: p?.title,
+        ...(p?.feed === true ? { meta: { feed: true } } : {}),
+      }).id,
+    }),
     'events.emit': (p) => resolve(p).k.events.emit(p.session, p.type, p.data),
     'tools.list': (p) => resolve(p).k.tools.list(),
     'tools.dispatch': (p) => resolve(p).k.tools.dispatch(p.session, p.call, { signal: undefined }),

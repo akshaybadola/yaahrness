@@ -13,7 +13,7 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | kind | written by | payload |
 |---|---|---|
 | `session` | kernel | `{ title, fork?: {parent, at} }` header (first line) |
-| `meta` | UI / agent | `{ title }` (latest wins) |
+| `meta` | UI / agent / plugins | `{ title }` and/or `{ feed: bool }` (latest wins each); `feed: true` marks a feed session (plugin-written stream, listed apart from chats; also set by `create({meta: {feed: true}})` in the `session` header) |
 | `system` | agent-loop | `{ text, sources:[context ids] }` — the system prompt actually used (latest wins) |
 | `tools` | agent-loop | `{ hash, tools:[OpenAI function defs] }` — the tool definitions offered to the model; appended only when they change (latest wins) |
 | `request` | agent-loop | `{ provider, model, effort, temperature, tools: bool }` — one per model call, appended **before** the call |

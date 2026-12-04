@@ -74,7 +74,7 @@ export async function loadExtensions() {
   for (const c of of('ui.renderer')) {
     const mod = await load(c)
     if (mod?.mount && c.data.kind) {
-      out.renderers[c.data.kind] = { mod, plugin: c.plugin }
+      out.renderers[c.data.kind] = { mod, plugin: c.plugin, merge: c.data.merge === true }
       for (const k of c.data.also || []) {
         out.attach[k] = mod // events of kind k attach to a block of this module by foldKey
       }
@@ -125,7 +125,7 @@ export function tokenUrl(path) {
  *
  * @param {{session: string|null, panel?: string, openPanel: Function, closePanel: Function,
  *   savePanelState: Function, composer: object, openSettings?: Function,
- *   sendMessage?: Function}} host
+ *   sendMessage?: Function, openChat?: Function}} host
  * @returns {object}
  */
 export function makeApi({
@@ -137,9 +137,12 @@ export function makeApi({
   composer,
   openSettings,
   sendMessage,
+  openChat,
 }) {
   return {
     session,
+    /** Switch the UI to another chat or feed: openChat(sessionId). */
+    openChat: (id) => openChat?.(id),
     /** Open Settings → Plugins with that plugin's card expanded (e.g. to set its roots). */
     openSettings: (pluginId) => openSettings?.(pluginId),
     /** Append a user event of a kind some plugin accepts (validated server-side). */

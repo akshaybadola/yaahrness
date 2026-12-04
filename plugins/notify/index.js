@@ -38,10 +38,21 @@ export default {
      * @returns {string}
      */
     function home() {
-      if (state.session && k.log.open(state.session)) {
+      const have = state.session && k.log.open(state.session)
+      if (have) {
+        // made before feeds existed: mark it once (the user can still change it with a meta event)
+        if (!have.feed && !state.feedMarked) {
+          k.log.append(state.session, 'meta', { feed: true })
+        }
+        if (!state.feedMarked) {
+          state.feedMarked = true
+          fs.writeFileSync(stateFile, JSON.stringify(state))
+        }
         return state.session
       }
-      state.session = k.log.create({ title }).id
+      // a feed: listed apart from chats in the UI, no composer
+      state.session = k.log.create({ title, meta: { feed: true } }).id
+      state.feedMarked = true
       fs.writeFileSync(stateFile, JSON.stringify(state))
       return state.session
     }
@@ -51,7 +62,8 @@ export default {
        * Send a notification.
        *
        * @param {{level?: 'info'|'warn'|'critical', title: string, text?: string,
-       *   session?: string, data?: object}} n
+       *   session?: string, data?: object, source?: string}} n  `source`: who sends it, shown
+       *   on the card (e.g. "train-ops", "agent", "scheduler")
        * @returns {object} the payload as logged
        */
       send(n) {
@@ -61,6 +73,7 @@ export default {
           text: n.text || '',
           ...(n.data ? { data: n.data } : {}),
           ...(n.session ? { session: n.session } : {}),
+          ...(typeof n.source === 'string' && n.source ? { source: n.source.slice(0, 40) } : {}),
         }
         const main = home()
         const targets = [main, ...(n.session && n.session !== main ? [n.session] : [])]
@@ -117,6 +130,8 @@ export default {
       module: 'question.js',
       also: ['notify.answer'],
     })
+    // notifications as cards (level, time, source, VM/run, link to the chat it is about)
+    k.contribute('ui.renderer', { kind: 'notify', module: 'notice.js' })
 
     const waiting = new Map() // qid -> resolve(answer payload)
     const questions = new Map() // qid -> {session} while waiting
@@ -176,6 +191,7 @@ export default {
           title: 'question from the agent',
           text: args.question,
           session: ctx.session,
+          source: 'agent',
           data: question,
         })
         const answer = await new Promise((resolve) => {
@@ -225,6 +241,7 @@ export default {
           title: 'agent',
           text: args.message,
           session: ctx.session,
+          source: 'agent',
         })
         return 'notified'
       },
