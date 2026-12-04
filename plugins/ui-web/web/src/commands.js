@@ -109,6 +109,8 @@ export function buildRegistry(builtins, contributed = []) {
       aliases: names.slice(1),
       args: d.args,
       help: d.help,
+      usage: typeof d.usage === 'string' ? d.usage : undefined,
+      requiresArgs: !!d.requiresArgs,
       plugin: c.plugin,
       primary: table[d.name] ? `${c.plugin}:${d.name}` : d.name,
       run: (ctx) => c.mod.run(ctx),
@@ -144,6 +146,15 @@ export function resolve(text, commands) {
  * @returns {Promise<void>}  never rejects; failures go to `ui.notice`
  */
 export async function run(hit, { api, ui }) {
+  // `/cmd --help`, `-h` or `?`: the command's own help, never its run
+  // no arguments to a command that needs some: its help instead of an error
+  if (
+    (hit.argv.length === 1 && HELP_ARGS.has(hit.argv[0])) ||
+    (hit.cmd.requiresArgs && !hit.argv.length)
+  ) {
+    ui.show(helpText(hit.cmd), { title: `Help: /${hit.cmd.primary}` })
+    return
+  }
   if (hit.cmd.plugin && ui.pluginOff?.(hit.cmd.plugin)) {
     ui.notice(`/${hit.name}: ${hit.cmd.plugin} is switched off in this chat`)
     return
@@ -153,6 +164,27 @@ export async function run(hit, { api, ui }) {
   } catch (e) {
     ui.notice(`/${hit.name}: ${e?.message || e}`)
   }
+}
+
+const HELP_ARGS = new Set(['--help', '-h', '?'])
+
+/**
+ * A command's help as markdown: the usage line, what it does, aliases, its `usage` text (examples)
+ * and the plugin it comes from. Shown by `/help <cmd>` and `/<cmd> --help`.
+ *
+ * @param {object} cmd
+ * @returns {string}
+ */
+export function helpText(cmd) {
+  const also = (cmd.aliases || []).map((a) => `\`/${a}\``).join(', ')
+  return [
+    `**\`/${cmd.primary}${cmd.args ? ` ${cmd.args}` : ''}\`**${cmd.help ? `: ${cmd.help}` : ''}`,
+    cmd.usage || '',
+    also ? `Also: ${also}` : '',
+    cmd.plugin ? `From the ${cmd.plugin} plugin.` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /** One entry per command (aliases folded), in /help order: built-ins first, then plugins. */

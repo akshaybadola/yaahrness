@@ -104,7 +104,7 @@ test('/schedule arguments', () => {
     name: 't',
     args: { a: 1 },
   })
-  assert.throws(() => parseArgs(['soon', 'x']), /start with/)
+  assert.throws(() => parseArgs(['soon', 'x']), /start with.*schedule help/)
   assert.throws(() => parseArgs(['in', '5m']), /give a prompt/)
 })
 

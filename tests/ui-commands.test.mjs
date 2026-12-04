@@ -197,5 +197,34 @@ test('built-ins: /now sends with interrupt through api.sendMessage; /help lists 
   }
   assert.match(help, /\| `\/zap` \| z \| p \|/)
   await run(resolve('/help /model', t), { api, ui })
-  assert.match(ui.log.at(-1)[1], /\*\*\/model \[name\]\*\*/)
+  assert.match(ui.log.at(-1)[1], /\*\*`\/model \[name\]`\*\*/)
+})
+
+test('help: every built-in has examples; --help, -h, ? and a bare command that needs args show it', async () => {
+  for (const b of BUILTINS) {
+    assert.match(b.usage || '', /```\n\//, `${b.name} has usage with examples`)
+  }
+  const t = buildRegistry(BUILTINS, [
+    contrib(
+      'p',
+      { name: 'zap', help: 'z', usage: '```\n/zap fast\n```', requiresArgs: true },
+      {
+        run: () => {
+          throw new Error('should not run')
+        },
+      },
+    ),
+  ])
+  const ui = fakeUi({ commands: () => t })
+  for (const text of ['/zap --help', '/zap -h', '/zap ?', '/zap', '/help zap']) {
+    await run(resolve(text, t), { api: {}, ui })
+    const [kind, md] = ui.log.at(-1)
+    assert.equal(kind, 'show', text)
+    assert.match(md, /\*\*`\/zap`\*\*: z/, text)
+    assert.match(md, /\/zap fast/, text)
+    assert.match(md, /From the p plugin/, text)
+  }
+  await run(resolve('/title', t), { api: {}, ui })
+  assert.match(ui.log.at(-1)[1], /\/title Trainer r1 debugging/, 'bare /title shows examples')
+  assert.ok(!ui.log.some(([k]) => k === 'notice'), 'no errors')
 })

@@ -1686,19 +1686,31 @@ label.check .hint {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cmd-out {
-  position: relative;
-  max-width: 760px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 6px 40px 6px 16px;
-  max-height: 40vh;
-  overflow-y: auto;
+.cmd-panel {
+  margin: 0 0 6px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--panel);
   font-size: 13px;
-  border-top: 1px solid var(--border);
 }
-.cmd-out > button {
-  position: absolute;
-  top: 4px;
-  right: 8px;
+.cmd-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px dashed var(--border);
+}
+.cmd-panel-title {
+  font-weight: 600;
+  font-family: ui-monospace, monospace;
+}
+.cmd-panel-hint {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cmd-panel-body {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 4px 10px;
 }

@@ -75,6 +75,9 @@ Job request (`POST /jobs`, `schedule_create`, `service.create`):
 /unschedule <id|all>  (Tab completes this chat's job ids)
 ```
 
+Help with examples in the composer: `/schedule help`, `/schedule --help`, a bare `/schedule`, or
+`/help schedule` (the text is `ui/usage.js`, contributed as each command's `usage`).
+
 Options: `--max N`, `--until T`, `--tools ask|off`, `--skip-busy`, `--missed once|skip`,
 `--max-late D`, `--on-approval wait|deny|<duration>`, `--tool NAME`, `--plugin NAME`,
 `--args JSON`, `--wake`. Everything after the options is the prompt.

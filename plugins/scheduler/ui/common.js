@@ -45,7 +45,9 @@ function whenLength(argv) {
     case 'cron':
       return (a || '').includes(' ') ? 2 : 6
     default:
-      throw new Error('start with in, at, every, daily, weekdays or cron (see /help schedule)')
+      throw new Error(
+        'start with in, at, every, daily, weekdays or cron (/schedule help: examples)',
+      )
   }
 }
 

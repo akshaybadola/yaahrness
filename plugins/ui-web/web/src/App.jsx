@@ -857,6 +857,8 @@ function Composer({
   onCommand,
   onComplete,
   pickerRef,
+  output = null,
+  onCloseOutput,
 }) {
   const [input, setInput] = useState('')
   const [sugg, setSugg] = useState([]) // `/` popup: suggestions for what is typed
@@ -994,6 +996,7 @@ function Composer({
     if (uploading) {
       return // wait until every file is in the sandbox
     }
+    onCloseOutput?.() // a command's output is transitory: sending a message clears it
     const typed = unescape(boxText.trim()) // `//text` sends `/text`
     if (!typed && !images.length && !uploaded.length) {
       return
@@ -1033,6 +1036,7 @@ function Composer({
           addFiles(e.dataTransfer.files)
         }}
       >
+        <CommandOutput out={output} onClose={() => (onCloseOutput?.(), ref.current?.focus())} />
         {images.length > 0 && (
           <div className="thumbs">
             {images.map((u, i) => (
@@ -1094,6 +1098,11 @@ function Composer({
                 accept(s, true)
                 return
               }
+            }
+            if (e.key === 'Escape' && output) {
+              e.preventDefault()
+              onCloseOutput?.()
+              return
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -1266,6 +1275,34 @@ function Composer({
   )
 }
 
+/**
+ * What a slash command showed (`ui.show(md, {title})`): help, /cost, /schedules… Transitory and
+ * read-only; closed by Escape in the message box, by ✕, or by sending. Self-contained on purpose:
+ * where it appears is decided only where it is rendered (now inside the message box, above the
+ * input), so moving it means moving this one element.
+ *
+ * @param {{out: {title: string, md: string} | null, onClose: Function}} props
+ */
+function CommandOutput({ out, onClose }) {
+  if (!out) {
+    return null
+  }
+  return (
+    <div className="cmd-panel" role="status" aria-label={out.title}>
+      <div className="cmd-panel-head">
+        <span className="cmd-panel-title">{out.title}</span>
+        <span className="cmd-panel-hint">read-only · Esc to close</span>
+        <button className="ghost" title="Close (Esc)" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+      <div className="cmd-panel-body">
+        <Markdown>{out.md}</Markdown>
+      </div>
+    </div>
+  )
+}
+
 /** Environment variables each provider needs (shown in the settings dialog). */
 const ENV_HINT = {
   azure: 'AZURE_API_ENDPOINT, AZURE_API_KEY, AZURE_API_VERSION, AZURE_API_MODEL',
@@ -1405,7 +1442,8 @@ export default function App() {
   )
   const [notice, setNotice] = useState('')
   const [prefillValue, setPrefillValue] = useState(null) // text handed back to the composer
-  const [cmdOut, setCmdOut] = useState(null) // markdown a slash command showed (/help, /cost…)
+  const [cmdOut, setCmdOut] = useState(null) // {title, md} a slash command showed (/help, /cost…)
+  const closeCmdOut = useCallback(() => setCmdOut(null), [])
   const setPrefill = (v) => setPrefillValue({ ...v }) // new object each time: re-applies
 
   // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
@@ -2093,7 +2131,7 @@ export default function App() {
   // rebuilt every render so commands see current state; methods read refs where they await
   cmdUiRef.current = {
     notice: setNotice,
-    show: (md) => setCmdOut(String(md)),
+    show: (md, o = {}) => setCmdOut({ md: String(md), title: o.title || 'Output' }),
     session: () => activeIdRef.current,
     ensureSession,
     running: () => runningRef.current,
@@ -2136,7 +2174,12 @@ export default function App() {
         return 'unknown'
       }
       setCmdOut(null)
-      const ui = cmdUiRef.current
+      const base = cmdUiRef.current
+      // output titled by the command that showed it, unless the command names it
+      const ui = {
+        ...base,
+        show: (md, o = {}) => base.show(md, { title: o.title || `/${hit.name}`, ...o }),
+      }
       runCommand(hit, { api: extValue.makeApi(ui.session()), ui })
       return 'ran'
     },
@@ -2523,14 +2566,6 @@ export default function App() {
               ))}
             </div>
           )}
-          {cmdOut && (
-            <div className="cmd-out">
-              <button className="ghost" title="Close" onClick={() => setCmdOut(null)}>
-                ✕
-              </button>
-              <Markdown>{cmdOut}</Markdown>
-            </div>
-          )}
           {agentAvailable && (
             <StatsBar stats={stats} session={activeId} running={running} onNotice={setNotice} />
           )}
@@ -2555,6 +2590,8 @@ export default function App() {
             onCommand={onCommand}
             onComplete={onComplete}
             pickerRef={pickerRef}
+            output={cmdOut}
+            onCloseOutput={closeCmdOut}
           />
         </main>
 

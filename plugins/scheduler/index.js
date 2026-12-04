@@ -24,6 +24,7 @@ import {
   parseWhen,
   upcoming,
 } from './schedule.js'
+import { USAGE } from './ui/usage.js'
 
 const MAX_TIMER = 2 ** 31 - 1 // setTimeout fires at once for longer delays
 const ACTIONS = ['prompt', 'wake', 'tool', 'plugin']
@@ -993,18 +994,23 @@ export default {
       name: 'schedule',
       args: '<when> [--max N] [--until T] [--tools ask|off] [--skip-busy] [--missed once|skip] <prompt>',
       help: 'run a prompt in this chat later or repeatedly',
+      usage: USAGE.schedule,
+      requiresArgs: true,
       module: 'cmd-schedule.js',
     })
     k.contribute('ui.command', {
       name: 'schedules',
       args: '[all|removed]',
       help: "list this chat's scheduled jobs",
+      usage: USAGE.schedules,
       module: 'cmd-schedules.js',
     })
     k.contribute('ui.command', {
       name: 'unschedule',
       args: '<id|all>',
       help: 'cancel a scheduled job',
+      usage: USAGE.unschedule,
+      requiresArgs: true,
       module: 'cmd-unschedule.js',
     })
 

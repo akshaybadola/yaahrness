@@ -22,7 +22,7 @@
  *   await run(resolve('/tools ask', commands), { api, ui })
  */
 import * as http from './api.js'
-import { lastArg, listCommands, matching } from './commands.js'
+import { helpText, lastArg, listCommands, matching } from './commands.js'
 
 /** Compact token count: 950, 12.3k, 1.05M. */
 const fmtTok = (n) =>
@@ -134,11 +134,7 @@ export const BUILTINS = [
         if (!cmd) {
           throw new Error(`no command ${argv[0]}`)
         }
-        const also = (cmd.aliases || []).map((a) => `/${a}`).join(', ')
-        return ui.show(
-          `**/${cmd.primary}${cmd.args ? ` ${cmd.args}` : ''}**: ${cmd.help || ''}` +
-            `${also ? `\n\nAlso: ${also}` : ''}${cmd.plugin ? `\n\nFrom the ${cmd.plugin} plugin.` : ''}`,
-        )
+        return ui.show(helpText(cmd), { title: `Help: /${cmd.primary}` })
       }
       const rows = listCommands(table).map(
         (c) =>
@@ -146,7 +142,9 @@ export const BUILTINS = [
       )
       ui.show(
         ['| command | | plugin |', '|---|---|---|', ...rows].join('\n') +
-          '\n\nTab or Enter picks a suggestion; `//text` sends a message that starts with `/`.',
+          '\n\n`/help <command>` or `/<command> --help` shows a command with examples. ' +
+          'Tab or Enter picks a suggestion; `//text` sends a message that starts with `/`.',
+        { title: 'Help: commands' },
       )
     },
     /** Complete command names. */
@@ -461,3 +459,40 @@ export const BUILTINS = [
     complete: completePending,
   },
 ]
+
+/** Examples for each built-in, shown by `/help <cmd>` and `/<cmd> --help`. */
+const USAGE = {
+  help: '```\n/help              all commands\n/help schedule     one command, with examples\n/schedule --help   the same\n```',
+  new: '```\n/new      a new chat with the same model and settings\n/clear    the same\n```',
+  fork: '```\n/fork                 copy this chat up to now, switch to the copy\n/fork try the other way\n```\nThe original chat stays as it is.',
+  title: '```\n/title Trainer r1 debugging\n/rename Paper notes\n```',
+  archive:
+    '```\n/archive\n```\nThe chat moves to Archived in the sidebar; restore it from there. Its scheduled jobs pause.',
+  export: '```\n/export        Markdown download\n/export json   JSON (re-importable)\n```',
+  model:
+    '```\n/model              list the models, current one marked\n/model gpt-5        switch\n/model mini         any unique part of a name\n```',
+  effort: '```\n/effort           show\n/effort high\n/effort default\n```',
+  tools:
+    '```\n/tools        show\n/tools ask    ask before each ACT tool\n/tools auto   run tools without asking\n/tools off    no tools\n```',
+  plugins:
+    '```\n/plugins                 the plugins of this chat, on or off\n/plugins off sandbox-git\n/plugins on sandbox-git\n```\nNot while the agent runs.',
+  compact:
+    '```\n/compact      summarize the older part of the chat\n/compact 10   keep the last 10 messages as they are\n```',
+  context: '```\n/context\n```\nRough size of each part of what the model sees.',
+  cost: '```\n/cost\n```\nReplies, tokens in and out, cache hits, cost.',
+  retry: '```\n/retry\n```\nRuns the agent again where the chat stands (after an error or a stop).',
+  regen:
+    '```\n/regen\n```\nForks the chat before the last answer and asks again; the old answer stays in the original.',
+  stop: '```\n/stop\n```',
+  now: '```\n/now stop that and check the logs first\n```\nA plain message during a run waits for the current step; /now stops the step and sends at once.',
+  upload:
+    '```\n/upload\n```\nOpens the file picker: images go to the model, other files into the sandbox.',
+  approve:
+    '```\n/approve                 the oldest pending tool call\n/approve all\n/approve sched-j-1-3     one call (Tab lists them)\n/approve --always        and do not ask again for that tool\n```',
+  deny: '```\n/deny                    the oldest pending tool call\n/deny too risky          with a reason the agent sees\n/deny all\n/deny call_7 not now\n```',
+}
+const REQUIRES_ARGS = new Set(['title', 'now'])
+for (const b of BUILTINS) {
+  b.usage = USAGE[b.name]
+  b.requiresArgs = REQUIRES_ARGS.has(b.name)
+}

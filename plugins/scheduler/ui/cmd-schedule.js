@@ -9,6 +9,7 @@
  *   /schedule every 10m --tool trainer_status --args '{"run":"r1"}' --max 30
  */
 import { call, parseArgs } from './common.js'
+import { USAGE } from './usage.js'
 
 const KINDS = [
   { value: 'in', help: 'once, after a delay: in 20m', keepOpen: true },
@@ -33,8 +34,9 @@ const OPTS = [
 
 /** Create the job. */
 export async function run({ argv, api, ui }) {
-  if (!argv.length) {
-    throw new Error('usage: /schedule <when> [options] <prompt>; /help schedule')
+  if (!argv.length || argv[0] === 'help') {
+    // bare /schedule and /schedule help (--help: the dispatcher)
+    return ui.show(USAGE.schedule, { title: 'Help: /schedule' })
   }
   const body = parseArgs(argv)
   const session = await ui.ensureSession()
@@ -50,7 +52,9 @@ export async function run({ argv, api, ui }) {
 export function complete({ argv }) {
   const last = argv[argv.length - 1] || ''
   if (argv.length <= 1) {
-    return KINDS.filter((k) => k.value.startsWith(last))
+    return [...KINDS, { value: 'help', help: 'examples and options' }].filter((k) =>
+      k.value.startsWith(last),
+    )
   }
   if (last.startsWith('-')) {
     return OPTS.filter(([o]) => o.startsWith(last)).map(([value, help]) => ({
