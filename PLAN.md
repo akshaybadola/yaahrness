@@ -28,9 +28,52 @@ and try it.
       `ui.pickFiles`, `composer.attach({files})`). The backend and `web/attach.js` exist.
 - [ ] `/pause` / `/resume`: a new `agent-loop.pause` event that stops after the current tool call
       and can continue later (unlike Stop).
-- [ ] `/undo` (fork before the last `user` event, or a truncate route), `/paste` (clipboard images).
+- [ ] `/undo` and `/redo`: undo forks the chat just before the last `user` event and switches to the
+      fork; redo switches back to the branch it came from (forks are cheap, nothing is deleted, so
+      redo is free). Repeated undo walks further back; the branch trail is UI state per chat.
+- [ ] `/paste` (clipboard images).
+- [ ] `/copy [n]`: copy the latest complete assistant reply (or the n-th from the end) as markdown
+      to the clipboard.
+- [ ] `/goal [text|pause|clear]`: a long-task goal. A `agent-loop.goal` event (user-postable) and an
+      agent-loop context block that repeats the active goal to the model each turn; `/goal` alone
+      shows it. Pairs with the scheduler (a periodic "check progress against the goal" job).
+- [ ] `/btw <question>`: a side question answered from the chat's context without entering the
+      conversation. Render the chat's context, `llm.complete` it with the question, show the answer
+      in the output box. Logged as `llm_call` (cost and audit) but never rendered into the chat's
+      model context. Needs a route (agent-loop or ui-web) since the browser cannot call the llm
+      service.
+- [ ] `@path` mentions (undecided; overlaps `/attach`): reference a file (`@src/a.py`, line ranges
+      `@src/a.py#20-45`) or another chat (`@chat`), with completion from the composer's `@`
+      popup. Decide whether a mention is a textual reference the agent reads with its own tools,
+      or an attachment like `/attach`.
+- [ ] `/status [plugins|<plugin>]` (built-in): this chat (running/queued, model, tools mode) and
+      a harness summary: plugins loaded/failed (`GET /hello`), LLM provider ok (`/llm/config`),
+      sandbox (`/code-exec/health`), pending approvals and folder requests (`/approvals`,
+      `/access-requests`), scheduler jobs when enabled. `plugins`: every plugin with status,
+      version, runtime and the error of failed ones. `<plugin>`: status, error, tools, services,
+      capabilities used/denied (`/plugins/:id/capabilities`). Failures stand out.
 - [ ] Plugin commands: `/sh` (sandbox-console), `/py` (jupyter), `/git`, `/files`, `/open`,
       `/egress allow|deny`, `/paper`, `/cite`, `/trace`, `/alias`.
+- [ ] `ui.command` from process plugins: works through `k.call` (`assets`, `contribute`,
+      `http.route` are in `REMOTE_PATHS`) but is undocumented and untested. Add an example to
+      `examples/plugins/echo-py` (`/echo <text>`: a `ui/cmd-echo.js` module calling a route the
+      Python side registers with `p.k("http.route", …)`), a test that boots it and loads the
+      contribution, and a `ui.command` paragraph in `PLUGIN_PROTOCOL.md` (the module is always
+      browser JavaScript, whatever the plugin's language; how function handles are passed for the
+      route handler).
+- [ ] More built-ins on existing routes (candidates, pick before building):
+      `/logs [level] [n]` (`GET /logs`, kernel log tail), `/requests` (pending approvals and
+      folder requests in every chat; jump to one), `/queue` (queued messages, take one back:
+      `DELETE …/queue/:qid`), `/search <q>` (all chats, `ui-web/search`), `/chats` and
+      `/open <chat>` (switch by title, completion), `/restore <chat>` (archived chats),
+      `/settings [plugin]` (open Settings on a plugin's card), `/restart [sandbox|kernel]`
+      (`/config/sandbox/restart`, `/config/restart`, with confirm), `/replay <seq>` (dry replay of
+      a logged request, agent-loop), `/diff <chat>` (agent-loop `/diff`), `/log` (download the
+      raw JSONL), `/version` (kernel and plugin versions), `/reload` (reload the page).
+- [ ] Plugin candidates: `/budget` (guard `/status`: today's spend per resource), `/mode <plugin>
+      allow_all|always_ask` (guard approval modes), `/egress list` (the chat's allowlist),
+      `/notify-test` (notify: send a test notification through every sender), `/mounts`
+      (sandbox-podman data folders of this chat).
 - [ ] Scope `sendMessage` (and `/approve`) once plugin-scoped UI tokens exist (Security below).
 
 Estimate: about 1 h agent; review plus a browser check.

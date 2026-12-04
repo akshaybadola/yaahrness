@@ -133,6 +133,10 @@ undeclared use throws (`enforce`, default) or is only recorded (`warn`); a plugi
 reported (`undeclared: "warn"`, default), allowed silently, or refused.
 
 ## Where a plugin runs (runtime)
+Rule of thumb (DESIGN.md): a plugin that can do without `k` is a process plugin (any runtime, its own
+repo); one that needs `k` is a core plugin in the harness's `plugins/`, run in-process. Core plugins
+import nothing from outside their folder except the kernel API they are given (their own helpers,
+their own npm dependencies in the root `package.json`), and stay async-safe.
 Chosen by the operator, never silently: kernel config `plugins.trusted` (folders, default the harness's own `plugins/`)
 and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`).
 

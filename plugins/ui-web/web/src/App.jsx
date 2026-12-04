@@ -889,9 +889,9 @@ function Composer({
       }
     })
   }, [input, onComplete])
-
   const popup = sugg.length > 0 && dismissed !== input
-  useEffect(() => {                                   // 3. new, after `popup`
+  // keep the selected suggestion visible when ↑/↓ moves past the popup's edge
+  useEffect(() => {
     popupRef.current?.children[sel]?.scrollIntoView({ block: 'nearest' })
   }, [sel, popup])
   /** Is the command name still being typed (no space yet)? */
