@@ -1,0 +1,160 @@
+{
+  "id": "sandbox-console",
+  "version": "0.2.0",
+  "description": "Interactive consoles for the user (never the agent): a terminal in a chat's sandbox when the backend offers pty, a command box when it offers exec (service-backed with cwd/env kept, or tool-backed, e.g. trainer workspaces). Audited in its own session; /sh runs bash in the chat's sandbox.",
+  "runtime": "node",
+  "entry": "index.js",
+  "default": false,
+  "optional": {
+    "sandbox": "^1.0.0"
+  },
+  "engines": {
+    "harness": ">=0.4.11"
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "provider",
+        "type": "enum",
+        "values": [
+          "auto",
+          "pty",
+          "exec",
+          "tools"
+        ],
+        "default": "auto",
+        "label": "Console method",
+        "help": "auto: a terminal when the sandbox offers pty, else a command box. tools: a command box over configured tools (set tools)."
+      },
+      {
+        "key": "openIn",
+        "type": "enum",
+        "values": [
+          "newtab",
+          "inline"
+        ],
+        "default": "newtab",
+        "apply": "live",
+        "label": "/console opens",
+        "help": "newtab: the console page in a new tab. inline: a small terminal in a drawer below the chat (killed when the drawer is closed). /console inline and /console newtab choose either way."
+      },
+      {
+        "key": "ephemeralIdleS",
+        "type": "integer",
+        "min": 30,
+        "max": 3600,
+        "default": 90,
+        "apply": "live",
+        "label": "Inline terminal without heartbeat closed after (s)",
+        "help": "The drawer pings every 20 s; a page that went away (closed tab, sleeping laptop) loses its terminal after this."
+      },
+      {
+        "key": "sessionTitle",
+        "type": "string",
+        "default": "Sandbox console",
+        "label": "Session the console is audited in"
+      },
+      {
+        "key": "shell",
+        "type": "list",
+        "item": {
+          "type": "string"
+        },
+        "default": [
+          "bash",
+          "-l"
+        ],
+        "label": "Terminal command (argv)"
+      },
+      {
+        "key": "autoAllow",
+        "type": "boolean",
+        "default": true,
+        "label": "What you type runs without a separate approval",
+        "help": "Your typing is your approval: the console allows its own tools, only in its own session. Off: each open and command waits for an approval in the console session."
+      },
+      {
+        "key": "commandTimeoutS",
+        "type": "integer",
+        "min": 1,
+        "max": 86400,
+        "default": 600,
+        "label": "Command timeout of exec consoles (s)"
+      },
+      {
+        "key": "maxTerms",
+        "type": "integer",
+        "min": 1,
+        "max": 64,
+        "default": 8,
+        "label": "Open terminals at most"
+      },
+      {
+        "key": "outputRate",
+        "type": "integer",
+        "min": 1024,
+        "max": 67108864,
+        "default": 524288,
+        "label": "Terminal output to the browser (bytes/s)",
+        "help": "Output beyond this is dropped with a visible marker (a runaway `yes` cannot flood the UI or the log)."
+      },
+      {
+        "key": "logOutputMax",
+        "type": "integer",
+        "min": 0,
+        "max": 100000,
+        "default": 4000,
+        "label": "Output text per console_output event (characters)"
+      },
+      {
+        "key": "historyLimit",
+        "type": "integer",
+        "min": 10,
+        "max": 2000,
+        "default": 200,
+        "label": "Commands shown again after a reload"
+      },
+      {
+        "key": "tools",
+        "type": "json",
+        "label": "Tools (provider tools)",
+        "help": "{\"exec\": \"trainer_sandbox_exec\", \"list\": \"trainer_sandbox_list\", \"open\": \"trainer_sandbox_open\", \"close\": \"trainer_sandbox_close\", \"clean\": \"trainer_sandbox_clean\", \"target\": \"workspace\", \"extras\": [\"vm\", \"gpu\", \"timeout\"]}"
+      }
+    ]
+  },
+  "capabilities": {
+    "sessions": [
+      "read",
+      "create"
+    ],
+    "tools": {
+      "register": [
+        "sandbox_console_*"
+      ],
+      "dispatch": [
+        "sandbox_console_*",
+        "bash",
+        "trainer_sandbox_*"
+      ]
+    },
+    "events": {
+      "append": [
+        "approval",
+        "console_input",
+        "console_output"
+      ],
+      "emit": [
+        "sandbox-console.*"
+      ]
+    },
+    "http": {
+      "routes": true
+    },
+    "policy": true,
+    "assets": true,
+    "contribute": [
+      "ui.link",
+      "ui.command"
+    ]
+  }
+}

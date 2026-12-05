@@ -33,6 +33,8 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `summary` | agent-loop (rolling summaries, manual compact) | `{ upto, text, model, manual? }` — render uses `text` in place of every event with seq ≤ `upto` (the system prompt stays) |
 | `agent-loop.mask` | agent-loop (hideToolResults) | `{ upto }` — render shows a stub instead of each tool result (over 400 chars) whose call was made at or before seq `upto` (latest wins) |
 | `agent-loop.tools` | agent-loop (dynamicTools: load_tools, auto-load, eviction at compaction) | `{ groups:[plugin ids], tools:[names], evicted? }` — tools with full definitions in this session besides `core` (latest wins) |
+| `console_input` | sandbox-console (console session) | `{ term, target, text, bytes, truncated? }` — what the user typed into a terminal, batched (about 1 s or 4000 characters), text capped |
+| `console_output` | sandbox-console (console session) | `{ term, target, text, bytes, truncated?, alt_screen?, dropped? }` — terminal output, batched, escape codes stripped, text capped; `alt_screen`: the batch touched the alternate screen (vim, less, htop; no text from it is logged); `dropped`: bytes cut by the rate cap. `{ term, target, exit }` when the terminal ends |
 | `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |
@@ -57,6 +59,8 @@ Delivered as `event: ephemeral` with `{ session, type, data, ts }`:
 | `progress` | `{ call_id, stream:'stdout'\|'stderr', text }` | tool `ctx.emit` / process plugins |
 | `run` | `{ state:'started'\|'finished' }` | agent-loop |
 | `retry` | `{ stream?, status?, code?, waitMs, retry, of, hinted }` | agent-loop (the model call waits before another attempt: 429, 5xx, network) |
+| `sandbox-console.data` | `{ term, seq, data }` | sandbox-console (terminal output on the console session; `seq` per terminal, gaps are fetched from `GET /api/sandbox-console/terms/:id/tail?after=<seq>`) |
+| `sandbox-console.exit` | `{ term, code }` | sandbox-console (a terminal ended) |
 
 ## Example
 A short session as it appears in `harness-data/sessions/<id>.jsonl` (one JSON object per line, trimmed):

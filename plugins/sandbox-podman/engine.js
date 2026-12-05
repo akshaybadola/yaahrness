@@ -17,6 +17,7 @@
  *   await engine.reset('s1')     // kill the container, keep the files
  *   await engine.destroy('s1')   // kill the container and delete the workspace
  */
+import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import fs from 'node:fs'
@@ -106,6 +107,50 @@ export function parseRunArgs(value) {
   return text.split(/\s+/)
 }
 
+/** Load node-pty (optional dependency; npm run pty:install). */
+const defaultLoadPty = () => import('node-pty')
+
+/** An integer within [lo, hi], else `dflt`. */
+const clampInt = (v, lo, hi, dflt) => (Number.isInteger(v) ? Math.max(lo, Math.min(hi, v)) : dflt)
+
+/**
+ * Started in the container before the user's shell: record the pid (the session leader of the
+ * exec's tty) so kill() can end the session, then become the shell.
+ */
+export const PTY_START_SH = 'echo $$ > "$1" 2>/dev/null; shift; exec "$@"'
+/** kill(): SIGHUP to the shell's session, SIGKILL to what is left, then the pid file goes. */
+export const PTY_KILL_SH =
+  'p=$(cat "$1" 2>/dev/null) || exit 0; [ -n "$p" ] || exit 0; ' +
+  '(pkill -HUP -s "$p" || kill -HUP -- "-$p") 2>/dev/null; sleep 0.5; ' +
+  '(pkill -KILL -s "$p" || kill -KILL -- "-$p") 2>/dev/null; rm -f "$1"; exit 0'
+
+/**
+ * `podman exec` arguments of a terminal.
+ *
+ * @param {object} cfg
+ * @param {string} name  container
+ * @param {{argv: string[], env: object, workdir: string, pidFile: string}} o
+ * @returns {string[]}
+ */
+export function ptyArgs(cfg, name, { argv, env, workdir, pidFile }) {
+  return [
+    'exec',
+    '-it',
+    '--detach-keys=',
+    '-e',
+    'TERM=xterm-256color',
+    `--workdir=${workdir}`,
+    ...Object.entries(env).map(([k, v]) => `--env=${k}=${v}`),
+    name,
+    'sh',
+    '-c',
+    PTY_START_SH,
+    'sh',
+    pidFile,
+    ...argv,
+  ]
+}
+
 /**
  * Build the engine configuration from environment variables (SANDBOX_*), with overrides.
  *
@@ -145,6 +190,7 @@ export function configFrom(env, over = {}) {
     idleMs: num(env.SANDBOX_IDLE_MIN, 30) * 60_000, // idle containers are stopped (files are kept)
     mountDir: env.SANDBOX_MOUNT_DIR || '/data', // where read-only data folders appear
     mountLabel: env.SANDBOX_MOUNT_LABEL || 'disable', // SELinux with data mounts: disable | keep
+    pty: (env.SANDBOX_PTY ?? '1') !== '0', // terminals through node-pty when it is installed
     ...over,
   }
   cfg.runArgs = parseRunArgs(cfg.runArgs)
@@ -183,8 +229,17 @@ export function inWorkdir(workdir, rel) {
  *   `<mountDir>/<as>`; when they change the container is restarted on its next use (files stay)
  * @returns {object} exec, writeFile, readFile, listFiles, reset, destroy, fork, health, capabilities, ...
  */
-export function createEngine(cfg, { egress, log, mountsFor } = {}) {
+export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoadPty } = {}) {
   const debug = log?.debug || (() => {})
+  // node-pty is an optional dependency (npm run pty:install, never vendored): without it the
+  // backend reports console "exec" and consoles fall back to commands
+  let ptyLib = null
+  const ptyReady = (cfg.pty ? Promise.resolve().then(loadPty) : Promise.resolve(null))
+    .then((m) => (ptyLib = m?.spawn ? m : m?.default?.spawn ? m.default : null))
+    .catch((e) => {
+      debug('node-pty not available; terminals fall back to exec', { error: e.message })
+      return null
+    })
   /**
    * Read-only data folders of a session, checked: `[{host, as}]` (host = absolute real path).
    *
@@ -292,6 +347,7 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   const starting = new Map()
   const exclusive = new Map() // per-session lock (exec, file I/O)
   const busy = new Set()
+  const ptys = new Map() // session -> Set of open terminals (an open terminal is not idle)
 
   /**
    * Run `fn` holding the session's lock (exec and file operations do not interleave).
@@ -323,6 +379,7 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
       network: cfg.network === 'none' || !egress ? 'none' : 'egress',
       persistentFiles: cfg.workspace !== 'image',
       mounts: cfg.mountDir, // read-only data folders (per session, deps.mountsFor)
+      console: ptyLib ? 'pty' : 'exec', // sandbox contract: pty() works only with 'pty'
     }
   }
 
@@ -955,7 +1012,7 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   /** Every minute: stop containers that have been idle longer than the configured time. */
   const reaper = setInterval(() => {
     for (const [s, t] of lastUsed) {
-      if (Date.now() - t > cfg.idleMs && !busy.has(s)) {
+      if (Date.now() - t > cfg.idleMs && !busy.has(s) && !ptys.get(s)?.size) {
         lastUsed.delete(s)
         killContainer(s).catch(() => {})
       }
@@ -965,6 +1022,9 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   /** Stop the reaper and kill all containers this engine used. */
   const stop = async () => {
     clearInterval(reaper)
+    for (const set of ptys.values()) {
+      for (const t of set) await t.kill().catch(() => {})
+    }
     for (const s of lastUsed.keys()) {
       await killContainer(s).catch(() => {})
     }
@@ -978,6 +1038,9 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
    */
   async function restartAll() {
     const ids = [...lastUsed.keys()].filter((s) => !busy.has(s))
+    for (const set of ptys.values()) {
+      for (const t of set) t.kill()
+    }
     for (const s of ids) {
       lastUsed.delete(s)
       await killContainer(s).catch(() => {})
@@ -1036,6 +1099,112 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
   }
 
   /**
+   * Open an interactive terminal in the session's container (sandbox contract `pty`):
+   * `podman exec -it -e TERM=xterm-256color --detach-keys= …` under node-pty. Detach keys are off
+   * (Ctrl-P is a normal key in shells and editors). The shell records its pid in /tmp so kill()
+   * can end its whole session inside the container (pkill -s), not just the podman client: no
+   * process is left behind. An open terminal keeps the container from the idle stop; it dies
+   * with the container (Restart sandbox, release, a timed-out exec).
+   *
+   * @param {string} session
+   * @param {{argv?: string[], cols?: number, rows?: number, env?: Object<string,string>, cwd?: string}} o
+   * @returns {Promise<{id: string, write: Function, resize: Function, kill: Function,
+   *   onData: (fn: (s: string) => void) => void, onExit: (fn: (code: number|null) => void) => void}>}
+   */
+  async function pty(session, { argv = ['bash', '-l'], cols = 80, rows = 24, env = {}, cwd } = {}) {
+    await ptyReady
+    if (!ptyLib) {
+      throw Object.assign(
+        new Error('terminals need node-pty (npm run pty:install); this backend offers exec only'),
+        {
+          code: 'ENOPTY',
+        },
+      )
+    }
+    if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) {
+      throw new Error('argv must be a non-empty array of strings')
+    }
+    for (const k of Object.keys(env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`invalid env name ${k}`)
+    }
+    const workdir = cwd ? inWorkdir(cfg.workdir, cwd) : cfg.workdir
+    await locked(session, () => ensure(session))
+    lastUsed.set(session, Date.now())
+    const id = crypto.randomBytes(6).toString('hex')
+    const pidFile = `/tmp/.sbc-pty-${id}`
+    const args = ptyArgs(cfg, cname(session), { argv, env, workdir, pidFile })
+    debug('podman exec (pty)', { session, id, argv: argv.join(' ') })
+    const p = ptyLib.spawn(cfg.podman, args, {
+      name: 'xterm-256color',
+      cols: clampInt(cols, 10, 500, 80),
+      rows: clampInt(rows, 4, 300, 24),
+      env: process.env,
+    })
+    const touch = () => lastUsed.has(session) && lastUsed.set(session, Date.now())
+    const dataFns = []
+    const exitFns = []
+    let exited = null
+    const early = []
+    p.onData((d) => {
+      touch()
+      if (!dataFns.length) early.push(d)
+      for (const fn of dataFns) fn(d)
+    })
+    const set = ptys.get(session) || new Set()
+    ptys.set(session, set)
+    const handle = {
+      id,
+      write: (data) => {
+        if (!exited) {
+          touch()
+          p.write(String(data))
+        }
+      },
+      resize: (c, r) => {
+        if (!exited) p.resize(clampInt(c, 10, 500, 80), clampInt(r, 4, 300, 24))
+      },
+      kill: async () => {
+        if (exited) return
+        // end the shell's whole session in the container, then the podman client
+        await podmanOnce(['exec', cname(session), 'sh', '-c', PTY_KILL_SH, 'sh', pidFile]).catch(
+          () => {},
+        )
+        try {
+          p.kill('SIGHUP')
+        } catch {
+          // already gone
+        }
+        setTimeout(() => {
+          if (!exited) {
+            try {
+              p.kill('SIGKILL')
+            } catch {
+              // already gone
+            }
+          }
+        }, 2000).unref?.()
+      },
+      onData: (fn) => {
+        dataFns.push(fn)
+        for (const d of early.splice(0)) fn(d)
+      },
+      onExit: (fn) => {
+        if (exited) fn(exited.code)
+        else exitFns.push(fn)
+      },
+    }
+    set.add(handle)
+    p.onExit(({ exitCode, signal }) => {
+      exited = { code: signal ? null : exitCode }
+      set.delete(handle)
+      touch()
+      debug('pty exit', { session, id, exitCode, signal })
+      for (const fn of exitFns) fn(exited.code)
+    })
+    return handle
+  }
+
+  /**
    * Stop a session's container but keep its files (archived chats).
    *
    * @param {string} session
@@ -1052,6 +1221,8 @@ export function createEngine(cfg, { egress, log, mountsFor } = {}) {
     restartAll,
     exec,
     spawn: spawnProcess,
+    pty,
+    ptyReady,
     writeFile,
     readFile,
     listFiles,

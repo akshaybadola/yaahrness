@@ -27,6 +27,10 @@ Build the image first: `npm run sandbox:build`. To reuse a local image instead o
 
 or skip the build and point the plugin at an image directly: `SANDBOX_IMAGE=localhost/some-image` (it must contain bash, python3, node ≥ 20, `sleep`, tini or `SANDBOX_INIT=podman`, and `/opt/sandbox/bundle-react.mjs` + `/node_modules/{react,esbuild}` for the `react` language). Images with an ENTRYPOINT (e.g. NVIDIA) are fine: it is reset with `--entrypoint=`. With egress enabled the host needs `nsenter` and `nft`; the image needs nothing extra. `SANDBOX_NETWORK=auto` uses the egress service if `sandbox-egress` is enabled, else `none` (with a warning in `health()`).
 
+## Terminals (sandbox console)
+
+`npm run pty:install` adds node-pty (optional dependency, built locally, never vendored; offline: `npm_config_nodedir=<node prefix> npm run pty:install`). With it, `capabilities().console` is `pty` and `pty(session, {argv, cols, rows})` opens `podman exec -it --detach-keys= -e TERM=xterm-256color` in the session's container; `kill()` ends the shell's whole session inside the container (needs `pkill`, from procps, or falls back to `kill -- -pid`). Without node-pty, or with `SANDBOX_PTY=0`, it reports `exec` and the console uses commands. Terminal tools in the image: `SANDBOX_INSTALL` `term` (vim, tmux, htop; part of `all`).
+
 ## Example
 ```bash
 # your own image: workspace at /work, home at /home/agent kept in a second volume, environment from a file

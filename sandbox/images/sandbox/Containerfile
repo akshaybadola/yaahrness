@@ -8,12 +8,18 @@ FROM ${BASE_IMAGE}
 ARG INSTALL_APT=1
 ARG INSTALL_PIP=1
 ARG INSTALL_NPM=1
+ARG INSTALL_TERM=1
 # The image runs as root inside the container. Under rootless Podman that is your own uid on the host, with
 # --cap-drop=ALL and no-new-privileges (set SANDBOX_USER to run as another user).
 USER root
 RUN if [ "$INSTALL_APT" = 1 ]; then \
       apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-pip python3-venv git curl ca-certificates jq tini less procps unzip zip build-essential \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+# terminal tools for the sandbox console (vim, tmux, htop; ncurses-term for TERM=xterm-256color)
+RUN if [ "$INSTALL_TERM" = 1 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends vim tmux htop ncurses-term \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 COPY requirements.txt /tmp/requirements.txt

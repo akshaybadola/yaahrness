@@ -160,7 +160,10 @@ function plain(path, v, ctx) {
   if (path === 'log.create' || path === 'log.fork') {
     return v ? { id: v.id, title: v.title, parent: v.parent ?? null } : null
   }
-  if ((path === 'services.get' || path === 'services.optional') && typeof v?.spawn === 'function') {
+  if (
+    (path === 'services.get' || path === 'services.optional') &&
+    (typeof v?.spawn === 'function' || typeof v?.pty === 'function')
+  ) {
     return withRemoteSpawn(v, ctx)
   }
   return v
@@ -202,6 +205,59 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
       }
       procs.clear()
     })
+  }
+  /**
+   * Terminal for a remote caller (sandbox contract `pty`): callbacks in, a small handle out.
+   *   const t = await sandbox.pty(session, {argv, cols, rows, env?, cwd?, onData(buf), onExit(code)})
+   *   await t.write('ls\r'); await t.resize(120, 40); await t.kill()
+   * Kept in the same table as spawned processes: killed when the kernel stops or when a callback
+   * fails because the plugin is gone.
+   */
+  if (typeof svc.pty === 'function') {
+    out.pty = async (session, o = {}) => {
+      const { onData, onExit, ...opts } = o || {}
+      const term = await svc.pty(session, opts)
+      const id = `${pluginId}:pty-${crypto.randomBytes(4).toString('hex')}`
+      procs.set(id, { proc: term, plugin: pluginId })
+      const log = kernel.logger.scope(pluginId)
+      log.debug('remote pty', { id, session, argv: (opts.argv || []).join(' ') })
+      /** Forward a callback; a failure means the plugin is gone, so the terminal goes too. */
+      const fire = (fn, ...a) => {
+        if (typeof fn === 'function') {
+          Promise.resolve(fn(...a)).catch((e) => {
+            if (procs.has(id)) {
+              log.warn(`terminal ${id} killed: its plugin stopped answering (${e.message})`)
+              procs.delete(id)
+              term.kill()
+            }
+          })
+        }
+      }
+      term.onData((d) => fire(onData, d))
+      term.onExit((code) => {
+        procs.delete(id)
+        fire(onExit, code ?? null)
+      })
+      return {
+        id,
+        /** Write keystrokes / pasted text. */
+        write: async (data) => {
+          await term.write(data)
+          return null
+        },
+        /** Change the terminal size. */
+        resize: async (cols, rows) => {
+          await term.resize(cols, rows)
+          return null
+        },
+        /** Kill it. */
+        kill: async () => {
+          procs.delete(id)
+          await term.kill()
+          return null
+        },
+      }
+    }
   }
   /** Spawn for a remote caller: callbacks in, a small handle out. */
   out.spawn = async (session, argv, o = {}) => {

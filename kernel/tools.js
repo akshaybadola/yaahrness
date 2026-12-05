@@ -90,18 +90,23 @@ export class Tools {
     return this.specs.get(name)
   }
   /**
-   * List tools without their run() functions (what the model and the UI see).
+   * List tools without their run() functions (what the model and the UI see). Private tools
+   * (`spec.private`: only their own plugin may dispatch them, e.g. the sandbox console's) are
+   * left out unless `{all: true}`, so they never reach an agent's tool list.
    *
+   * @param {{all?: boolean}} [opts]
    * @returns {{name: string, description: string, parameters: object, tier: string, owner: string}[]}
    */
-  list() {
-    return [...this.specs.values()].map(({ name, description, parameters, tier, owner }) => ({
-      name,
-      description,
-      parameters,
-      tier,
-      owner,
-    }))
+  list({ all = false } = {}) {
+    return [...this.specs.values()]
+      .filter((spec) => all || !spec.private)
+      .map(({ name, description, parameters, tier, owner }) => ({
+        name,
+        description,
+        parameters,
+        tier,
+        owner,
+      }))
   }
   /**
    * Add a policy to the chain. `check({session, call, spec, actor, kernel})` returns undefined
@@ -144,10 +149,12 @@ export class Tools {
    * @param {{id: string, name: string, args?: object, argsError?: string, argsRaw?: string,
    *   unavailable?: string}} call  `unavailable`: refuse without running (e.g. the tool's plugin is
    *   off for this session); the reason is the result the model sees
-   * @param {{actor?: string, signal?: AbortSignal, meta?: object}} [opts]
+   * @param {{actor?: string, signal?: AbortSignal, meta?: object, caller?: string}} [opts]
+   *   `caller`: the plugin that dispatches (set by the kernel's per-plugin API, not overridable);
+   *   private tools run only when it is their owner
    * @returns {Promise<object>} the payload of the logged tool_result event
    */
-  async dispatch(sessionId, call, { actor = 'agent', signal, meta = {} } = {}) {
+  async dispatch(sessionId, call, { actor = 'agent', signal, meta = {}, caller } = {}) {
     const k = this.k
     const s = k.store.open(sessionId)
     if (!s) {
@@ -227,6 +234,15 @@ export class Tools {
     }
     if (!spec) {
       return finish({ isError: true, content: `Unknown tool "${call.name}"` })
+    }
+    if (spec.private && (caller ?? actor) !== spec.owner) {
+      // private tools are user-only entry points of their plugin (consoles): the agent, the
+      // scheduler and other plugins cannot dispatch them, whatever the policies say
+      return finish({
+        isError: true,
+        denied: true,
+        content: `"${spec.name}" is private to plugin ${spec.owner}; only it can run this tool.`,
+      })
     }
     let args = call.args
     const bad = validateArgs(spec.parameters, args)

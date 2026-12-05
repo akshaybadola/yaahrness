@@ -4,7 +4,7 @@
 # Variables:
 #   SANDBOX_BASE_IMAGE  base image (default docker.io/library/node:22-bookworm-slim).
 #                       A local image is used as-is: nothing is pulled.
-#   SANDBOX_INSTALL     all (default) | none | comma list of apt,pip,npm
+#   SANDBOX_INSTALL     all (default) | none | comma list of apt,pip,npm,term (term: vim, tmux, htop)
 #                       which package installs to run on top of the base
 #   SANDBOX_IMAGE       resulting tag (default localhost/chat-sandbox:latest)
 #
@@ -62,6 +62,7 @@ podman build "${PULL[@]}" \
   --build-arg "INSTALL_APT=$(flag apt)" \
   --build-arg "INSTALL_PIP=$(flag pip)" \
   --build-arg "INSTALL_NPM=$(flag npm)" \
+  --build-arg "INSTALL_TERM=$(flag term)" \
   -t "$TAG" \
   sandbox/images/sandbox
 

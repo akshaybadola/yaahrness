@@ -1,7 +1,7 @@
 {
   "pluginDirs": ["examples/plugins"],
   "plugins": {
-    "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "ui-web"],
+    "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "sandbox-console", "ui-web"],
     "trusted": ["plugins"],
     "runtime": { "sandbox-console": "host:console" },
     "confine": { "mode": "auto", "ro": [], "python": true },

@@ -274,14 +274,60 @@ export function hostLogger(peer, id) {
  * @returns {object|null}
  */
 export function localSpawn(svc) {
-  if (!svc || typeof svc.spawn !== 'function') {
+  if (!svc || (typeof svc.spawn !== 'function' && typeof svc.pty !== 'function')) {
     return svc
   }
   const remote = svc.spawn
+  const remotePty = svc.pty
   return {
     ...svc,
+    // sandbox contract `pty`: {write, resize, kill, onData(fn), onExit(fn)} here; the kernel
+    // keeps the terminal and calls back (kernel/remote.js)
+    ...(typeof remotePty === 'function'
+      ? {
+          /** Open a terminal in the kernel; its output arrives here. */
+          pty: async (session, opts = {}) => {
+            const dataFns = []
+            const exitFns = []
+            const early = [] // output before the caller's onData (none is lost)
+            let exited = null
+            const h = await remotePty(session, {
+              argv: opts.argv,
+              cols: opts.cols,
+              rows: opts.rows,
+              env: opts.env,
+              cwd: opts.cwd,
+              onData: (b) => {
+                if (!dataFns.length) early.push(b)
+                for (const fn of dataFns) fn(b)
+              },
+              onExit: (code) => {
+                exited = { code }
+                for (const fn of exitFns) fn(code)
+              },
+            })
+            return {
+              id: h.id,
+              write: (data) => h.write(data),
+              resize: (cols, rows) => h.resize(cols, rows),
+              kill: () => h.kill(),
+              onData: (fn) => {
+                dataFns.push(fn)
+                for (const b of early.splice(0)) fn(b)
+              },
+              onExit: (fn) => {
+                if (exited) fn(exited.code)
+                else exitFns.push(fn)
+              },
+            }
+          },
+        }
+      : {}),
     /** Spawn in the kernel; streams here. */
     spawn: async (session, argv, opts = {}) => {
+      if (typeof remote !== 'function') {
+        throw new Error('this sandbox backend has no spawn (it cannot keep a process running)')
+      }
       const stdout = new PassThrough()
       const stderr = new PassThrough()
       let done

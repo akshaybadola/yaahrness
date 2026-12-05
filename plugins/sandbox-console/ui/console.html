@@ -1,0 +1,472 @@
+<!doctype html>
+<!--
+  Sandbox console page (served by the sandbox-console plugin at /api/sandbox-console/).
+  Pick a chat (or a workspace with the tools provider), then open a terminal (xterm.js, when the
+  sandbox offers pty) or a command box (exec: Enter runs, Up/Down history, Ctrl-C cancels,
+  Ctrl-L clears). Everything is audited in the console session.
+
+  Example: http://127.0.0.1:<port>/api/sandbox-console/#target=<chat session id>
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sandbox console</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fbfbfa;
+        --fg: #1f1f1f;
+        --dim: #777;
+        --line: rgba(127, 127, 127, 0.3);
+        --err: #c0392b;
+        --term: #111;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1b1b1b;
+          --fg: #e6e6e6;
+          --dim: #999;
+          --err: #ff7b6b;
+        }
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px system-ui,
+          sans-serif;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      header .grow {
+        flex: 1;
+      }
+      select,
+      input,
+      button {
+        font: inherit;
+      }
+      #tabs {
+        display: flex;
+        gap: 4px;
+        padding: 4px 10px;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      #tabs button.on {
+        font-weight: 600;
+      }
+      #views {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+      }
+      .view {
+        position: absolute;
+        inset: 0;
+        display: none;
+        flex-direction: column;
+      }
+      .view.on {
+        display: flex;
+      }
+      .xt {
+        flex: 1;
+        min-height: 0;
+        background: var(--term);
+        padding: 4px;
+      }
+      .out {
+        flex: 1;
+        overflow: auto;
+        margin: 0;
+        padding: 8px 10px;
+        font:
+          13px ui-monospace,
+          monospace;
+        white-space: pre-wrap;
+      }
+      .cmd {
+        color: var(--dim);
+      }
+      .err {
+        color: var(--err);
+      }
+      .line {
+        display: flex;
+        border-top: 1px solid var(--line);
+      }
+      .line span {
+        padding: 6px 4px 6px 10px;
+        font:
+          13px ui-monospace,
+          monospace;
+        color: var(--dim);
+      }
+      .line input {
+        flex: 1;
+        border: 0;
+        padding: 6px;
+        background: transparent;
+        color: inherit;
+        font:
+          13px ui-monospace,
+          monospace;
+        outline: none;
+      }
+      #status {
+        color: var(--dim);
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Sandbox console</strong>
+      <span id="method"></span>
+      <select id="target" title="sandbox"></select>
+      <span id="extras"></span>
+      <button id="openPty" hidden>Terminal</button>
+      <button id="openExec">Command box</button>
+      <button id="newWs" hidden>New workspace</button>
+      <button id="closeWs" hidden>Close workspace</button>
+      <span class="grow"></span>
+      <span id="status"></span>
+    </header>
+    <div id="tabs"></div>
+    <div id="views"></div>
+    <script type="module">
+      import { openTerminal, loadXterm } from './term-client.js'
+      const BASE = location.pathname.replace(/\/$/, '')
+      const $ = (id) => document.getElementById(id)
+      let token = null
+      let info = null
+      const consoles = new Map() // term -> {kind, view, tab, ...}
+
+      /** Harness write token (GET /api/hello). */
+      async function getToken() {
+        if (!token) {
+          const j = await (await fetch('/api/hello')).json()
+          token = j.token || j.harnessToken || null
+        }
+        return token
+      }
+      /** JSON request to the plugin; throws the server's error. */
+      async function api(route, body, method = body ? 'POST' : 'GET') {
+        const headers = { 'x-harness-token': await getToken() }
+        if (body) headers['content-type'] = 'application/json'
+        const r = await fetch(BASE + route, {
+          method,
+          headers,
+          body: body ? JSON.stringify(body) : undefined,
+        })
+        const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
+        if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`)
+        return j
+      }
+      const status = (t, err) => {
+        $('status').textContent = t || ''
+        $('status').className = err ? 'err' : ''
+      }
+      /** Extra arguments (tools provider: vm, gpu, timeout). */
+      function extras() {
+        const out = {}
+        for (const el of document.querySelectorAll('#extras input')) {
+          if (el.type === 'checkbox') {
+            if (el.checked) out[el.name] = true
+          } else if (el.value.trim())
+            out[el.name] = /^\d+$/.test(el.value.trim()) ? Number(el.value.trim()) : el.value.trim()
+        }
+        return out
+      }
+
+      async function loadTargets() {
+        const j = await api(
+          '/targets' +
+            (info.method === 'tools' && extras().vm
+              ? `?vm=${encodeURIComponent(extras().vm)}`
+              : ''),
+        )
+        const sel = $('target')
+        const keep = sel.value || new URLSearchParams(location.hash.slice(1)).get('target')
+        sel.innerHTML = ''
+        let list = j.result || []
+        if (info.method === 'tools') {
+          // a tool's list result: workspaces under any of these keys
+          const ws = list.workspaces || list.open_workspaces || (Array.isArray(list) ? list : [])
+          list = ws.map((w) => ({
+            id: w.id || w.workspace || w.sandbox_id,
+            title: `${w.label || w.id || w.workspace} ${w.ref ? '(' + w.ref + ')' : ''}`,
+          }))
+        }
+        for (const x of list) {
+          const o = document.createElement('option')
+          o.value = x.id
+          o.textContent = x.title || x.id
+          sel.appendChild(o)
+        }
+        if (keep) sel.value = keep
+      }
+
+      function addTab(term, label, view) {
+        const b = document.createElement('button')
+        b.textContent = label
+        b.onclick = () => show(term)
+        const x = document.createElement('button')
+        x.textContent = '✕'
+        x.title = 'close'
+        x.onclick = () => closeConsole(term)
+        const wrap = document.createElement('span')
+        wrap.append(b, x)
+        $('tabs').appendChild(wrap)
+        $('views').appendChild(view)
+        return wrap
+      }
+      function show(term) {
+        for (const [id, c] of consoles) {
+          c.view.classList.toggle('on', id === term)
+          c.tab.firstChild.classList.toggle('on', id === term)
+        }
+        const c = consoles.get(term)
+        c?.focus?.()
+        c?.fit?.()
+      }
+      async function closeConsole(term) {
+        const c = consoles.get(term)
+        if (!c) return
+        if (c.kind !== 'tools') await api('/close', { term }).catch(() => {})
+        c.view.remove()
+        c.tab.remove()
+        c.dispose?.()
+        consoles.delete(term)
+        const next = [...consoles.keys()].at(-1)
+        if (next) show(next)
+      }
+
+      /**
+       * A terminal's shell ended by itself (Ctrl-D, exit): close its tab, and the browser tab too
+       * when it was the last console of a page opened for one chat (/console newtab; browsers
+       * only let a script close a window a script opened). Killed terminals (code null) stay.
+       */
+      function shellExited(term, code) {
+        if (code === null) return
+        setTimeout(async () => {
+          await closeConsole(term)
+          if (!consoles.size && new URLSearchParams(location.hash.slice(1)).get('target')) {
+            window.close()
+          }
+        }, 400)
+      }
+
+      // ---- terminals (pty): ui/term-client.js (shared with the inline drawer)
+      async function openPty(target) {
+        const view = document.createElement('div')
+        view.className = 'view'
+        const host = document.createElement('div')
+        host.className = 'xt'
+        view.appendChild(host)
+        // the terminal measures its host: show the view before opening
+        $('views').appendChild(view)
+        for (const c of consoles.values()) c.view.classList.remove('on')
+        view.classList.add('on')
+        let t
+        try {
+          t = await openTerminal(host, {
+            api,
+            target,
+            session: info.session,
+            onError: (m) => status(m, true),
+            // may fire before openTerminal returns (a shell that exits at once): defer
+            onExit: (code) => setTimeout(() => t && shellExited(t.term, code), 0),
+          })
+        } catch (e) {
+          view.remove()
+          throw e
+        }
+        const c = { kind: 'pty', view, fit: t.fit, focus: t.focus, dispose: t.dispose }
+        const onResize = () => view.classList.contains('on') && t.fit()
+        window.addEventListener('resize', onResize)
+        c.dispose = () => {
+          window.removeEventListener('resize', onResize)
+          t.dispose()
+        }
+        view.remove()
+        c.tab = addTab(t.term, `⌨ ${target.slice(0, 10)}`, view)
+        consoles.set(t.term, c)
+        show(t.term)
+      }
+
+      // ---- command boxes (exec): one tool call per command
+      function openBox(term, target, kind) {
+        const view = document.createElement('div')
+        view.className = 'view'
+        const out = document.createElement('pre')
+        out.className = 'out'
+        const line = document.createElement('div')
+        line.className = 'line'
+        const prompt = document.createElement('span')
+        const input = document.createElement('input')
+        input.spellcheck = false
+        line.append(prompt, input)
+        view.append(out, line)
+        const histKey = `sbc-hist-${kind}`
+        let hist = []
+        try {
+          hist = JSON.parse(localStorage.getItem(histKey) || '[]')
+        } catch {}
+        let hi = hist.length
+        let running = false
+        const c = { kind, view, out, prompt, focus: () => input.focus() }
+        c.setCwd = (cwd) => (prompt.textContent = `${cwd || target}$`)
+        c.print = (text, cls) => {
+          const s = document.createElement('span')
+          if (cls) s.className = cls
+          s.textContent = text
+          out.appendChild(s)
+          out.scrollTop = out.scrollHeight
+        }
+        c.result = (cmd, r) => {
+          c.print(`$ ${cmd}\n`, 'cmd')
+          if (!r.ok) return c.print(`${r.error}\n`, 'err')
+          const v = r.result || {}
+          if (v.stdout) c.print(v.stdout.endsWith('\n') ? v.stdout : v.stdout + '\n')
+          if (v.stderr) c.print(v.stderr.endsWith('\n') ? v.stderr : v.stderr + '\n', 'err')
+          const notes = [
+            v.exit_code ? `exit ${v.exit_code}` : '',
+            v.timed_out ? 'timed out' : '',
+            v.truncated ? 'output truncated' : '',
+            v.state_lost ? 'cwd/env not saved' : '',
+          ].filter(Boolean)
+          if (notes.length) c.print(`[${notes.join(', ')}]\n`, 'cmd')
+          if (v.cwd) c.setCwd(v.cwd)
+        }
+        input.addEventListener('keydown', async (ev) => {
+          if (ev.key === 'ArrowUp') {
+            hi = Math.max(0, hi - 1)
+            input.value = hist[hi] || ''
+            ev.preventDefault()
+          } else if (ev.key === 'ArrowDown') {
+            hi = Math.min(hist.length, hi + 1)
+            input.value = hist[hi] || ''
+            ev.preventDefault()
+          } else if (ev.key === 'l' && ev.ctrlKey) {
+            out.textContent = ''
+            ev.preventDefault()
+          } else if (ev.key === 'c' && ev.ctrlKey && running) {
+            ev.preventDefault()
+            c.print('^C\n', 'cmd')
+            api('/cancel', kind === 'tools' ? { target, extras: extras() } : { term }).catch((e) =>
+              c.print(e.message + '\n', 'err'),
+            )
+          } else if (ev.key === 'Enter' && !running) {
+            const cmd = input.value
+            if (!cmd.trim()) return
+            input.value = ''
+            if (hist.at(-1) !== cmd) hist.push(cmd)
+            hist = hist.slice(-500)
+            hi = hist.length
+            try {
+              localStorage.setItem(histKey, JSON.stringify(hist))
+            } catch {}
+            running = true
+            prompt.style.opacity = 0.4
+            try {
+              const body = kind === 'tools' ? { target, cmd, extras: extras() } : { term, cmd }
+              c.result(
+                cmd,
+                await api('/exec', body).catch((e) => ({ ok: false, error: e.message })),
+              )
+            } finally {
+              running = false
+              prompt.style.opacity = 1
+            }
+          }
+        })
+        c.tab = addTab(term, `$ ${target.slice(0, 10)}`, view)
+        consoles.set(term, c)
+        c.setCwd('')
+        show(term)
+        return c
+      }
+
+      async function openExec(target) {
+        if (info.method === 'tools') return openBox(`ws-${target}`, target, 'tools')
+        const r = await api('/open', { target, mode: 'exec' })
+        if (!r.ok) throw new Error(r.error)
+        openBox(r.result.term, target, 'exec').setCwd(r.result.cwd)
+      }
+
+      async function main() {
+        await getToken()
+        info = await api('/info')
+        $('method').textContent = {
+          pty: '(terminals)',
+          exec: '(commands)',
+          tools: '(tool-backed commands)',
+        }[info.method]
+        $('openPty').hidden = !(info.method === 'pty' && info.xterm)
+        $('newWs').hidden = !(info.method === 'tools' && info.actions.open)
+        $('closeWs').hidden = !(info.method === 'tools' && info.actions.close)
+        for (const name of info.extras) {
+          const el = document.createElement('input')
+          el.name = name
+          el.placeholder = name
+          if (name === 'gpu') {
+            el.type = 'checkbox'
+            el.title = 'gpu'
+          } else el.size = 8
+          const l = document.createElement('label')
+          l.append(el, name === 'gpu' ? ' gpu ' : '')
+          $('extras').appendChild(l)
+        }
+        if (info.method === 'pty' && info.xterm)
+          await loadXterm().catch((e) => status(e.message, true))
+        await loadTargets()
+        const run = (fn) => async () => {
+          try {
+            status('')
+            await fn($('target').value)
+          } catch (e) {
+            status(e.message, true)
+          }
+        }
+        $('openPty').onclick = run(openPty)
+        $('openExec').onclick = run(openExec)
+        $('newWs').onclick = run(async () => {
+          const r = await api('/open', { extras: extras() })
+          if (!r.ok) throw new Error(r.error)
+          await loadTargets()
+        })
+        $('closeWs').onclick = run(async (t) => {
+          const r = await api('/close', { target: t, extras: extras() })
+          if (!r.ok) throw new Error(r.error)
+          await loadTargets()
+        })
+        // exec consoles that survived a reload; past commands from the console session's log
+        const hist = (await api('/history')).history
+        for (const t of info.execTerms) {
+          const c = openBox(t.term, t.target, 'exec')
+          c.setCwd(t.cwd)
+          for (const h of hist.filter((h) => h.term === t.term)) if (!h.pending) c.result(h.cmd, h)
+        }
+        if (new URLSearchParams(location.hash.slice(1)).get('target') && !consoles.size) {
+          await (info.method === 'pty' && info.xterm ? run(openPty) : run(openExec))()
+        }
+      }
+      main().catch((e) => status(e.message, true))
+    </script>
+  </body>
+</html>

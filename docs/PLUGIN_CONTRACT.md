@@ -71,6 +71,11 @@ k.tools.register({
 k.tools.list()
 await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload
 ```
+`private: true` in a spec makes a user-only entry point of the plugin (the sandbox console's tools):
+`k.tools.list()` leaves it out (so no agent's tool list has it; `list({all: true})` includes it) and the
+dispatcher refuses it, logged and `denied`, unless the dispatching actor is the owning plugin itself
+(agent-loop, the scheduler and other plugins cannot run it, whatever the policies say).
+
 A call with `unavailable: reason` is logged and refused with `reason` as the error result, without validation, policies or running (the agent loop uses it for tools of plugins switched off for the session).
 `ctx` = `{ session, callId, signal, actor, emit({stream,text}), kernel }`. `content` is what the **model** sees (truncated at
 16 000 chars; the full text goes to a blob, referenced by `full_ref`); `data` is for the UI/audit only.

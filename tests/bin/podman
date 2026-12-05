@@ -112,7 +112,8 @@ function mapArg(arg, volumes) {
 function skipFlags(i) {
   let index = i
   while (args[index].startsWith('-')) {
-    index += 1
+    // flags whose value is the next argument (podman exec -e K=V, -w DIR, -u USER)
+    index += ['-e', '--env', '-w', '-u', '--user'].includes(args[index]) ? 2 : 1
   }
   return index
 }

@@ -440,7 +440,12 @@ class Kernel {
         /** Run a tool call through the full dispatcher (policies and approvals apply). */
         dispatch: (session, call, opts) => {
           gate('tools.dispatch', call?.name)
-          return kernel.tools.dispatch(session, call, { actor: pluginId, ...opts })
+          // `caller` is the real plugin (opts cannot change it): private tools check it
+          return kernel.tools.dispatch(session, call, {
+            actor: pluginId,
+            ...opts,
+            caller: pluginId,
+          })
         },
       },
       policy: {

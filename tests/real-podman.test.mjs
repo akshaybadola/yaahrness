@@ -191,3 +191,80 @@ test(
     }
   },
 )
+
+// Terminals (sandbox console): needs node-pty (npm run pty:install) and the image's terminal
+// tools (SANDBOX_INSTALL term: vim). 256 colours, a full-screen editor, Ctrl-C, and kill()
+// leaves no process in the container and no `podman exec` client on the host.
+let hasPty = false
+try {
+  await import('node-pty')
+  hasPty = true
+} catch {
+  // skipped below
+}
+test(
+  'real podman: terminal (pty) colours, vim, Ctrl-C, no leaked podman exec',
+  { skip: skip || (!hasPty && 'node-pty is not installed (npm run pty:install)') },
+  async () => {
+    const b = await boot(opts())
+    try {
+      const svc = b.kernel.services.get('sandbox')
+      const sb = svc.impl ?? svc
+      assert.equal(sb.capabilities().console, 'pty')
+      const s = newSession(b)
+      const t = await sb.pty(s, { argv: ['bash', '--norc', '-i'], cols: 100, rows: 30 })
+      let out = ''
+      t.onData((d) => (out += d))
+      const exits = []
+      t.onExit((c) => exits.push(c))
+      /** Wait until the output (since `from`) matches. */
+      const expect = async (re, from = 0, ms = 15_000) => {
+        const t0 = Date.now()
+        while (!re.test(out.slice(from))) {
+          if (Date.now() - t0 > ms) {
+            throw new Error(
+              `no ${re} in terminal output: ${JSON.stringify(out.slice(from).slice(-400))}`,
+            )
+          }
+          await new Promise((r) => setTimeout(r, 100))
+        }
+      }
+      let mark = out.length
+      t.write('echo TERM=$TERM colors=$(tput colors)\r')
+      await expect(/TERM=xterm-256color colors=256/, mark)
+      // a full-screen editor: alternate screen in, :q! out
+      mark = out.length
+      t.write('vim -u NONE /tmp/x.txt\r')
+      await expect(/\x1b\[\?1049h/, mark)
+      t.write('\x1b:q!\r')
+      await expect(/\x1b\[\?1049l/, mark)
+      // Ctrl-C interrupts the foreground command, the shell stays
+      mark = out.length
+      t.write('sleep 300; echo NOT-INTERRUPTED\r')
+      await new Promise((r) => setTimeout(r, 500))
+      t.write('\x03')
+      t.write('echo AFTER-CTRL-C\r')
+      await expect(/AFTER-CTRL-C\r?\n/, mark)
+      assert.doesNotMatch(out.slice(mark), /NOT-INTERRUPTED/)
+      // a background job too, so kill() must end the whole session
+      t.write('sleep 400 &\r')
+      await new Promise((r) => setTimeout(r, 500))
+      await t.kill()
+      const t0 = Date.now()
+      while (!exits.length && Date.now() - t0 < 10_000) {
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      assert.equal(exits.length, 1, 'terminal exited')
+      const ps = sh('exec', `chatsbx-${s}`, 'ps', '-eo', 'args')
+      assert.doesNotMatch(ps, /sleep (300|400)|bash --norc/, ps)
+      const host = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' })
+      assert.doesNotMatch(
+        host,
+        new RegExp(`podman exec -it .*chatsbx-${s}`),
+        'no podman exec client left',
+      )
+    } finally {
+      await b.close()
+    }
+  },
+)

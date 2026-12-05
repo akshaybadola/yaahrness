@@ -6,7 +6,8 @@ this interface. **The harness never touches the sandbox's filesystem, process id
 `writeFile` (or `stdin`), results come out with `readFile`. Paths are relative to the backend's `workdir`.
 
 ```js
-sandbox.capabilities()            → { backend, workdir, network: 'none'|'egress', persistentFiles: bool, mounts?: '/data' }
+sandbox.capabilities()            → { backend, workdir, network: 'none'|'egress', persistentFiles: bool, mounts?: '/data',
+                                      console?: 'pty'|'exec' }
 sandbox.health()                  → { ok, backend, problems:[string], warnings:[string], version? }
 sandbox.exec({ session, argv:[string], stdin?, env?:{}, cwd?, timeoutMs?, onOutput?({stream,text}), signal? })
                                   → { stdout, stderr, exitCode, timedOut, aborted, truncated, durationMs, files:[{path,size,mime}] }
@@ -22,6 +23,19 @@ sandbox.fork(from, to)            // copy a session's files (on session fork)
 sandbox.spawn?(session, argv, {env?, cwd?})     // long-lived process with pipes (optional)
                                   → { stdin, stdout, stderr, kill(), exited: Promise<code> }
 ```
+```js
+sandbox.pty?(session, {argv, cols, rows, env?, cwd?})   // interactive terminal (only with console: 'pty')
+                                  → { id?, write(data), resize(cols, rows), kill(), onData(fn(text)), onExit(fn(code|null)) }
+```
+**Consoles** (the sandbox-console plugin) accept two methods. `pty`: a terminal with a tty; the
+backend sets `TERM=xterm-256color`, output arrives through `onData` (registered after the call: a
+backend keeps what came before), `kill()` must end every process the terminal started, and an open
+terminal counts as use (no idle stop). `exec` (the default when `console` is absent): one request,
+one reply through `exec`; the console keeps cwd and env itself. Docker and other container backends
+fit the same contract (`docker exec -it`). Across the plugin pipe the kernel keeps the terminal
+(`kernel/remote.js`: callbacks in, `{id, write, resize, kill}` out) and a Node host rebuilds the
+form above, like `spawn`. Terminals are for the user only: no tool exposes them to the agent.
+
 `spawn` is for processes a plugin keeps running and talks to over stdio (a language kernel, a
 console helper): no session lock, no timeout, no file tracking; it dies with the sandbox's
 processes (reset, release, restartAll). Backends: podman/docker `exec -i`, systemd-run `--pipe`.
@@ -60,6 +74,7 @@ anything that can run python/node can shell out.
   `keep-id` is no longer needed (nothing on the host writes into the workspace) and breaks the egress firewall (nested user namespace).
 - Read-only data folders (`mounts` capability): `createEngine(cfg, {mountsFor})` gets `[{host, as}]` per session (the plugin resolves them from `sandbox-podman.mounts` events against the `mountRoots` setting) and mounts each at `<SANDBOX_MOUNT_DIR>/<as>:ro`. Mounts are fixed at `run`, so a changed list restarts the container on its next use (workspace kept). `SANDBOX_MOUNT_LABEL=disable` (default) adds `--security-opt=label=disable` to containers with mounts instead of relabelling host files (`:Z`).
 - Idle containers are stopped after `SANDBOX_IDLE_MIN` (30); leftovers from a previous run are removed at start, but only containers whose owner-label kernel pid is dead.
+- Terminals (`console: 'pty'`): node-pty, an optional dependency (`npm run pty:install`; never vendored; `SANDBOX_PTY=0` turns it off), runs `podman exec -it --detach-keys= -e TERM=xterm-256color … sh -c '<record pid>; exec "$@"' <argv>`. `kill()` runs `pkill -HUP -s <pid>` then `-KILL` in the container (the shell's whole session, background jobs included), then signals the podman client. Without node-pty the backend reports `console: 'exec'`.
 - **Timeout or Stop kills the whole container** (individual exec'd processes cannot be targeted reliably); it restarts on the next call. Background processes die with it.
 - One image: `npm run sandbox:build` → `localhost/chat-sandbox:latest` (Debian, Python 3, Node 22, git, curl, jq, numpy/pandas/matplotlib/scipy/sympy, tsx/esbuild/react).
   Its own `ENV` puts HOME, pip and npm under `/work/.home`, so installs persist with the workspace.

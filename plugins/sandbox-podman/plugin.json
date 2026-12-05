@@ -1,6 +1,6 @@
 {
   "id": "sandbox-podman",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
   "runtime": "node",
   "entry": "index.js",
@@ -304,6 +304,17 @@
         "type": "enum",
         "group": "Sandbox: workspace",
         "help": "1 = list files changed by each run (download links in tool cards), 0 = off.",
+        "values": [
+          "1",
+          "0"
+        ]
+      },
+      {
+        "key": "SANDBOX_PTY",
+        "default": "1",
+        "type": "enum",
+        "group": "Sandbox: workspace",
+        "help": "1 = terminals for the sandbox console through node-pty when it is installed (npm run pty:install; without it the console uses commands), 0 = never.",
         "values": [
           "1",
           "0"

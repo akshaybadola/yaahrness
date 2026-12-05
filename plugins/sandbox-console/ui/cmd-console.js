@@ -1,0 +1,209 @@
+/**
+ * `/console [inline|newtab]` (ui.command): a terminal in this chat's sandbox.
+ *   inline  a drawer docked below the app (the app shrinks to make room). Ephemeral: closing
+ *           it (✕) or leaving the page kills the terminal; the server also kills it when the
+ *           heartbeat stops. One drawer at a time; it stays while you switch chats.
+ *   newtab  the console page in a new tab, on this chat's sandbox.
+ * A bare `/console` uses the plugin's `openIn` setting (Config → sandbox-console).
+ * Without terminals (the sandbox offers exec only) inline falls back to the page.
+ *
+ * Example:
+ *   /console inline
+ */
+
+const BASE = '/api/sandbox-console'
+const MODES = ['inline', 'newtab']
+
+/** Suggestions for the argument: only those matching what is typed (Enter takes the first). */
+export function complete({ argv }) {
+  if (argv.length > 1) return []
+  const typed = (argv[0] || '').toLowerCase()
+  return [
+    { value: 'inline', help: 'a small terminal below the chat' },
+    { value: 'newtab', help: 'the console page in a new tab' },
+  ].filter((c) => c.value.startsWith(typed))
+}
+
+/** Run the command. */
+export async function run({ argv, api, ui }) {
+  const want = argv[0]
+  if (want && !MODES.includes(want)) {
+    throw new Error(`usage: /console [inline|newtab] (not "${want}")`)
+  }
+  /** JSON request to the plugin, throwing its error. */
+  const call = async (route, body, extra = {}) => {
+    const r = await api.fetch(BASE + route, {
+      ...extra,
+      method: body ? 'POST' : 'GET',
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
+    if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`)
+    return j
+  }
+  const info = await call('/info')
+  const mode = want || info.openIn || 'newtab'
+  const newtab = () => {
+    const hash = api.session ? `#target=${encodeURIComponent(api.session)}` : ''
+    window.open(`${BASE}/${hash}`, '_blank', 'noopener')
+  }
+  if (mode === 'newtab') return newtab()
+  if (!api.session) throw new Error("open a chat first: the terminal runs in that chat's sandbox")
+  if (info.method !== 'pty' || !info.xterm) {
+    ui.notice(
+      info.method !== 'pty'
+        ? 'this sandbox has no terminals (exec only): opening the console page instead'
+        : 'xterm.js is not installed in the harness (npm install): opening the console page instead',
+    )
+    return newtab()
+  }
+  await openDrawer({ call, target: api.session, session: info.session, ui })
+}
+
+/** The open drawer, if any (one per page). */
+let drawer = null
+
+/**
+ * Open (or focus) the inline drawer on `target`.
+ *
+ * @param {{call: Function, target: string, session: string, ui: object}} o
+ */
+async function openDrawer({ call, target, session, ui }) {
+  if (drawer?.target === target) return drawer.term?.focus()
+  if (drawer) await drawer.close()
+  const { openTerminal } = await import(`${BASE}/term-client.js`)
+  let height = Number(safeGet('sbc-drawer-h')) || 260
+  const root = document.getElementById('root')
+  const el = document.createElement('div')
+  el.className = 'sbc-drawer'
+  el.style.cssText = [
+    'position:fixed',
+    'left:0',
+    'right:0',
+    'bottom:0',
+    `height:${height}px`,
+    'z-index:50',
+    'display:flex',
+    'flex-direction:column',
+    'background:var(--panel, #1f1e1d)',
+    'border-top:1px solid var(--border, #444)',
+    'color:var(--text, #eee)',
+    'font:12px system-ui, sans-serif',
+  ].join(';')
+  const grip = document.createElement('div')
+  grip.title = 'drag to resize'
+  grip.style.cssText = 'height:5px;cursor:ns-resize;flex:none;margin-top:-3px'
+  const bar = document.createElement('div')
+  bar.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 8px;flex:none'
+  const label = document.createElement('span')
+  label.style.cssText =
+    'flex:1;color:var(--muted, #999);overflow:hidden;white-space:nowrap;text-overflow:ellipsis'
+  let name = target
+  label.textContent = `⌨ sandbox of ${name}`
+  call('/targets')
+    .then((j) => {
+      name = (j.result || []).find((x) => x.id === target)?.title || target
+      label.textContent = `⌨ sandbox of ${name}`
+    })
+    .catch(() => {})
+  const toTab = button('↗', 'open the console page (this terminal closes)')
+  const close = button('✕', 'close (kills the terminal)')
+  bar.append(label, toTab, close)
+  const host = document.createElement('div')
+  host.style.cssText = 'flex:1;min-height:0;background:#111;padding:2px 4px'
+  el.append(grip, bar, host)
+  document.body.appendChild(el)
+  const squeeze = () => root && (root.style.height = `calc(100% - ${height}px)`)
+  squeeze()
+
+  const d = { target, el, term: null }
+  drawer = d
+  const unload = () => {
+    // leaving the page: kill the terminal (keepalive survives the unload)
+    if (d.term) {
+      call('/close', { term: d.term.term }, { keepalive: true }).catch(() => {})
+    }
+  }
+  const onResize = () => d.term?.fit()
+  d.close = async () => {
+    if (drawer === d) drawer = null
+    window.removeEventListener('beforeunload', unload)
+    window.removeEventListener('resize', onResize)
+    if (root) root.style.height = ''
+    el.remove()
+    await d.term?.close()
+  }
+  close.onclick = () => d.close()
+  toTab.onclick = async () => {
+    await d.close()
+    window.open(`${BASE}/#target=${encodeURIComponent(target)}`, '_blank', 'noopener')
+  }
+  grip.onpointerdown = (ev) => {
+    ev.preventDefault()
+    const y0 = ev.clientY
+    const h0 = height
+    const move = (e) => {
+      height = Math.max(120, Math.min(window.innerHeight - 120, h0 + (y0 - e.clientY)))
+      el.style.height = `${height}px`
+      squeeze()
+      d.term?.fit()
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      safeSet('sbc-drawer-h', String(height))
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  window.addEventListener('beforeunload', unload)
+  window.addEventListener('resize', onResize)
+  try {
+    d.term = await openTerminal(host, {
+      api: call,
+      target,
+      session,
+      ephemeral: true,
+      fontSize: 12,
+      onError: (m) => ui.notice(`console: ${m}`),
+      // the shell ended by itself (Ctrl-D, exit): the drawer goes too. Killed (code null:
+      // sandbox restart, heartbeat lost) it stays, so you see what happened
+      onExit: (code) => {
+        if (code !== null) return setTimeout(() => d.close(), 400)
+        label.textContent = `⌨ sandbox of ${name} (terminal ended: ✕ to close)`
+      },
+    })
+  } catch (e) {
+    await d.close()
+    throw e
+  }
+  if (drawer !== d) return d.term.close() // closed while opening
+  d.term.focus()
+}
+
+/** A small header button. */
+function button(text, title) {
+  const b = document.createElement('button')
+  b.textContent = text
+  b.title = title
+  b.style.cssText =
+    'background:none;border:0;color:inherit;cursor:pointer;font:inherit;padding:2px 4px'
+  return b
+}
+
+/** localStorage that may throw (private windows). */
+function safeGet(k) {
+  try {
+    return localStorage.getItem(k)
+  } catch {
+    return null
+  }
+}
+function safeSet(k, v) {
+  try {
+    localStorage.setItem(k, v)
+  } catch {
+    // not kept
+  }
+}

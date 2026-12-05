@@ -50,6 +50,9 @@ optional "git" 'command -v git'
 optional "curl" 'command -v curl'
 optional "pip" 'command -v pip3 || python3 -m pip --version'
 optional "numpy/matplotlib" "python3 -c 'import numpy, matplotlib'"
+optional "vim, tmux, htop (sandbox console; SANDBOX_INSTALL term)" 'command -v vim && command -v tmux && command -v htop'
+optional "256 colours (sandbox console)" 'test "$(TERM=xterm-256color tput colors)" = 256'
+optional "pkill (sandbox console ends a terminal's processes)" 'command -v pkill'
 
 if [ "$fail" = 0 ]; then
   echo "required tools present"

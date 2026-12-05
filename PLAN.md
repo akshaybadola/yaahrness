@@ -52,7 +52,7 @@ and try it.
       `/access-requests`), scheduler jobs when enabled. `plugins`: every plugin with status,
       version, runtime and the error of failed ones. `<plugin>`: status, error, tools, services,
       capabilities used/denied (`/plugins/:id/capabilities`). Failures stand out.
-- [ ] Plugin commands: `/sh` (sandbox-console), `/py` (jupyter), `/git`, `/files`, `/open`,
+- [ ] Plugin commands: `/py` (jupyter), `/git`, `/files`, `/open`,
       `/egress allow|deny`, `/paper`, `/cite`, `/trace`, `/alias`.
 - [ ] `ui.command` from process plugins: works through `k.call` (`assets`, `contribute`,
       `http.route` are in `REMOTE_PATHS`) but is undocumented and untested. Add an example to
@@ -78,6 +78,16 @@ and try it.
 
 Estimate: about 1 h agent; review plus a browser check.
 
+
+### Sandbox console (generic) and terminals
+Built 2026-12-05 (changelog in `DESIGN.md`: private tools, `pty` contract, podman pty, exec
+wrapper, tool-backed provider, `/sh`, audit kinds). Left:
+- [ ] `npm run test:podman` with node-pty installed and an image built with `SANDBOX_INSTALL` `term`
+      (`tput colors` = 256, vim, Ctrl-C, no leaked `podman exec`): written, not run here (no podman).
+- [ ] Browser check left: reconnect after a kernel restart, a large paste, the command box with the
+      trainer tools against a real VM (the page and the `/console inline` drawer were checked in
+      Chromium against the test backend).
+- [ ] Webmacs is separate (terminal passthrough patch); a VM PTY for the trainer is not planned.
 
 ## Later
 
@@ -111,28 +121,11 @@ Estimate: about 1 h agent; review plus a browser check.
 - [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user
       machine.
 
-### Sandbox console (generic) and terminals
-- [ ] Move `sandbox-console` from the trainer repo into `plugins/`, on the `sandbox` service only.
-      Contract: `capabilities().console: 'pty'|'pipe'|'exec'` and optional
-      `sandbox.pty?(session, {argv, cols, rows, env, cwd})` → `{id, write, resize, kill, onData,
-      onExit}`. The page picks its UI from it: xterm.js for `pty`, the command box for `pipe` and
-      `exec` (`exec` keeps cwd/env with a wrapper). Opening a terminal is one dispatched tool call
-      (auto-allowed in the console's session); input lines and capped, coalesced output are logged
-      (`console_input`, `console_output`). `/sh <cmd>` in the composer = `exec` in the chat's sandbox.
-- [ ] sandbox-podman `pty`: node-pty (optional dependency, installed by a script) around
-      `podman exec -it`; fallback `script -qfc` + `stty` for resize.
-- [ ] Kernel streaming for terminals: `k.http.ws(path, onConn)` (WebSocket upgrade in serve.js)
-      and its relay to plugin hosts (routes in hosts are buffered today).
-- [ ] trainer: a `sandbox` service adapter over `trainer_sandbox_*` (`console: 'exec'`); `pty` on
-      the VM is possible later (wrapper `--pty` mode, service WebSocket), not forbidden by its
-      principle 4 (no shell *outside* the sandbox unit).
-
 ### Plugin runtimes
 - [ ] Python helper: ordered output callbacks for `sandbox.spawn` (callbacks run in a thread
       each today), so process plugins can hold a sandbox process as easily as Node ones.
 - [ ] Move the trusted plugins that do not need the kernel's privileges into plugin hosts (check
-      code-exec, sandbox-files, trajectory, notify; sandbox-console already runs in a host, being
-      outside `plugins/`).
+      code-exec, sandbox-files, trajectory, notify; sandbox-console runs in `host:console`).
 
 ### Carried over
 - [ ] `maxSteps` per session (the other session settings are done).

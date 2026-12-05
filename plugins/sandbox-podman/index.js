@@ -25,7 +25,7 @@ export default {
    *
    * @param {object} k  kernel API object
    */
-  setup(k) {
+  async setup(k) {
     const egress = k.services.optional('egress')
     const defaultEnvFile = path.join(k.home, 'sandbox.env')
     /** Engine settings: env + defaults, then the plugin config on top. */
@@ -68,6 +68,8 @@ export default {
       return out
     }
     const engine = createEngine(cfg, { egress, log: k.logger, mountsFor })
+    // capabilities().console is known once node-pty has loaded (or failed to)
+    await engine.ptyReady
     k.services.provide('sandbox', engine)
 
     // per-session read-only data folders, chosen by the user (UI or an approved tool of another plugin)

@@ -1,7 +1,7 @@
 {
   "name": "yaahrness: yet-another-agent-harness",
   "private": true,
-  "version": "0.4.10",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,9 +17,12 @@
     "format": "prettier --write 'kernel/**/*.js' 'plugins/**/*.{js,jsx,css}' 'tests/**/*.mjs' 'tests/fixtures/**/*.js' 'sandbox/**/*.mjs' vite.config.js && black -q -l 100 tests examples plugins",
     "test:config-ui": "bash tests/e2e/config-ui.sh",
     "bundle": "node scripts/bundle.mjs",
-    "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins')"
+    "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins') && echo 'optional: npm run pty:install for terminals in the sandbox console'",
+    "pty:install": "npm install --no-save --no-audit --no-fund node-pty@^1.1.0 || echo 'node-pty did not build (needs make, g++, python3; offline: npm_config_nodedir=<node prefix> npm run pty:install). The sandbox console falls back to commands.'"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "croner": "^9.1.0",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
