@@ -61,8 +61,8 @@ export const uid = () => Date.now().toString(36) + Math.random().toString(36).sl
 
 /** Settings used until the user changes them. */
 export const DEFAULT_SETTINGS = {
-  provider: 'azure', // 'azure' | 'openai' — connection details come from env vars on the server
-  models: { azure: '', openai: '' }, // selected model/deployment per provider ('' = server default)
+  provider: 'azure', // 'azure' | 'openai' | 'gemini' — connection details come from env vars on the server
+  models: { azure: '', openai: '', gemini: '' }, // selected model/deployment per provider ('' = server default)
   effort: '', // reasoning effort: '' (omit) | minimal | low | medium | high
   tools: 'off', // code-execution tools: 'off' | 'ask' (confirm each call) | 'auto'
   systemPrompt: '',

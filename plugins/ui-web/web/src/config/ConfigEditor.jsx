@@ -749,7 +749,11 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     if (!e || e.source !== 'file' || f.type === 'secret') {
       return undefined
     }
-    return f.type === 'integer' || f.type === 'number' ? Number(e.value) : e.value
+    if (f.type === 'integer' || f.type === 'number') {
+      const n = e.value === '' ? NaN : Number(e.value)
+      return Number.isNaN(n) ? undefined : n // unparsable (or masked) text: show as unset
+    }
+    return e.value
   }
 
   /** Save the edits (all sections): env variables, file locations, default chat plugins. */

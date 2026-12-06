@@ -1139,7 +1139,8 @@ export default {
       const provider = s.provider || d.defaultProvider
       const tools = s.tools ?? d.defaultTools
       return {
-        provider: provider === 'openai' ? 'openai' : 'azure',
+        // any provider id; the llm service is the authority and rejects unknown ones by name
+        provider: /^[a-z][\w-]*$/i.test(provider || '') ? provider : 'azure',
         model: s.model || d.defaultModel || '',
         effort: s.effort || '',
         temperature: s.temperature ?? '',

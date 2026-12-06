@@ -24,7 +24,8 @@
         "type": "enum",
         "values": [
           "azure",
-          "openai"
+          "openai",
+          "gemini"
         ],
         "help": "Used when a client sends no provider (the web UI always sends one)"
       },

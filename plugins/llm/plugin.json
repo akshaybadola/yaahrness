@@ -1,7 +1,7 @@
 {
   "id": "llm",
   "version": "1.0.0",
-  "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, and Claude on Azure Foundry. Credentials come from env vars.",
+  "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, Claude on Azure Foundry and Google Gemini. Credentials come from env vars.",
   "runtime": "node",
   "entry": "index.js",
   "provides": {
@@ -68,7 +68,7 @@
         "min": 100,
         "default": 1000,
         "label": "Backoff base (ms)",
-        "help": "Retry n waits between half and all of min(max, base\u00b73^(n-1))"
+        "help": "Retry n waits between half and all of min(max, base·3^(n-1))"
       },
       {
         "key": "retryMaxMs",
@@ -156,7 +156,7 @@
         "type": "string",
         "group": "OpenAI-compatible",
         "placeholder": "http://127.0.0.1:8000/v1",
-        "help": "Base URL of an OpenAI-compatible API (OpenAI, llama.cpp, vLLM\u2026). A trailing /v1 is fine."
+        "help": "Base URL of an OpenAI-compatible API (OpenAI, llama.cpp, vLLM…). A trailing /v1 is fine."
       },
       {
         "key": "OPENAI_API_KEY",
@@ -277,6 +277,52 @@
         ]
       },
       {
+        "key": "GEMINI_API_KEY",
+        "type": "secret",
+        "group": "Google Gemini",
+        "help": "Gemini API key (Google AI Studio)."
+      },
+      {
+        "key": "GEMINI_API_MODEL",
+        "type": "string",
+        "group": "Google Gemini",
+        "label": "Default model",
+        "placeholder": "gemini-3-flash-preview",
+        "help": "Default model, e.g. gemini-3-flash-preview or gemini-2.5-pro."
+      },
+      {
+        "key": "GEMINI_API_MODELS",
+        "type": "csv",
+        "group": "Google Gemini",
+        "label": "More models",
+        "help": "Other models offered in the model picker (comma-separated)."
+      },
+      {
+        "key": "GEMINI_API_ENDPOINT",
+        "type": "string",
+        "group": "Google Gemini",
+        "placeholder": "https://generativelanguage.googleapis.com/v1beta",
+        "help": "Default: the public Gemini API (v1beta)."
+      },
+      {
+        "key": "GEMINI_INCLUDE_THOUGHTS",
+        "default": "on",
+        "type": "enum",
+        "values": [
+          "on",
+          "off"
+        ],
+        "group": "Google Gemini",
+        "help": "Stream thought summaries (on, default) or not."
+      },
+      {
+        "key": "GEMINI_MAX_OUTPUT_TOKENS",
+        "type": "integer",
+        "min": 1,
+        "group": "Google Gemini",
+        "help": "Cap on output tokens per response. Empty: the API default."
+      },
+      {
         "key": "HTTPS_PROXY",
         "type": "string",
         "group": "Network",
@@ -294,7 +340,8 @@
     },
     "secrets": [
       "AZURE_*",
-      "OPENAI_*"
+      "OPENAI_*",
+      "GEMINI_*"
     ],
     "net": [
       "*"

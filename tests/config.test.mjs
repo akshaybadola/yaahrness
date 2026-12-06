@@ -320,3 +320,21 @@ test('locations: config and env files chosen in the UI are used after a restart;
     await h.close()
   }
 })
+
+test('envState: declared non-secret keys are not masked by name (*_MAX_OUTPUT_TOKENS)', async () => {
+  const { envState } = await import('../kernel/settings.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envstate-'))
+  const file = path.join(dir, 'harness.env')
+  fs.writeFileSync(
+    file,
+    'GEMINI_MAX_OUTPUT_TOKENS=8192\nGEMINI_API_KEY=abcdefghijkl\nSTRAY_TOKEN=abcdefghijkl\n',
+  )
+  const s = envState(
+    file,
+    ['GEMINI_MAX_OUTPUT_TOKENS', 'GEMINI_API_KEY'],
+    new Set(['GEMINI_API_KEY']),
+  )
+  assert.equal(s.GEMINI_MAX_OUTPUT_TOKENS.value, '8192')
+  assert.equal(s.GEMINI_API_KEY.value, '••••ijkl')
+  assert.equal(s.STRAY_TOKEN.value, '••••ijkl', 'undeclared keys still masked by name')
+})
