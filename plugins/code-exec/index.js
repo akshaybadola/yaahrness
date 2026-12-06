@@ -5,7 +5,7 @@
  * Example:
  *   run_code  {"language":"python","code":"print(1+1)"}  -> "exit code: 0 ... --- stdout ---\n2"
  *   bash      {"command":"pip install requests"}
- *   GET /api/code-exec/file?session=<id>&path=plot.png&token=<token>   (image, html preview, ...)
+ *   GET /api/code-exec/file?session=<id>&path=plot.png   (image, html preview, ...; sign-in cookie)
  */
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -230,7 +230,8 @@ export default {
           fail(res, e.status || 400, e.message)
         }
       },
-      { auth: 'query' },
+      // the sign-in cookie, not ?token=: a preview's own scripts can read its URL (location.href)
+      { auth: 'token' },
     )
   },
 }

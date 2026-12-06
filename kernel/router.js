@@ -39,7 +39,7 @@ export function newRecord() {
  * @param {string} method  HTTP method
  * @param {string} pattern  path with `:name` parameters
  * @param {Function} handler  `(req, res, ctx) => any`
- * @param {'none'|'token'|'query'} [auth]  default: none for GET, token otherwise
+ * @param {'none'|'token'|'query'} [auth]  default: token for every method
  * @param {string} [plugin]  owner, for diagnostics
  * @returns {{method: string, re: RegExp, keys: string[], handler: Function, auth: string|undefined,
  *   plugin: string, pattern: string}}

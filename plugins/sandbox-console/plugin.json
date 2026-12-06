@@ -139,7 +139,6 @@
     },
     "events": {
       "append": [
-        "approval",
         "console_input",
         "console_output"
       ],
@@ -155,6 +154,13 @@
     "contribute": [
       "ui.link",
       "ui.command"
-    ]
+    ],
+    "approvals": {
+      "grant": [
+        "sandbox_console_*",
+        "bash",
+        "trainer_sandbox_*"
+      ]
+    }
   }
 }

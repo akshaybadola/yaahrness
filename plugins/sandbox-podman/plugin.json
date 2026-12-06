@@ -161,6 +161,7 @@
       },
       {
         "key": "runArgs",
+        "handEdit": true,
         "type": "list",
         "item": {
           "type": "string"
@@ -189,6 +190,7 @@
       },
       {
         "key": "SANDBOX_PODMAN",
+        "handEdit": true,
         "default": "podman",
         "type": "string",
         "group": "Sandbox: container",
@@ -432,6 +434,7 @@
       },
       {
         "key": "SANDBOX_NSENTER",
+        "handEdit": true,
         "default": "nsenter",
         "type": "string",
         "group": "Sandbox: network",
@@ -440,6 +443,7 @@
       },
       {
         "key": "SANDBOX_NFT",
+        "handEdit": true,
         "default": "/usr/sbin/nft",
         "type": "string",
         "group": "Sandbox: network",

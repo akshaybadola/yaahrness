@@ -43,7 +43,7 @@ errors as they are (their cause chain and a hint are written). Lines go to stder
 ### Log — `k.log` (the only durable state; see EVENTS.md)
 | call | does |
 |---|---|
-| `append(session, kind, payload, {actor})` | appends one JSONL line (fsync) and returns the event. `actor` defaults to the plugin id |
+| `append(session, kind, payload, {actor})` | appends one JSONL line (fsync) and returns the event. `actor` is the plugin id unless the plugin may act as another (`events.actor`); the kernel stamps `origin: <plugin id>`. `session`, `approval`, `approval_request` are kernel-only; `user`, `assistant`, `tool_call`, `tool_result`, `llm_call` need a literal `events.append` entry (Capabilities below) |
 | `read(session, {since, kinds})` | this session's **own** events |
 | `readAll(session)` | events along the branch (a fork's inherited prefix + its own) |
 | `latest(session, kind)` | newest event of a kind, or `null` |
@@ -61,6 +61,11 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 | `settings.effective(fn)` | report the config the plugin runs with (env and defaults applied); `fn()` returns a plain object. The configuration editor uses it for placeholders and as the starting point of "Edit as JSON" |
 | `settings.onChange(fn)` | apply a saved config without a restart: `fn(config)` (may be async) gets the plugin's new saved config when every changed field has `apply: 'live'\|'sandbox'`; a throw falls back to "restart needed". Node plugins (in-process or in a plugin host) |
 | `acceptUser(kind, {validate?})` | let UIs append events of `kind` (must be `<plugin id>.<name>`, one owner per kind) through `POST /api/sessions/:id/events`; `validate(payload)` throws to reject with a 400. Listed in `/api/hello` under `contributions.userEvents` |
+
+### Approvals — `k.approvals`
+| call | does |
+|---|---|
+| `grant(session, {tool, reason?})` | "always allow" `tool` in a session **this plugin created** (e.g. sandbox-console's console session). The kernel writes the `approval` event (actor `kernel`, `payload.by` = plugin); null when already granted. Needs `approvals.grant` (glob list of tool names); outside the kernel process also an operator grant. The approvals and guard plugins honour only kernel-written grants |
 
 ### Tools — `k.tools`
 ```js
@@ -100,12 +105,12 @@ Fragments appended to the system prompt by the agent loop (and logged as a `syst
 
 ### HTTP — `k.http`
 `route(method, path, handler, {auth})` mounts `/api/<id><path>`; `path` may contain `:params`. Handler: `(req, res, { params, query, json(), kernel })`.
-`auth`: `'token'` (default for non-GET: header `x-harness-token`), `'query'` (header or `?token=`; for URLs used in `<img src>`), `'none'` (default for GET).
+`auth`: `'token'` (default for every method, GETs included: header `x-harness-token` or the browser's sign-in cookie), `'query'` (also `?token=`; avoid it, URLs leak, and browsers send the cookie with `<img src>` anyway), `'none'` (public: anyone who reaches the port).
 All routes sit behind the kernel's Host/Origin/Sec-Fetch-Site guard. `mountRoot(handler)` (permission `http:root`) serves the app at `/` in standalone mode.
 
 ### Extension points & assets
 `k.contribute(point, data)` publishes data under a named extension point (`GET /api/contributions?point=…`); `k.assets(relDir)` serves
-`<plugin>/<relDir>/*.{js,mjs,css,json,svg,png}` at `/api/assets/<id>/<file>`. Shipped point: `ui.renderer` (UI_CONTRACT.md).
+`<plugin>/<relDir>/*.{js,mjs,css,json,svg,png}` at `/api/assets/<id>/<file>`. `relDir` must resolve (realpath, symlinks too) inside the plugin's folder. Shipped point: `ui.renderer` (UI_CONTRACT.md).
 
 ### Lifecycle — `k.lifecycle.on(name, fn)`; `k.onStop(fn)`
 Hooks: `session.deleted(sessionId)` (awaited before the log is removed; also for archived chats), `session.archived(sessionId)` (awaited before the log moves to `sessions/archive/`: stop work, keep files), `session.restored(sessionId)` (after it is live again), `session.forked(parentId, childId)`. `onStop` runs at shutdown.
@@ -117,14 +122,16 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 
 | key | gates |
 |---|---|
-| `events.append` / `events.subscribe` / `events.emit` / `events.user` | `k.log.append` kinds / `k.events.on` kinds / `k.events.emit` types / `k.events.acceptUser` kinds |
+| `events.append` / `events.subscribe` / `events.emit` / `events.user` | `k.log.append` kinds / `k.events.on` kinds / `k.events.emit` types / `k.events.acceptUser` kinds. Trusted kinds (`user`, `assistant`, `tool_call`, `tool_result`, `llm_call`) only when listed literally (strict, below) |
+| `events.actor` | other actors the plugin may record for its events and tool calls (`opts.actor`), listed literally (strict): e.g. `["user", "agent"]`. Without it every event and call is attributed to the plugin id |
+| `approvals.grant` | tool names (globs) `k.approvals.grant` may "always allow" in the plugin's own sessions (strict) |
 | `sessions` | `"read"` (`log.read/readAll/latest/list/open`), `"create"`, `"fork"` |
 | `tools.register` / `tools.dispatch` | tool names it registers / dispatches |
 | `policy`, `context`, `assets` | booleans |
 | `http.routes`, `http.root` | booleans |
 | `contribute`, `lifecycle` | extension points / hook names |
 | `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included |
-| `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins). A private address only when named literally (`"127.0.0.1"`) |
+| `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins), optionally with a port (`"api.x.com:443"`: that port only). A private or loopback address only when host **and port** are named literally (`"127.0.0.1:8001"`); the harness's own API port never |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
 | `blobs` | out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
@@ -133,6 +140,9 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
 `capabilities`; lists are united). Grants are shown in the report.
 Services are declared by `requires`/`optional` (may use) and `provides` (may publish).
+**Strict capabilities** (`events.actor`, `approvals.grant`, trusted kinds in `events.append`) ignore `undeclared` and
+`mode: "warn"`: they need an explicit entry, and a plugin that does not run in-process needs that entry in
+`plugins.grants.<id>` as well, not only in its own manifest (SECURITY.md, "What a plugin may write and claim").
 Kernel config `"capabilities": {"mode": "enforce"|"warn", "undeclared": "warn"|"allow"|"deny"}`: a declared plugin's
 undeclared use throws (`enforce`, default) or is only recorded (`warn`); a plugin without a declaration is allowed and
 reported (`undeclared: "warn"`, default), allowed silently, or refused.
@@ -148,7 +158,7 @@ and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`).
 | mode | for | isolation |
 |---|---|---|
 | `inproc` | Node plugins in trusted folders (default there) or listed | none: full kernel privileges; capability checks are accountability, not security |
-| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers), HTTP via the egress proxy |
+| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers unless a member declares `exec`), HTTP via the egress proxy |
 | `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy; under bwrap when it works (`plugins.confine`, SECURITY.md): only its folders, data dir and declared `fs`/`mounts`, no network unless it declares `net`. Unconfined it reads anything the kernel's user can |
 
 Plugins in one host group share a process (and can reach each other): group only plugins that trust each other.
@@ -163,7 +173,7 @@ are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` ser
 
 ## Failure and trust model
 - `inproc` Node plugins run **in the kernel process with full privileges**: only trust plugins you have read. Hosted and process plugins get a minimal environment (only declared secrets) and talk to the kernel over a pipe; their filesystem limits are described per runtime in SECURITY.md.
-- A plugin's **browser modules** run with the app's origin and the API token, whatever runtime its backend uses (SECURITY.md, "UI token").
+- A plugin's **browser modules** run with the app's origin and its sign-in cookie, whatever runtime its backend uses (SECURITY.md, "UI token").
 - Plugins can never lower a tool's tier, skip the dispatcher, or edit past log lines (append-only API).
 - A crash in a subscriber, policy or tool is contained and logged; the dispatcher turns it into an error `tool_result`.
 

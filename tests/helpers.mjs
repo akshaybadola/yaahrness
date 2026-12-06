@@ -133,12 +133,16 @@ export async function boot({
     } catch {}
     return { status: r.status, json, text, headers: r.headers }
   }
+  /** fetch() with the API token header (every route but /hello and /login needs it). */
+  const authFetch = (url, init = {}) =>
+    fetch(url, { ...init, headers: { 'x-harness-token': kernel.token, ...(init.headers || {}) } })
   return {
     kernel,
     home,
     stubDir,
     base,
     api,
+    fetch: authFetch,
     /** Every podman call made through the stub, as argv arrays. */
     stubArgv: () =>
       fs.existsSync(path.join(stubDir, 'argv.log'))

@@ -54,16 +54,16 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 ## 3. Plugin → kernel
 | method | kind | params | result |
 |---|---|---|---|
-| `log.append` | request | `{session, kind, payload, actor?}` | the stored event |
+| `log.append` | request | `{session, kind, payload, actor?}` | the stored event. `actor` other than the plugin id needs `events.actor` plus an operator grant; kernel-only and trusted kinds as in PLUGIN_CONTRACT.md (`log.append`) |
 | `log.read` / `log.readAll` / `log.latest` | request | `{session, since?, kinds?}` / `{session}` / `{session, kind}` | events / event / null |
 | `session.list` / `session.create` | request | `{}` / `{title?, feed?}` (`feed: true`: a feed session, not a chat) | list (with `feed`) / `{id}` |
 | `events.emit` | request | `{session, type, data}` | null (ephemeral event) |
 | `tools.list` / `tools.dispatch` | request | `{}` / `{session, call:{id,name,args}}` | tools / the logged `tool_result` payload |
-| `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `"permissions": ["llm"]` in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |
+| `llm.complete` | request | `{session, messages, purpose?, provider?, model?, effort?, temperature?}` (defaults from plugin config `llm`) | `{content, usage, seq}`. Needs `capabilities.llm` (or the legacy `"permissions": ["llm"]`) in plugin.json and an enabled `llm` provider. The kernel makes the call (keys never reach the plugin) and logs one `llm_call` event in `session`. Timeout: config `llm.timeoutMs`, default 300 s |
 | `blobs.put` | request | `{base64}` (≤ 16 MiB) | `{blob, size}`; needs capability `blobs`. Python: `p.put_blob(data)` |
 | `blobs.get` | request | `{blob}` | `{base64, size}` or null; needs capability `blobs` |
 | `blobs.begin` / `blobs.write` / `blobs.commit` / `blobs.abort` | request | `{}` / `{upload, base64}` / `{upload}` / `{upload}` | `{upload}` / `{size}` / `{blob, size}` / null: a streamed blob (hashed as it arrives; cap: kernel config `plugins.blobs.maxBytes`, default 512 MiB; idle uploads dropped after 10 min). Python: `p.put_file(path)` → `{blob, size}` |
-| `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective`. Same capability checks as in-process |
+| `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective/onChange`, `approvals.grant`. Same capability checks as in-process; strict ones (`events.actor`, `approvals.grant`, trusted kinds) also need an operator grant (`plugins.grants.<id>`). `tools.dispatch` options: only `actor` (checked) and `meta` pass |
 | `service.call` | request | `{name, method, args}` | the result of `services.get(name)[method](...args)` |
 | `fn.call` | request | `{id, args}` | call a kernel-side function handle |
 | `tool.progress` | notification | `{session, call_id, stream, text}` | none (shown live in the tool card) |

@@ -6,7 +6,10 @@ One session = one file `harness-data/sessions/<id>.jsonl`; **the file is the tra
 { "seq": 7, "ts": 1731600000.12, "session": "mwg…", "kind": "tool_call",
   "payload": { … }, "parent": 6, "actor": "agent", "v": 1 }
 ```
-`seq` is monotonic along a branch. `parent` is the previous seq on that branch. `actor` ∈ `user | agent | system | <plugin id>`.
+`seq` is monotonic along a branch. `parent` is the previous seq on that branch. `actor` ∈ `user | agent | system | kernel | <plugin id>`.
+An event a plugin wrote also has `origin: <plugin id>` (stamped by the kernel; a plugin cannot set or omit it); events the
+kernel writes itself have no `origin`. A plugin records an actor other than its own id only if it lists it in
+`capabilities.events.actor` (SECURITY.md). `session`, `approval` and `approval_request` are written by the kernel only.
 Writes are single lines with flush + fsync and are never rewritten. A torn last line after a crash is ignored on load.
 
 ## Persisted kinds (core)
@@ -21,7 +24,7 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `assistant` | agent-loop | `{ stream, text, reasoning?, tool_calls?:[{id,name,args}], thinking_blocks?, model, usage?, error?, aborted? }` |
 | `tool_call` | dispatcher | `{ call_id, name, args \| args_raw, tier }` |
 | `approval_request` | dispatcher | `{ call_id, tool, args, tier, reason }` |
-| `approval` | kernel route / dispatcher | `{ call_id, granted, by:'user'\|'system', reason?, remember?, tool?, args? }` — `args`: the arguments the approver edited; the tool runs with them |
+| `approval` | kernel only: approvals route (actor `user`), dispatcher (actor `system`), `k.approvals.grant` (actor `kernel`, `call_id: null`, `by: <plugin>`) | `{ call_id, granted, by:'user'\|'system'\|<plugin>, reason?, remember?, tool?, args? }` — `args`: the arguments the approver edited; the tool runs with them. Policies honour a remembered grant only from actor `user` or `kernel` without `origin` |
 | `tool_result` | dispatcher | `{ call_id, ok, content, data?, truncated?, full_ref?, denied?, aborted?, interrupted?, duration_ms }` |
 | `llm_call` | kernel, for a process plugin's `llm.complete` | `{ purpose, request: {provider, model, effort, temperature, messages}, response: {content, usage} }` or `{ purpose, request, error }` — appended **after** the call; not rendered to the agent's model |
 | `<plugin>.<name>` posted by a UI | `POST /sessions/:id/events` (actor `user`) | any JSON object; only kinds a plugin accepted with `k.events.acceptUser` (or `userEvents` in a process plugin's `initialize` reply) |

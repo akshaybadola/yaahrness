@@ -101,7 +101,7 @@ async function start(config) {
   const base = `http://127.0.0.1:${server.address().port}/api`
   /** Call the API with the current token. */
   const api = async (method, p, body) => {
-    const token = (await (await fetch(base + '/hello')).json()).token
+    const token = host.auth.token
     const r = await fetch(base + p, {
       method,
       headers: { 'Content-Type': 'application/json', 'X-Harness-Token': token },
@@ -212,7 +212,8 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     const oldToken = h.host.kernel.token
     r = await h.api('POST', '/config/restart')
     assert.equal(r.status, 200)
-    assert.notEqual(h.host.kernel.token, oldToken)
+    // the token is the host's (token file): signed-in browsers survive an in-process restart
+    assert.equal(h.host.kernel.token, oldToken)
     const st = (await h.api('GET', '/settings-demo/state')).json
     assert.equal(st.config.count, 3)
     assert.equal(st.model, 'gpt-x', 'env file applied on restart')

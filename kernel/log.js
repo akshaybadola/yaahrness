@@ -15,6 +15,22 @@ import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 
 /** Valid session ids (also used as file names, so no path characters). */
+/**
+ * Is this event a remembered "always allow" grant the policies may honour? Only the kernel writes
+ * `approval` events (the user's answer: actor "user"; k.approvals.grant: actor "kernel"); a plugin
+ * cannot (KERNEL_KINDS in index.js). Older logs may hold plugin-written approvals: those carry
+ * another actor and are ignored.
+ *
+ * @param {object} e  an event
+ * @returns {boolean}
+ */
+export const isTrustedGrant = (e) =>
+  e?.kind === 'approval' &&
+  !e.origin &&
+  (e.actor === 'user' || e.actor === 'kernel') &&
+  e.payload?.granted === true &&
+  e.payload?.remember === true
+
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 /** Valid blob ids: a lowercase sha256 hex digest. */
 export const SHA_RE = /^[a-f0-9]{64}$/
@@ -252,7 +268,7 @@ export class Session {
    * @param {{actor?: string}} [opts]
    * @returns {object} the stored event `{seq, ts, session, kind, payload, parent, actor, v}`
    */
-  append(kind, payload = {}, { actor = 'system' } = {}) {
+  append(kind, payload = {}, { actor = 'system', origin } = {}) {
     if (typeof kind !== 'string' || !/^[a-z][\w.:-]{0,47}$/i.test(kind)) {
       throw new Error(`invalid event kind "${kind}"`)
     }
@@ -265,6 +281,8 @@ export class Session {
       payload,
       parent: prev?.seq ?? (this.fork ? this.fork.at : null),
       actor,
+      // the plugin that wrote it (stamped by the kernel); absent: the kernel wrote it
+      ...(origin ? { origin } : {}),
       v: LOG_VERSION,
     }
     if (this.fd === null) {

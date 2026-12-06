@@ -100,6 +100,30 @@ export const readJsonFile = (file, fallback) => {
 export const within = (base, target) => target === base || target.startsWith(base + path.sep)
 
 /**
+ * Resolve `rel` under `base` and refuse anything that leaves it, symlinks included (realpath on
+ * both sides). Throws when the result is outside `base` or does not exist.
+ *
+ * Example: containedDir('/p/notify', 'ui') -> '/p/notify/ui'; containedDir('/p/notify', '/etc') throws
+ *
+ * @param {string} base
+ * @param {string} rel
+ * @returns {string}  the real path
+ */
+export function containedDir(base, rel) {
+  const root = fs.realpathSync(path.resolve(base))
+  let abs
+  try {
+    abs = fs.realpathSync(path.resolve(root, String(rel ?? '')))
+  } catch {
+    throw new Error(`"${rel}" does not exist under the plugin folder`)
+  }
+  if (!within(root, abs)) {
+    throw new Error(`"${rel}" is outside the plugin folder`)
+  }
+  return abs
+}
+
+/**
  * Validate tool arguments against a tiny JSON-schema subset (type, enum, required, properties).
  *
  * @param {object} schema  e.g. { required: ['q'], properties: { q: { type: 'string' } } }

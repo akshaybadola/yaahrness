@@ -38,6 +38,7 @@
       },
       {
         "key": "python",
+        "handEdit": true,
         "type": "string",
         "placeholder": "python3"
       }
@@ -78,6 +79,7 @@
       },
       {
         "key": "SANDBOX_EGRESS_PYTHON",
+        "handEdit": true,
         "default": "python3",
         "type": "string",
         "group": "Egress proxy",

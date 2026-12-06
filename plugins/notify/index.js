@@ -105,8 +105,8 @@ export default {
         k.log.append(
           q.session,
           'notify.answer',
+          // the channel is in `via`; the actor is this plugin (a plugin cannot pick any actor)
           { qid, answer: Array.isArray(answer) ? answer.map(String) : String(answer), via: by },
-          { actor: by },
         )
         return true
       },

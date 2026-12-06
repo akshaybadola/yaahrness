@@ -65,6 +65,10 @@
         "sandbox-git.repo",
         "sandbox-git.export",
         "sandbox-git.applied"
+      ],
+      "actor": [
+        "user",
+        "agent"
       ]
     },
     "sessions": [

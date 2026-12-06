@@ -110,7 +110,7 @@ test('run keeps going when the client stream disconnects (tab closed)', async ()
     const s = newSession(b)
     globalThis.__llm.script.push({ wait: 300, content: 'finished anyway' })
     const ctl = new AbortController()
-    const res = await fetch(`${b.base}/sessions/${s}/stream?since=0`, { signal: ctl.signal })
+    const res = await b.fetch(`${b.base}/sessions/${s}/stream?since=0`, { signal: ctl.signal })
     assert.equal(res.status, 200)
     await send(b, s, { text: 'long task' })
     ctl.abort() // the browser tab goes away mid-run

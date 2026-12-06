@@ -116,15 +116,15 @@ test('trajectory routes: page, session list, one session', async () => {
   try {
     const s = newSession(b)
     b.kernel.store.open(s).append('inject', { source: 'x', text: 'hello' }, { actor: 'test' })
-    const page = await fetch(`${b.base}/trajectory/`)
+    const page = await b.fetch(`${b.base}/trajectory/`)
     assert.equal(page.status, 200)
     assert.match(await page.text(), /<title>Trajectories<\/title>/)
-    const list = await (await fetch(`${b.base}/trajectory/sessions`)).json()
+    const list = await (await b.fetch(`${b.base}/trajectory/sessions`)).json()
     assert.ok(list.sessions.some((x) => x.id === s))
-    const t = await (await fetch(`${b.base}/trajectory/sessions/${s}`)).json()
+    const t = await (await b.fetch(`${b.base}/trajectory/sessions/${s}`)).json()
     assert.equal(t.session.id, s)
     assert.equal(t.steps.at(-1).type, 'wake')
-    assert.equal((await fetch(`${b.base}/trajectory/sessions/nope`)).status, 404)
+    assert.equal((await b.fetch(`${b.base}/trajectory/sessions/nope`)).status, 404)
   } finally {
     await b.close()
   }

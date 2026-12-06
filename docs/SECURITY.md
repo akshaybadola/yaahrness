@@ -22,24 +22,31 @@ them. Keep it current when a boundary changes.
 
 | Protects | How |
 | --- | --- |
-| Other websites driving the kernel (CSRF, DNS rebinding) | Guard on every request: local `Host` (or `ALLOWED_HOSTS`), matching `Origin`, `Sec-Fetch-Site: cross-site` refused |
-| Writes from scripts that cannot read `/hello` | Per-process token (`x-harness-token`), new on every start |
-| Sandbox files and blobs rendered as active content | `Content-Security-Policy: sandbox`, `nosniff`; only image mimes echoed for blobs |
+| Other websites driving the kernel (CSRF, DNS rebinding) | Guard on every request: local `Host` (or `ALLOWED_HOSTS`), matching `Origin`, `Sec-Fetch-Site: cross-site` or `same-site` refused (cookies ignore ports, so another app on `localhost:<other port>` is the same site) |
+| Local processes and plugins that reach the port | **Every** route needs the API token, reads included, except `GET /hello` (says only whether the caller is signed in) and `GET /login` (`kernel/auth.js`). `/hello` never returns the token |
+| Getting the token | `<home>/api-token` (0600, owned by the user; replaced if others can read it). The home folder is 0700 and never mounted into plugins. Browsers sign in with a one-time link printed at start (`/api/login?code=…`, valid 24 h, single use per process); `npm run login` signs a fresh one from the token file. Scripts send `x-harness-token` |
+| A signed-in browser being driven by a page | The sign-in cookie is `HttpOnly; SameSite=Strict; Path=/api`, so page scripts cannot read it and other sites never send it; state-changing requests with the cookie must also carry `x-harness-request: 1`, which forms and links cannot set |
+| A settings write turning into code execution (finding A) | `PUT /config/env` writes only variables the kernel or a plugin declares (`settings.env`, `capabilities.secrets`), and never ones that pick programs or their environment: `PATH`, `LD_*`, `DYLD_*`, `NODE_*`, `NPM_*`, `PYTHON*`, `*_PROXY`, `BASH_ENV`, `ENV`, `SHELL`, `HOME`, `GIT_*`, `SSH_*`, `XDG_*`, `TMPDIR`, `SANDBOX_RUN_ARGS`, or fields marked `"handEdit": true`. Plugin settings marked `handEdit` (sandbox-podman `runArgs`, sandbox-egress `python`) are refused by `PUT /config/plugins/:id` too. Set them by editing the file; the UI shows them read-only |
+| Sandbox files and blobs rendered as active content | `Content-Security-Policy: sandbox`, `nosniff`; only image mimes echoed for blobs. Their URLs no longer carry the token (the cookie authenticates them), so a preview's scripts cannot read it from `location.href` |
+| Plugin asset folders as a file-read proxy (finding E) | `k.assets(dir)` resolves with realpath and must stay inside the plugin's folder; served files are realpath-checked against that folder too (symlinks cannot lead out) |
 
 Does **not** protect against:
 
-- **Other local processes and users.** `GET /hello` returns the token to any same-origin request,
-  and the guard only checks headers a local client sets freely. Anything that can open a TCP
-  connection to the port can read sessions and logs (reads need no token) and, after `/hello`, do
-  everything the UI can, including writing `harness.env` and restarting the kernel. On a shared
-  machine, bind to a private address or put the kernel behind something that authenticates.
+- **Processes running as the same user.** They can read the token file (or `harness.env`, or the
+  session logs) directly. The token keeps out what cannot read the home folder: other users,
+  plugin hosts and bwrap'd plugins, the model's sandbox.
 - **The network**, if the port is exposed: there is no TLS, and adding a host to `ALLOWED_HOSTS`
   widens the guard. Use an SSH tunnel or a TLS-terminating proxy for remote access.
+- **Browser modules of plugins** (UI token below): they run in the app's origin and share the
+  sign-in cookie.
+
+Signing out: `POST /api/logout` clears this browser's cookie. Delete `<home>/api-token` and restart
+to sign every browser out (and invalidate every login link).
 
 ### UI token
 
-`ctx.api.fetch` (UI_CONTRACT.md) adds the API token to every request, for every plugin's browser
-module: renderers, panels, tool cards, toolbar buttons and `ui.command` modules. A
+Every browser module shares the app's sign-in cookie, and `ctx.api.fetch` (UI_CONTRACT.md) adds the
+`x-harness-request` header, for every plugin's browser module: renderers, panels, tool cards, toolbar buttons and `ui.command` modules. A
 plugin's UI code can therefore call **any** token route: other plugins' routes, `/config`,
 `/config/restart`, approvals. `ctx.api.sendMessage` likewise lets any module send a message to
 the agent as the user. This holds whatever runtime the plugin's backend uses: a plugin whose
@@ -60,6 +67,54 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
 | `host:<group>` | Node `--permission`: read its folder, `node_modules`, data dir, declared `fs.read`; write data dir and `fs.write` | egress proxy by convention (no namespace) | declared secrets only | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. Plugins in one group share a process |
 | `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace), unless it declares `net`: then the host network, with the egress proxy by convention | declared secrets only | `bwrap` | with `net`, ignoring the proxy reaches the network directly; kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
 | `process`, unconfined | everything the kernel's user can read and write | egress proxy by convention | declared secrets only | `none` (with `why`) | everything: only the environment is limited |
+
+#### What a plugin may write and claim (findings C and D)
+
+Policies trust two things from the session log: `approval` events (remembered "always allow"
+grants) and the `actor` of events and tool calls (the approvals plugin reads the tools mode from
+the latest `user` event; the scheduler's policy skips calls whose actor is `scheduler`). The kernel
+now owns both:
+
+- **Kernel-only kinds**: `session`, `approval`, `approval_request`. No plugin can append them,
+  whatever it declares. A plugin that needs "always allow" in a session asks the kernel:
+  `k.approvals.grant(session, {tool, reason})` (capability `approvals.grant`, a glob list of tool
+  names). The kernel writes the event with actor `kernel` and `payload.by = <plugin>`, and only
+  in a session the plugin created (`session` header actor). sandbox-console uses this for its own
+  console session.
+- **Trusted kinds**: `user`, `assistant`, `tool_call`, `tool_result`, `llm_call`. A plugin writes
+  one only when it lists that kind literally in `capabilities.events.append` (a glob or an
+  undeclared plugin is not enough).
+- **Actors**: an event's or tool call's actor is the plugin's own id unless the plugin lists the
+  other name literally in `capabilities.events.actor` (agent-loop: `user`, `agent`, `system`,
+  `watchdog`; ui-web's chat import: `user`, `agent`, `system`; sandbox-git: `user`, `agent`).
+  Every plugin-written event also carries `origin: <plugin id>`, stamped by the kernel; events the
+  kernel writes itself have none.
+- **Grants**: the approvals and guard plugins honour an `approval` event only when the kernel wrote
+  it (no `origin`, actor `user` or `kernel`; `isTrustedGrant` in kernel/log.js). Grants a plugin
+  wrote into older logs are ignored.
+- These three checks (`Capabilities.strict`) ignore `capabilities.undeclared` and `mode: warn`. A
+  plugin that does not run in-process (plugin host, process plugin) also needs each entry from the
+  operator in `plugins.grants.<id>`; its own manifest is not enough:
+
+  ```json
+  "grants": { "sandbox-console": { "approvals": { "grant": ["sandbox_console_*", "bash"] } } }
+  ```
+
+- `k.tools.dispatch` passes only `signal`, `meta` (which can no longer overwrite the call's
+  own fields in the `tool_call` event) and a permitted `actor`; `caller` is always the plugin.
+
+In-process plugins are still the trusted computing base: they share the kernel's memory and these
+checks are accountability for them, not a boundary.
+
+#### Egress proxy and the harness's own port (finding B)
+
+The proxy (kernel/netproxy.js) admits a private or loopback address only when the plugin names
+host **and port** literally (`"net": ["127.0.0.1:8001"]`). A bare `"127.0.0.1"` or `"localhost"`
+reaches public addresses only. A `net` entry with a port (`"api.example.com:443"`) admits that
+port only. The ports the harness API listens on (registered by `npm start` / the Vite server,
+plus every port a request arrived on) and the proxy's own port are refused on every local address,
+whatever is declared. Plugin hosts and plugins with `net` can still open sockets to loopback
+directly (no network namespace); without the token that gets them only `/hello` and `/login`.
 
 #### bwrap confinement (process plugins)
 
@@ -92,7 +147,7 @@ Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtim
   as approved. Unapproved requests are listed in `confinement.pending` and the plugin starts
   without them. The same approvals apply to `fs` of plugin hosts (Node `--permission`). Changes
   apply after a restart. The approve route only accepts paths the plugin asks for, never wider
-  than asked, and never refused folders, but any browser module holding the token can call it
+  than asked, and never refused folders, but any browser module of a signed-in page can call it
   (UI token above).
 - **Python import folders** (`plugins.confine.python`, default on). For a plugin whose command is a
   python executable, the kernel runs that interpreter once, unconfined, with the plugin's
@@ -142,8 +197,9 @@ kernel bugs; data the user mounts read-only (`sandbox-podman.mounts`) or imports
 
 Credentials live in `harness.env` (mode 0600) and never enter the model's context. Out-of-process
 plugins receive only the variables they declare. In-process plugins can read all of them. Browser
-code gets secret values masked from `GET /config`, but can overwrite the env file, for example to
-point a provider endpoint elsewhere so the key is sent there.
+code gets secret values masked from `GET /config`. It can still overwrite declared variables in the
+env file, for example a provider endpoint so the key is sent elsewhere, but no longer variables
+that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`, …; HTTP API above).
 
 ## Open gaps
 
@@ -158,4 +214,13 @@ point a provider endpoint elsewhere so the key is sent there.
 - [ ] Confinement backends for macOS (Seatbelt) and Windows.
 - [ ] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary).
 - [ ] `capabilities.undeclared: "deny"` as the default once every plugin declares its capabilities.
-- [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user machine.
+- [x] Authentication for reads; `/hello` no longer hands out the token (sign-in link + cookie).
+- [x] Kernel-only `approval` events, kernel-stamped actors and `origin`, `k.approvals.grant`.
+- [x] Egress proxy: loopback needs `host:port`; the harness's own ports are always refused.
+- [x] `PUT /config/env` allowlist; hand-edit-only settings; `assets()` containment.
+- [ ] API on a Unix socket (0600, `$XDG_RUNTIME_DIR`) with a TCP shim for the browser, so other
+      local users cannot even reach `/hello`.
+- [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated
+      (UI token above): today they share the page's origin and would hold it too.
+- [ ] Session scoping for `log.*` and `service.call` (a plugin with `sessions: read` reads every
+      session; sandbox methods take any session id), and a method allowlist for `service.call`.

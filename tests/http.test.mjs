@@ -46,7 +46,8 @@ test('hello lists plugins with contributions, tools and services', async () => {
   const b = await boot({ plugins: P })
   try {
     const h = (await b.api('GET', '/hello')).json
-    assert.ok(h.token && h.plugins.find((p) => p.id === 'agent-loop').status === 'loaded')
+    assert.equal(h.token, undefined, '/hello never hands out the token')
+    assert.ok(h.authenticated && h.plugins.find((p) => p.id === 'agent-loop').status === 'loaded')
     assert.ok(
       h.plugins
         .find((p) => p.id === 'agent-loop')
@@ -96,7 +97,7 @@ test('SSE: replay from since, live events, ephemeral events, Last-Event-ID', asy
     const st = b.kernel.store.open(s)
     st.append('user', { text: 'one' })
     const ac = new AbortController()
-    const r = await fetch(`${b.base}/sessions/${s}/stream?since=0`, { signal: ac.signal })
+    const r = await b.fetch(`${b.base}/sessions/${s}/stream?since=0`, { signal: ac.signal })
     const seen = []
     const dec = new TextDecoder()
     let buf = ''
@@ -126,10 +127,12 @@ test('SSE: replay from since, live events, ephemeral events, Last-Event-ID', asy
       'live',
     )
     ac.abort()
-    const r2 = await fetch(`${b.base}/sessions/${s}/stream`, {
-      headers: { 'last-event-id': String(st.lastSeq) },
-      signal: AbortSignal.timeout(300),
-    }).catch(() => null)
+    const r2 = await b
+      .fetch(`${b.base}/sessions/${s}/stream`, {
+        headers: { 'last-event-id': String(st.lastSeq) },
+        signal: AbortSignal.timeout(300),
+      })
+      .catch(() => null)
     assert.ok(r2 === null || r2.status === 200)
   } finally {
     await b.close()

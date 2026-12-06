@@ -9,6 +9,9 @@ Unzip over the project root (so `tests/` sits next to `kernel/` and `plugins/`),
 
 `tests/bin/podman` is a stub that runs commands on the host WITHOUT isolation; it exercises the plumbing, not the container boundary.
 `tests/fixtures/plugins/*` are test-only plugins (scripted llm, deliberately broken plugins, env dump).
+`tests/security.test.mjs` covers the security review fixes (docs/SECURITY.md): sign-in link and cookie, token file, env allowlist and hand-edit
+settings, kernel-only approvals, actor claims (fixture `forger`, in-process and as a plugin host), `assets()` containment. The egress-proxy
+port rules are in `capabilities.test.mjs`.
 Not covered anywhere: real Podman (unix-socket bind mounts, userns), the real image build, real Azure/Claude calls.
 
 ## Real Podman

@@ -4,6 +4,7 @@
     "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "sandbox-console", "ui-web"],
     "trusted": ["plugins"],
     "runtime": { "sandbox-console": "host:console" },
+    "grants": { "sandbox-console": { "approvals": { "grant": ["sandbox_console_*", "bash"] } } },
     "confine": { "mode": "auto", "ro": [], "python": true },
     "config": {
       "sandbox-egress": { "allow": ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "huggingface.co"] },

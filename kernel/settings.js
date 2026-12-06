@@ -411,6 +411,59 @@ export const validEnvKey = (key) =>
   KEY_RE.test(key) && !key.startsWith('HARNESS_HOME') && !Object.values(LOCATION_VARS).includes(key)
 
 /**
+ * Variables the API never writes, declared or not: they decide which programs run, how, or where
+ * traffic goes. Set them by editing the env file. (Finding A: a token holder must not be able to
+ * turn a settings write into code execution on the next restart.)
+ */
+export const HAND_EDIT_ENV = [
+  /^PATH$/,
+  /^LD_/,
+  /^DYLD_/,
+  /^NODE_/,
+  /^NPM_/i,
+  /^PYTHON/,
+  /^PERL5?(LIB|OPT)$/,
+  /^RUBY(LIB|OPT)$/,
+  /^JAVA_TOOL_OPTIONS$/,
+  /_PROXY$/i,
+  /^BASH_ENV$/,
+  /^ENV$/,
+  /^SHELL$/,
+  /^HOME$/,
+  /^IFS$/,
+  /^GIT_/,
+  /^SSH_/,
+  /^XDG_/,
+  /^TMPDIR$/,
+  /^SANDBOX_RUN_ARGS$/,
+]
+
+/**
+ * Why `PUT /config/env` may not set `key`, or null when it may. Allowed: variables the kernel or a
+ * plugin declares (`settings.env`, `capabilities.secrets`), except hand-edit-only ones
+ * (HAND_EDIT_ENV, or a field with `"handEdit": true`).
+ *
+ * @param {string} key
+ * @param {{key: string, handEdit?: boolean}[]} fields  declared fields (kernel + plugins)
+ * @param {string[]} [secrets]  names plugins declare in capabilities.secrets
+ * @param {string} [file]  the env file (named in the message)
+ * @returns {string|null}
+ */
+export function envKeyRefusal(key, fields, secrets = [], file = 'the env file') {
+  if (!validEnvKey(key)) {
+    return `bad variable name "${key}"`
+  }
+  const field = fields.find((f) => f.key === key)
+  if (HAND_EDIT_ENV.some((re) => re.test(key)) || field?.handEdit) {
+    return `${key} decides which programs run: set it by editing ${file}`
+  }
+  if (!field && !secrets.includes(key)) {
+    return `${key} is not declared by the kernel or a plugin (settings.env, capabilities.secrets); add it to ${file} by hand`
+  }
+  return null
+}
+
+/**
  * Put the env file's values into process.env (file wins over the shell); keys removed from the
  * file since the last call go back to their shell value (or are deleted).
  *

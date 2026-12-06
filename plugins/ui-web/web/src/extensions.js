@@ -23,7 +23,7 @@
  *   ext.renderers['notify.question'].mod.mount(div, { event, related, session, api })
  */
 import { createContext } from 'react'
-import { contributions, getToken, postEvent } from './api.js'
+import { contributions, postEvent, REQUEST_HEADERS } from './api.js'
 
 /** The loaded contributions and the host API factory, shared with deep components. */
 export const ExtContext = createContext({
@@ -111,13 +111,14 @@ export async function loadExtensions() {
 }
 
 /**
- * Add the API token to a same-origin URL (for <img>, <iframe>, pdf.js: no custom headers).
+ * A same-origin API URL usable in <img>, <iframe>, pdf.js. Unchanged: the sign-in cookie
+ * authenticates it (the token is no longer put into URLs, where previews could read it).
  *
  * @param {string} path  e.g. "/api/blobs/<sha>"
  * @returns {string}
  */
 export function tokenUrl(path) {
-  return `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken())}`
+  return path
 }
 
 /**
@@ -152,11 +153,11 @@ export function makeApi({
       }
       return postEvent(session, kind, payload)
     },
-    /** fetch() with the API token header. */
+    /** fetch() for the kernel API (sign-in cookie + the x-harness-request header). */
     fetch: (path, init = {}) =>
       fetch(path, {
         ...init,
-        headers: { ...(init.headers || {}), 'x-harness-token': getToken() },
+        headers: { ...(init.headers || {}), ...REQUEST_HEADERS },
       }),
     url: tokenUrl,
     /** Show (and update) a side-pane panel, expanding the pane: openPanel('discovery.pdf', {paper_id}). */

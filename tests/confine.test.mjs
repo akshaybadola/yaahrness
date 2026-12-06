@@ -296,7 +296,7 @@ test(
     const base = `http://127.0.0.1:${server.address().port}`
     /** Call the kernel API with the current token. */
     const api = async (method, p, body) => {
-      const token = (await (await fetch(base + '/hello')).json()).token
+      const token = host.auth.token
       const r = await fetch(base + p, {
         method,
         headers: { 'content-type': 'application/json', 'x-harness-token': token },

@@ -66,8 +66,9 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     #   low bandwidth? reuse a local image:  SANDBOX_BASE_IMAGE=localhost/some-image SANDBOX_INSTALL=none npm run sandbox:build
     #   then `npm run sandbox:check` tells you what that image is missing (details: plugins/sandbox-podman/README.md)
     npm run dev              # Vite + kernel at /api        (or: npm run build && npm start  → http://127.0.0.1:8787)
+    #   open the one-time login link it prints (…/api/login?code=…); later: npm run login [-- --port 5173 --host localhost]
 
-State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `sessions/archive/*.jsonl` (archived chats: not loaded or listed; restore from the sidebar's Archived section or move the file back while the kernel is stopped), `blobs/`, `workspaces/`, `plugins/<id>/`.
+State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log — the only durable state), `sessions/archive/*.jsonl` (archived chats: not loaded or listed; restore from the sidebar's Archived section or move the file back while the kernel is stopped), `blobs/`, `workspaces/`, `plugins/<id>/`, `api-token` (0600; delete it and restart to sign every browser out).
 Deleting a chat deletes its log and workspace; archiving keeps both (the container is stopped).
 Old browser-stored chats are offered for import on first load.
 
@@ -91,8 +92,8 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 - **Host files**: nothing from the host is visible unless you allow it: read-only data folders only under `mountRoots` (sandbox-podman), git repos only under `roots` (sandbox-git), imported as a fresh single-branch clone without host config or hooks. Agent work comes back only as a bundle you apply yourself, as a new branch.
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
-- **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a per-process token for writes; files from the sandbox are served with a CSP sandbox.
-- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Every plugin's browser code holds the API token. Details and gaps: `docs/SECURITY.md`.
+- **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a token for every route, reads included. The token stays in `<home>/api-token` (0600) and is never served: the browser signs in once through the one-time link printed at start (`npm run login` prints a new one) and keeps an HttpOnly cookie. Settings that pick programs (`PATH`, `LD_*`, `*_PROXY`, `SANDBOX_RUN_ARGS`, sandbox-podman `runArgs`, …) are edited in the files only. Files from the sandbox are served with a CSP sandbox.
+- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
 
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)

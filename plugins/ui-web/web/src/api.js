@@ -2,12 +2,17 @@
  * Browser-side client for the kernel API (docs/KERNEL_HTTP_API.md) and the plugins this UI uses.
  *
  * Example:
- *   await hello()                                   // fetches the API token, must be called first
+ *   await hello()                                   // throws "Not signed in ..." without the cookie
  *   const id = await createSession('My chat')
  *   await sendMessage(id, { text: 'hi', settings: { tools: 'off' } })
  *   new EventSource(streamUrl(id, 0))               // live events
  */
-let token = ''
+// Auth: the sign-in cookie (HttpOnly, set by the one-time login link) rides along with every
+// same-origin request, <img>/<iframe>/EventSource included. Requests that change something also
+// send `x-harness-request: 1` (kernel/auth.js); the page never sees the API token.
+
+/** Headers every state-changing request sends. */
+export const REQUEST_HEADERS = { 'x-harness-request': '1' }
 
 /**
  * Parse a JSON response, turning error responses into thrown Errors with the server's message.
@@ -29,7 +34,7 @@ async function json(res) {
 }
 
 /**
- * Send a JSON request with the API token.
+ * Send a JSON request (cookie + x-harness-request).
  *
  * @param {string} url
  * @param {object} [body]
@@ -39,16 +44,16 @@ async function json(res) {
 function post(url, body, method = 'POST') {
   return fetch(url, {
     method,
-    headers: { 'Content-Type': 'application/json', 'x-harness-token': token },
+    headers: { 'Content-Type': 'application/json', ...REQUEST_HEADERS },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).then(json)
 }
 
 /**
- * Contact the kernel and remember the API token it hands out.
+ * Contact the kernel.
  *
  * @returns {Promise<object>} the /hello payload (plugins, tools, services)
- * @throws {Error} when the API is not reachable
+ * @throws {Error} when the API is not reachable or this browser is not signed in
  */
 export async function hello() {
   const res = await fetch('/api/hello').catch(() => null)
@@ -58,12 +63,14 @@ export async function hello() {
     )
   }
   const info = await res.json()
-  token = info.token
+  if (info.authenticated === false) {
+    throw new Error(`Not signed in. ${info.login || ''}`.trim())
+  }
   return info
 }
 
-/** The current API token (needed for URLs that cannot carry headers, like images). */
-export const getToken = () => token
+/** Sign this browser out (clears the cookie). */
+export const logout = () => post('/api/logout', {})
 
 /** Which LLM providers are configured on the server. */
 export const llmConfig = () => fetch('/api/llm/config').then(json)
@@ -135,7 +142,7 @@ export const unqueue = (id, qid) =>
 
 /** Search all sessions' titles and messages (-> [{id, title, updated, hits:[{seq, kind, snippet}]}]). */
 export const searchSessions = (q) =>
-  fetch(`/api/ui-web/search?q=${encodeURIComponent(q)}`, { headers: { 'x-harness-token': token } })
+  fetch(`/api/ui-web/search?q=${encodeURIComponent(q)}`)
     .then(json)
     .then((j) => j.results)
 
@@ -165,13 +172,12 @@ export const decide = (session, callId, body) =>
 /** Import old chats (localStorage or JSON export) as sessions. */
 export const importChats = (conversations) => post('/api/ui-web/import', { conversations })
 
-/** URL of a file the sandbox wrote (includes the token because <img>/<iframe> cannot send headers). */
+/** URL of a file the sandbox wrote (the cookie authenticates it; no token in the URL). */
 export const fileUrl = (session, path) =>
-  `/api/code-exec/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`
+  `/api/code-exec/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}`
 
 /** URL of a stored blob (an image attached to a message). */
-export const blobUrl = (b) =>
-  `/api/blobs/${b.blob}?mime=${encodeURIComponent(b.mime)}&token=${encodeURIComponent(token)}`
+export const blobUrl = (b) => `/api/blobs/${b.blob}?mime=${encodeURIComponent(b.mime)}`
 
 /** URL of a session's live event stream (resumes after `since`). */
 export const streamUrl = (id, since) => `/api/sessions/${id}/stream?since=${since}`
@@ -179,9 +185,8 @@ export const streamUrl = (id, since) => `/api/sessions/${id}/stream?since=${sinc
 /** URL of the global "something changed" stream used to refresh the session list. */
 export const globalStreamUrl = '/api/stream'
 
-/** Configuration editor data (GET /config, needs the token). */
-export const getConfig = () =>
-  fetch('/api/config', { headers: { 'x-harness-token': token } }).then(json)
+/** Configuration editor data (GET /config). */
+export const getConfig = () => fetch('/api/config').then(json)
 
 /** Save a plugin's settings: `{values: {key: value|null}}` or `{config: {...}}`. */
 export const savePluginConfig = (id, body) => post(`/api/config/plugins/${id}`, body, 'PUT')
@@ -197,8 +202,7 @@ export const setPluginMounts = (id, body) => post(`/api/config/mounts/${id}`, bo
 export const pendingApprovals = () => fetch('/api/approvals').then(json)
 
 /** Folder access plugins ask for that is neither approved nor denied (`{plugins: [...]}`). */
-export const accessRequests = () =>
-  fetch('/api/access-requests', { headers: { 'x-harness-token': token } }).then(json)
+export const accessRequests = () => fetch('/api/access-requests').then(json)
 
 /** Enable or disable a plugin (applies after a restart). */
 export const setPluginEnabled = (id, enabled, opts = {}) =>
@@ -206,9 +210,7 @@ export const setPluginEnabled = (id, enabled, opts = {}) =>
 
 /** What else changes when a plugin is switched: {enable, disable, problems, confirm}. */
 export const planPluginEnabled = (id, enabled) =>
-  fetch(`/api/config/plan?id=${encodeURIComponent(id)}&enabled=${enabled}`, {
-    headers: { 'x-harness-token': token },
-  }).then(json)
+  fetch(`/api/config/plan?id=${encodeURIComponent(id)}&enabled=${enabled}`).then(json)
 
 /** Edit the harness env file: `{set: {KEY: value}, unset: [KEY]}`. */
 export const saveEnv = (body) => post('/api/config/env', body, 'PUT')
@@ -217,7 +219,7 @@ export const saveLocations = (body) => post('/api/config/locations', body, 'PUT'
 /** Plugins a chat can switch and the defaults for new chats (agent-loop). */
 export const defaultSessionPlugins = () => fetch('/api/agent-loop/plugins').then(json)
 
-/** Restart the kernel in-process (the token changes: reload the page afterwards). */
+/** Restart the kernel in-process (reload the page afterwards; the sign-in cookie stays valid). */
 export const restartKernel = () => post('/api/config/restart', {})
 /** Restart running sandbox containers (files kept); `{restarted: n}`. */
 export const restartSandbox = () => post('/api/config/sandbox/restart', {})
@@ -232,6 +234,6 @@ export const restartSandbox = () => post('/api/config/sandbox/restart', {})
 export const uploadFile = (id, file) =>
   fetch(`/api/sandbox-files/sessions/${id}/upload?name=${encodeURIComponent(file.name)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream', 'x-harness-token': token },
+    headers: { 'Content-Type': 'application/octet-stream', ...REQUEST_HEADERS },
     body: file,
   }).then(json)

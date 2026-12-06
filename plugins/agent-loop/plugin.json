@@ -108,6 +108,12 @@
       "user": [
         "agent-loop.settings",
         "agent-loop.plugins"
+      ],
+      "actor": [
+        "user",
+        "agent",
+        "system",
+        "watchdog"
       ]
     },
     "sessions": [

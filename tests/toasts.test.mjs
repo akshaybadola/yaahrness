@@ -79,7 +79,7 @@ test('global feed: notify events carry the brief', async () => {
   const ctl = new AbortController()
   const pings = []
   try {
-    const res = await fetch(`${b.base}/stream`, { signal: ctl.signal })
+    const res = await b.fetch(`${b.base}/stream`, { signal: ctl.signal })
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     let buf = ''

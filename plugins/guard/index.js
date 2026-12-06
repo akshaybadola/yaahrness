@@ -22,6 +22,7 @@
  *   budget.status()   // { day, resources: { tokens: {used, cap, over}, vm_hours: {...} } }
  *   budget.over('vm_hours')   // false
  */
+import { isTrustedGrant } from '../../kernel/log.js'
 import path from 'node:path'
 import { Ledger, tokensOf } from './ledger.js'
 
@@ -195,13 +196,14 @@ export default {
     const grants = new Map() // session -> {tools, plugins} remembered in `approval` events
 
     /**
-     * Record one remembered approval (same rule as the approvals plugin).
+     * Record one remembered approval (same rule as the approvals plugin: kernel-written only).
      *
      * @param {{tools: Set<string>, plugins: Set<string>}} g
-     * @param {object} p  approval payload
+     * @param {object} e  approval event
      */
-    const addGrant = (g, p) => {
-      if (p.granted && p.remember) {
+    const addGrant = (g, e) => {
+      const p = e.payload
+      if (isTrustedGrant(e)) {
         if (p.plugin) {
           g.plugins.add(p.plugin)
         } else if (p.tool) {
@@ -223,7 +225,7 @@ export default {
         g = { tools: new Set(), plugins: new Set() }
         for (const e of k.log.readAll(session)) {
           if (e.kind === 'approval') {
-            addGrant(g, e.payload)
+            addGrant(g, e)
           }
         }
         grants.set(session, g)
@@ -235,7 +237,7 @@ export default {
     }
     k.events.on('approval', (e) => {
       if (grants.has(e.session)) {
-        addGrant(grants.get(e.session), e.payload)
+        addGrant(grants.get(e.session), e)
       }
     })
 

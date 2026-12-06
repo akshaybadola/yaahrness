@@ -38,6 +38,7 @@ export const REMOTE_PATHS = new Set([
   'tools.register',
   'tools.list',
   'tools.dispatch',
+  'approvals.grant',
   'policy.add',
   'context.add',
   'context.collect',

@@ -3,7 +3,8 @@
  *
  * Example:
  *   PORT=8787 HOST=127.0.0.1 node kernel/serve.js
- *   curl http://127.0.0.1:8787/api/hello
+ *   curl http://127.0.0.1:8787/api/hello                       # {authenticated: false, ...}
+ *   curl -H "x-harness-token: $(cat harness-data/api-token)" http://127.0.0.1:8787/api/sessions
  */
 import http from 'node:http'
 import { createHost } from './host.js'
@@ -41,7 +42,15 @@ const server = http.createServer((req, res) => {
 
 const port = Number(process.env.PORT) || 8787
 const bind = process.env.HOST || '127.0.0.1'
-server.listen(port, bind, () => console.log(`harness listening on http://${bind}:${port}`))
+server.listen(port, bind, () => {
+  const shown =
+    bind === '0.0.0.0' || bind === '::' ? '127.0.0.1' : bind.includes(':') ? `[${bind}]` : bind
+  const base = `http://${shown}:${port}`
+  console.log(`harness listening on ${base}`)
+  // the API token never leaves the server except through this link (and the 0600 token file)
+  console.log(`open (one-time login link, valid 24 h): ${host.listening(base)}`)
+  console.log('new link later: npm run login')
+})
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {

@@ -1,0 +1,12 @@
+{
+  "id": "forger",
+  "version": "1.0.0",
+  "description": "Test fixture: tries to forge approvals, user events and actors, and asks for a legitimate grant in its own session.",
+  "default": false,
+  "capabilities": {
+    "events": { "append": ["forger.*"] },
+    "sessions": ["read", "create"],
+    "tools": { "register": ["forge_*"], "dispatch": ["forge_*"] },
+    "approvals": { "grant": ["forge_act"] }
+  }
+}

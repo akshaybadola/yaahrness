@@ -133,6 +133,10 @@ export function remoteK(peer, init, state) {
       dispatch: (session, c, opts = {}) =>
         call('tools.dispatch', session, c, { ...opts, signal: undefined }),
     },
+    approvals: {
+      /** "Always allow" a tool in a session this plugin created (capabilities.approvals.grant). */
+      grant: (session, g) => call('approvals.grant', session, g),
+    },
     policy: { add: (p) => reg('policy.add', p) },
     context: {
       add: (c) => reg('context.add', c),

@@ -30,7 +30,7 @@ test('declared capabilities: allowed calls pass, undeclared ones throw and are r
     assert.match((await run(b, s, 'caps_try', { what: 'secret-other' })).content, /"secrets"/)
     assert.match((await run(b, s, 'caps_try', { what: 'route' })).content, /"http.routes"/)
 
-    const r = await (await fetch(`${b.base}/plugins/caps-demo/capabilities`)).json()
+    const r = await (await b.fetch(`${b.base}/plugins/caps-demo/capabilities`)).json()
     assert.equal(r.mode, 'inproc')
     assert.equal(r.policy, 'enforce')
     assert.deepEqual(r.declared['events.append'], ['caps-demo.*'])
@@ -47,7 +47,7 @@ test('mode "warn" allows undeclared use but records it; undeclared plugins follo
   try {
     const s = newSession(b)
     assert.equal((await run(b, s, 'caps_try', { what: 'append-other' })).content, 'ok')
-    const r = await (await fetch(`${b.base}/plugins/caps-demo/capabilities`)).json()
+    const r = await (await b.fetch(`${b.base}/plugins/caps-demo/capabilities`)).json()
     assert.ok(r.denied.some((d) => d.outcome === 'warned'))
   } finally {
     await b.close()
@@ -126,7 +126,7 @@ for (const mode of ['inproc', 'host:demo']) {
       const ctx = await b.kernel.collectContext(s)
       assert.ok(ctx.some((c) => c.text === `host-demo context for ${s}`))
       // route
-      const r = await fetch(`${b.base}/host-demo/echo?q=1`, {
+      const r = await b.fetch(`${b.base}/host-demo/echo?q=1`, {
         method: 'POST',
         headers: { 'x-harness-token': b.kernel.token, 'content-type': 'application/json' },
         body: JSON.stringify({ a: 1 }),
@@ -171,7 +171,7 @@ test('process plugin: declared secrets only, egress proxy admits declared hosts 
     )
     const no = await run(b, s, 'net_get', { url: `http://localhost:${port}/` })
     assert.match(no.content, /403/)
-    const r = await (await fetch(`${b.base}/plugins/net-py/capabilities`)).json()
+    const r = await (await b.fetch(`${b.base}/plugins/net-py/capabilities`)).json()
     assert.equal(r.used.net['127.0.0.1'], 1)
     assert.ok(r.denied.some((d) => d.cap === 'net' && d.value === 'localhost'))
   } finally {
@@ -180,15 +180,35 @@ test('process plugin: declared secrets only, egress proxy admits declared hosts 
   }
 })
 
-test('egress proxy: a literal private host is admitted, a name resolving to one is not', async () => {
+test('egress proxy: loopback needs host:port declared literally; the harness port never', async () => {
   const server = http.createServer((req, res) => res.end('hello'))
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
-  const b = await boot({ plugins: ['net-py'] })
+  const port = server.address().port
+  // the fixture declares a bare "127.0.0.1": no longer enough for a private address
+  const bare = await boot({ plugins: ['net-py'] })
+  try {
+    const s = newSession(bare)
+    const no = await run(bare, s, 'net_get', { url: `http://127.0.0.1:${port}/` })
+    assert.match(no.content, /403/, 'a bare literal does not reach loopback')
+  } finally {
+    await bare.close()
+  }
+  // the operator grants host:port -> admitted; any other port of that host is refused
+  const b = await boot({
+    plugins: ['net-py'],
+    config: { plugins: { grants: { 'net-py': { net: [`127.0.0.1:${port}`] } } } },
+  })
   try {
     const s = newSession(b)
-    const port = server.address().port
     const ok = await run(b, s, 'net_get', { url: `http://127.0.0.1:${port}/` })
-    assert.equal(ok.content, '200 hello', 'declared literally')
+    assert.equal(ok.content, '200 hello', 'declared literally with its port')
+    // the kernel API itself: refused even when declared (finding B)
+    const apiPort = Number(new URL(b.base).port)
+    await b.fetch(`${b.base}/hello`) // the kernel learns the port it is reached on
+    b.kernel.plugins.get('net-py').manifest.capabilities.net.push(`127.0.0.1:${apiPort}`)
+    b.kernel.plugins.get('net-py').manifest.grants.net.push(`127.0.0.1:${apiPort}`)
+    const api = await run(b, s, 'net_get', { url: `http://127.0.0.1:${apiPort}/hello` })
+    assert.match(api.content, /403/, 'the harness API is never reachable through the proxy')
   } finally {
     await b.close()
     server.close()

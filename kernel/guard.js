@@ -1,14 +1,12 @@
 /**
  * Request guard. The API can spend money (LLM key) and run code (tools), so it must not be reachable
  * by arbitrary web pages: it blocks DNS rebinding (Host header), cross-site requests (Origin and
- * Sec-Fetch-Site) and requires a per-process random token for everything that executes code.
+ * Sec-Fetch-Site). Authentication (token header or sign-in cookie) is in kernel/auth.js and the
+ * kernel's request handler.
  *
  * Example:
- *   const token = newToken()
  *   checkRequest(req)              // { ok: true }  or  { ok: false, reason: '...' }
- *   tokenMatches(token, header)    // constant-time comparison
  */
-import crypto from 'node:crypto'
 import { env } from './util.js'
 
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i
@@ -51,28 +49,13 @@ export function checkRequest(req) {
       return { ok: false, reason: 'Cross-origin requests are not allowed.' }
     }
   }
-  if (req.headers['sec-fetch-site'] === 'cross-site') {
+  // "same-site" too: cookies ignore ports, so another app on localhost:<other port> is the same site
+  const site = req.headers['sec-fetch-site']
+  if (site === 'cross-site' || site === 'same-site') {
     return { ok: false, reason: 'Cross-site requests are not allowed.' }
   }
   return { ok: true }
 }
 
-/**
- * Create a random API token (48 hex characters).
- *
- * @returns {string}
- */
-export const newToken = () => crypto.randomBytes(24).toString('hex')
-
-/**
- * Compare a given token with the expected one in constant time.
- *
- * @param {string} expected
- * @param {string | undefined} given
- * @returns {boolean}
- */
-export function tokenMatches(expected, given) {
-  const a = Buffer.from(String(expected))
-  const b = Buffer.from(String(given || ''))
-  return a.length === b.length && crypto.timingSafeEqual(a, b)
-}
+// the token helpers live with the sign-in code; re-exported for older imports
+export { newToken, tokenMatches } from './auth.js'

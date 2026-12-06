@@ -271,9 +271,10 @@ export default {
 
     const granted = new Set()
     /**
-     * "Always allow" for the console's tools in the console session, as `approval` events: the
-     * approvals and guard plugins honour them (their "approve" outranks this plugin's "allow").
-     * Only with `autoAllow`; only in the console session, so the agent's sessions are unaffected.
+     * "Always allow" for the console's tools in the console session: the kernel records the grant
+     * (k.approvals.grant; only in a session this plugin created) and the approvals and guard
+     * plugins honour it (their "approve" outranks this plugin's "allow"). Only with `autoAllow`;
+     * the agent's sessions are unaffected.
      *
      * @param {string} s
      */
@@ -281,22 +282,16 @@ export default {
       if (cfg.autoAllow === false || granted.has(s)) {
         return
       }
-      const have = new Set(
-        (await k.log.read(s, { kinds: ['approval'] }))
-          .filter((e) => e.payload?.granted && e.payload?.remember)
-          .map((e) => e.payload.tool),
-      )
-      for (const tool of consoleTools) {
-        if (!have.has(tool)) {
-          await k.log.append(s, 'approval', {
-            call_id: null,
-            granted: true,
-            remember: true,
+      try {
+        for (const tool of consoleTools) {
+          await k.approvals.grant(s, {
             tool,
-            by: 'sandbox-console',
             reason: "commands typed in the sandbox console are the user's approval (autoAllow)",
           })
         }
+      } catch (e) {
+        // e.g. running as a plugin host without the operator's grant: commands then ask for approval
+        k.logger?.warn?.(`autoAllow is off: ${e.message}`)
       }
       granted.add(s)
     }

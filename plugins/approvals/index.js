@@ -13,6 +13,7 @@
  *   tools = 'ask'              -> the dispatcher pauses and logs an `approval_request`
  *   POST /api/approvals/<call> {"session":"s1","granted":true,"remember":true}   // allow from now on
  */
+import { isTrustedGrant } from '../../kernel/log.js'
 export default {
   /**
    * Plugin entry point: registers the policy and tracks "always allow" approvals.
@@ -24,15 +25,17 @@ export default {
     const always = new Map() // session -> {tools: Set, plugins: Set}, rebuilt lazily from the log
 
     /**
-     * Record one remembered approval in a session's grant sets.
+     * Record one remembered approval in a session's grant sets: only grants the kernel wrote (the
+     * user's answer, or k.approvals.grant), never a plugin's (isTrustedGrant).
      *
      * @param {{tools: Set<string>, plugins: Set<string>}} g
-     * @param {object} p  approval payload
+     * @param {object} e  approval event
      */
-    const addGrant = (g, p) => {
-      if (!p.granted || !p.remember) {
+    const addGrant = (g, e) => {
+      if (!isTrustedGrant(e)) {
         return
       }
+      const p = e.payload
       if (p.plugin) {
         g.plugins.add(p.plugin)
       } else if (p.tool) {
@@ -52,14 +55,14 @@ export default {
         g = { tools: new Set(), plugins: new Set() }
         for (const e of k.log.readAll(session)) {
           if (e.kind === 'approval') {
-            addGrant(g, e.payload)
+            addGrant(g, e)
           }
         }
         always.set(session, g)
       }
       return g
     }
-    k.events.on('approval', (e) => addGrant(grants(e.session), e.payload))
+    k.events.on('approval', (e) => addGrant(grants(e.session), e))
 
     /**
      * Why an ACT tool is allowed in a session by a remembered grant, or null.
@@ -96,7 +99,9 @@ export default {
         if (k.services.optional('approval-modes')?.covers(spec, kernel)) {
           return undefined
         }
-        const mode = k.log.latest(session, 'user')?.payload.settings?.tools || 'off'
+        // the chat's tools mode, from the latest user message (only an actor-"user" event counts)
+        const last = k.log.latest(session, 'user')
+        const mode = (last?.actor === 'user' && last.payload.settings?.tools) || 'off'
         if (mode === 'auto') {
           return { allow: 'tools mode is auto' }
         }

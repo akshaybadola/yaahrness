@@ -92,7 +92,7 @@ test('a Settings save through the host edits the YAML file in place', async () =
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}/api`
   try {
-    const token = (await (await fetch(base + '/hello')).json()).token
+    const token = host.auth.token
     const r = await fetch(base + '/config/plugins/settings-demo', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'X-Harness-Token': token },

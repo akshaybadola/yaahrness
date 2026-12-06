@@ -14,6 +14,7 @@ import { createKernel } from './index.js'
 import { applyEnvFile, resolveLocations } from './settings.js'
 import { env } from './util.js'
 import { readConfig } from './configfile.js'
+import { createAuth } from './auth.js'
 
 /**
  * Create the host and start the first kernel.
@@ -25,8 +26,13 @@ export async function createHost({ root = process.cwd(), home } = {}) {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   let ready = null
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 })
 
   const host = {
+    /** Sign-in state (token file in the home); kept across in-process restarts. */
+    auth: createAuth({ home, warn: (line) => console.warn(`harness: ${line}`) }),
+    /** Ports the server listens on (registered by serve.js / the Vite plugin; never proxied to). */
+    ports: new Set(),
     kernel: null,
     restartNeeded: false,
     restarting: false,
@@ -56,7 +62,7 @@ export async function createHost({ root = process.cwd(), home } = {}) {
     },
 
     /**
-     * Stop every plugin and start a fresh kernel (new API token; clients reload).
+     * Stop every plugin and start a fresh kernel (same API token: signed-in browsers stay signed in).
      *
      * @returns {Promise<object>}  the new kernel
      */
@@ -78,6 +84,18 @@ export async function createHost({ root = process.cwd(), home } = {}) {
         }
       })()
       return ready
+    },
+
+    /**
+     * Register the port the server listens on and return the one-time login URL to print.
+     *
+     * @param {string} base  e.g. "http://127.0.0.1:8787"
+     * @returns {string}
+     */
+    listening(base) {
+      const port = Number(new URL(base).port) || 80
+      host.ports.add(port)
+      return host.auth.loginUrl(base)
     },
 
     /** Stop the current kernel. */

@@ -11,10 +11,11 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { SessionStore, Blobs } from './log.js'
+import { SessionStore, Blobs, isTrustedGrant } from './log.js'
 import { Tools } from './tools.js'
-import { checkRequest, newToken, tokenMatches } from './guard.js'
-import { env, fail, readJson } from './util.js'
+import { checkRequest } from './guard.js'
+import { createAuth, tokenMatches } from './auth.js'
+import { containedDir, env, fail, readJson } from './util.js'
 import { defaultConfigPath, readConfig } from './configfile.js'
 import { loadPlugins } from './plugins.js'
 import { envFilePath } from './settings.js'
@@ -25,6 +26,19 @@ import { createLogger, redact } from './logger.js'
 import { describeError } from './errors.js'
 import { startNetProxy } from './netproxy.js'
 import { PluginHosts } from './hosts.js'
+
+/**
+ * Event kinds only the kernel writes (no plugin, whatever it declares): approvals are the source of
+ * "always allow" grants, so a plugin writing one could approve itself (finding C). A plugin asks
+ * for a grant with k.approvals.grant instead.
+ */
+export const KERNEL_KINDS = new Set(['session', 'approval', 'approval_request'])
+/**
+ * Kinds policies and the model trust as user input or history: a plugin writes them only when it
+ * lists the kind literally in capabilities.events.append (and, outside the kernel process, the
+ * operator grants it). See Capabilities.strict.
+ */
+export const TRUSTED_KINDS = new Set(['user', 'assistant', 'tool_call', 'tool_result', 'llm_call'])
 
 /** Event kinds a UI may post: namespaced, same alphabet as log kinds. */
 const KIND_RE = /^[a-z][a-z0-9-]*\.[a-z][\w.:-]*$/
@@ -49,8 +63,9 @@ const RESERVED = new Set([
  * Create and start a kernel (recovers interrupted sessions and loads plugins).
  *
  * @param {{root?: string, home?: string, config?: object, configPath?: string, envPath?: string,
- *   host?: object,
+ *   host?: object, auth?: object,
  *   pluginDirs?: string[]}} [options]
+ *   auth = sign-in state from kernel/auth.js createAuth (default: the host's, else a random token)
  *   configPath = file the /config routes write (none: configuration is read-only)
  *   envPath = the env file (default `<home>/harness.env`)
  *   host = the kernel host (kernel/host.js), which can restart the kernel
@@ -66,12 +81,14 @@ export async function createKernel({
   envPath,
   host,
   pluginDirs,
+  auth,
 } = {}) {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   config ||= readConfig(defaultConfigPath(root), {})
-  const k = new Kernel({ root, home, config, pluginDirs })
+  // sign-in state: the host's (token file, survives in-process restarts) or a fresh in-memory one
+  const k = new Kernel({ root, home, config, pluginDirs, auth: auth || host?.auth })
   k.configPath = configPath || null
   k.envPath = envPath || envFilePath(home)
   k.host = host || null
@@ -82,9 +99,9 @@ export async function createKernel({
 /** The kernel object. Create it with createKernel(). */
 class Kernel {
   /**
-   * @param {{root: string, home: string, config: object, pluginDirs?: string[]}} options
+   * @param {{root: string, home: string, config: object, pluginDirs?: string[], auth?: object}} options
    */
-  constructor({ root, home, config, pluginDirs }) {
+  constructor({ root, home, config, pluginDirs, auth }) {
     this.root = root
     this.home = home
     this.config = config
@@ -95,7 +112,11 @@ class Kernel {
     this.pluginDirs = [...new Set(this.pluginDirs)]
     // <root>/plugins is scanned by default; a missing one is normal (only configured dirs warn)
     this.defaultPluginDir = pluginDirs ? null : path.join(root, 'plugins')
-    this.token = newToken() // regenerated on every start; handed to same-origin pages by GET /hello
+    // API token: x-harness-token header (scripts, tests) or the sign-in cookie (browsers, kernel/auth.js)
+    this.auth = auth || createAuth()
+    this.token = this.auth.token
+    /** Ports the API is reached on (the egress proxy refuses them); see listenPorts(). */
+    this.seenPorts = new Set()
     this.store = new SessionStore({ dir: path.join(home, 'sessions') })
     this.blobs = new Blobs(path.join(home, 'blobs'))
     this.tools = new Tools(this)
@@ -313,6 +334,23 @@ class Kernel {
     const dataDir = path.join(this.home, 'plugins', pluginId)
     /** Check a use against the plugin's declared capabilities (throws when denied). */
     const gate = (cap, value) => kernel.caps.gate(pluginId, manifest, cap, value)
+    /** Check a sensitive use: explicit entry; operator grant outside the kernel process. */
+    const strict = (cap, value, opts) =>
+      kernel.caps.strict(pluginId, manifest, cap, value, {
+        inproc: (manifest.mode || 'inproc') === 'inproc',
+        ...opts,
+      })
+    /**
+     * The actor recorded for an event or tool call of this plugin: its own id, or another name it
+     * may act as (capabilities.events.actor, literal). Policies key off the actor (finding D).
+     */
+    const actorFor = (claimed) => {
+      if (claimed === undefined || claimed === null || claimed === '' || claimed === pluginId) {
+        return pluginId
+      }
+      strict('events.actor', String(claimed))
+      return String(claimed)
+    }
     /** Remember (once) that the plugin used something, for GET /hello and the docs test. */
     const note = (list, v) => {
       if (!list.includes(v)) {
@@ -343,15 +381,25 @@ class Kernel {
         return env(name)
       },
       log: {
-        /** Append an event to a session; the plugin id is the default actor. */
+        /**
+         * Append an event to a session. The actor is the plugin id unless `opts.actor` names one the
+         * plugin may act as; `origin` (the writing plugin) is always stamped by the kernel.
+         */
         append: (session, kind, payload, opts) => {
           const s = kernel.store.open(session)
           if (!s) {
             throw new Error(`no such session "${session}"`)
           }
+          if (KERNEL_KINDS.has(kind)) {
+            const hint = kind === 'approval' ? ' (use k.approvals.grant)' : ''
+            throw new Error(`event kind "${kind}" is written by the kernel only${hint}`)
+          }
           gate('events.append', kind)
+          if (TRUSTED_KINDS.has(kind)) {
+            strict('events.append', kind)
+          }
           note(rec.logKinds, kind)
-          return s.append(kind, payload, { actor: opts?.actor || pluginId })
+          return s.append(kind, payload, { actor: actorFor(opts?.actor), origin: pluginId })
         },
         /** Own events after `opts.since`, optionally filtered by `opts.kinds`. */
         read: (session, opts) => {
@@ -440,12 +488,56 @@ class Kernel {
         /** Run a tool call through the full dispatcher (policies and approvals apply). */
         dispatch: (session, call, opts) => {
           gate('tools.dispatch', call?.name)
-          // `caller` is the real plugin (opts cannot change it): private tools check it
+          // only these options pass: `caller` is the real plugin (private tools check it) and the
+          // actor is one the plugin may act as (policies check it)
           return kernel.tools.dispatch(session, call, {
-            actor: pluginId,
-            ...opts,
+            signal: opts?.signal,
+            meta: opts?.meta && typeof opts.meta === 'object' ? opts.meta : undefined,
+            actor: actorFor(opts?.actor),
             caller: pluginId,
           })
+        },
+      },
+      approvals: {
+        /**
+         * "Always allow" one tool in a session this plugin created (e.g. sandbox-console's own
+         * console session: typing a command there is the user's approval). The kernel writes the
+         * `approval` event (actor "kernel", payload.by = this plugin); policies honour only grants
+         * written by the kernel. Needs capabilities.approvals.grant (glob list, explicit; an
+         * operator grant outside the kernel process). Returns the event, or null when that tool is
+         * already granted.
+         *
+         * @param {string} session
+         * @param {{tool: string, reason?: string}} grant
+         * @returns {object|null}
+         */
+        grant: (session, { tool, reason = '' } = {}) => {
+          const s = kernel.store.open(session)
+          if (!s) {
+            throw new Error(`no such session "${session}"`)
+          }
+          if (typeof tool !== 'string' || !tool) {
+            throw new Error('approvals.grant needs {tool}')
+          }
+          strict('approvals.grant', tool, { literal: false })
+          if (s.header?.actor !== pluginId) {
+            throw new Error(`approvals.grant: session "${session}" was not created by ${pluginId}`)
+          }
+          if (s.readAll().some((e) => isTrustedGrant(e) && e.payload.tool === tool)) {
+            return null
+          }
+          return s.append(
+            'approval',
+            {
+              call_id: null,
+              granted: true,
+              remember: true,
+              tool,
+              by: pluginId,
+              reason: String(reason).slice(0, 500),
+            },
+            { actor: 'kernel' },
+          )
         },
       },
       policy: {
@@ -516,7 +608,8 @@ class Kernel {
       http: {
         /**
          * Add an HTTP route, mounted at /api/<pluginId><path>.
-         * `opts.auth` (or a string): 'token' (default for non-GET) | 'query' | 'none'.
+         * `opts.auth` (or a string): 'token' (default, every method: header or sign-in cookie) |
+         * 'query' (also `?token=`; avoid: URLs leak) | 'none' (public: think twice).
          */
         route: (method, p, handler, opts = {}) => {
           const auth = typeof opts === 'string' ? opts : opts?.auth
@@ -543,7 +636,7 @@ class Kernel {
       /** Expose a directory of read-only static files for the plugin's browser modules: /api/assets/<id>/... */
       assets(relDir) {
         gate('assets')
-        const abs = path.resolve(manifest.dir || '.', relDir)
+        const abs = containedDir(manifest.dir || '.', relDir)
         kernel.assetDirs.set(pluginId, abs)
         note(rec.contributes, `assets:${relDir}`)
         reg('assets', { dir: abs })
@@ -592,6 +685,43 @@ class Kernel {
   }
 
   /**
+   * Why a request is not authenticated, or null when it is: the token in `x-harness-token`, in
+   * `?token=` (routes with auth 'query'), or the sign-in cookie. A cookie is sent by the browser on
+   * its own, so a state-changing request must also carry `x-harness-request: 1`, which a form or
+   * a plain link cannot set.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {URL} u
+   * @param {'token'|'query'} auth
+   * @returns {string|null}
+   */
+  authenticate(req, u, auth) {
+    if (tokenMatches(this.token, req.headers['x-harness-token'])) {
+      return null
+    }
+    if (auth === 'query' && tokenMatches(this.token, u.searchParams.get('token'))) {
+      return null
+    }
+    if (this.auth.fromCookie(req)) {
+      const safe = req.method === 'GET' || req.method === 'HEAD'
+      return safe || req.headers['x-harness-request'] === '1'
+        ? null
+        : 'Missing header x-harness-request: 1'
+    }
+    return 'Not signed in: open the login link printed when the harness started, or run `npm run login`.'
+  }
+
+  /**
+   * Ports the API is reachable on: those the server registered with the host (serve.js, Vite)
+   * plus every local port a request arrived on.
+   *
+   * @returns {Set<number>}
+   */
+  listenPorts() {
+    return new Set([...(this.host?.ports || []), ...this.seenPorts])
+  }
+
+  /**
    * Connect-style request handler for the HTTP API. Mount it at /api (Vite middleware or
    * kernel/serve.js).
    *
@@ -600,6 +730,9 @@ class Kernel {
   get handler() {
     /** Check the request, match a route, verify the token and run the handler. */
     return async (req, res, next) => {
+      if (req.socket?.localPort) {
+        this.seenPorts.add(req.socket.localPort)
+      }
       const g = checkRequest(req)
       if (!g.ok) {
         return fail(res, 403, g.reason)
@@ -613,12 +746,12 @@ class Kernel {
         if (!m) {
           continue
         }
-        const auth = r.auth || (req.method === 'GET' ? 'none' : 'token')
+        // every route needs the token unless it opts out with auth 'none' (GETs too: they read logs)
+        const auth = r.auth || 'token'
         if (auth !== 'none') {
-          const given =
-            req.headers['x-harness-token'] || (auth === 'query' ? u.searchParams.get('token') : '')
-          if (!tokenMatches(this.token, given)) {
-            return fail(res, 403, 'Invalid or missing token (reload the page)')
+          const denied = this.authenticate(req, u, auth)
+          if (denied) {
+            return fail(res, 403, denied)
           }
         }
         const params = {}

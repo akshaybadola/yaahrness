@@ -31,7 +31,10 @@ test(
     fs.writeFileSync(
       path.join(root, 'harness.config.json'),
       JSON.stringify({
-        pluginDirs: [path.join(REPO, 'tests/fixtures/plugins'), path.join(REPO, 'examples/plugins')],
+        pluginDirs: [
+          path.join(REPO, 'tests/fixtures/plugins'),
+          path.join(REPO, 'examples/plugins'),
+        ],
         plugins: {
           enabled: ['fs-probe', 'echo-py'],
           confine: { mode: 'none' },
@@ -47,7 +50,7 @@ test(
     const base = `http://127.0.0.1:${server.address().port}`
     /** Call the kernel API with the current token. */
     const api = async (method, p, body) => {
-      const token = (await (await fetch(base + '/hello')).json()).token
+      const token = host.auth.token
       const r = await fetch(base + p, {
         method,
         headers: { 'content-type': 'application/json', 'x-harness-token': token },

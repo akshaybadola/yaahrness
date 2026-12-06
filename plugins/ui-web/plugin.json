@@ -25,7 +25,15 @@
     "events": {
       "append": [
         "user",
-        "assistant"
+        "assistant",
+        "tool_call",
+        "tool_result",
+        "error"
+      ],
+      "actor": [
+        "user",
+        "agent",
+        "system"
       ]
     },
     "sessions": [

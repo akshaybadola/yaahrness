@@ -2,7 +2,8 @@
  * Core HTTP API (see docs/KERNEL_HTTP_API.md). Everything else is a plugin route under /api/<plugin>/.
  *
  * Example:
- *   GET  /api/hello                      -> { kernel, token, plugins, tools, services }
+ *   GET  /api/hello                      -> { kernel, authenticated, plugins, tools, services }
+ *   GET  /api/login?code=<one-time code>  -> sign-in cookie, redirect to /
  *   POST /api/sessions {"title":"x"}     -> { id }
  *   GET  /api/sessions/<id>/stream       -> server-sent events (persisted + ephemeral)
  */
@@ -10,8 +11,9 @@ import { requestedMounts, normaliseApprovals, refusedMount, expandHome } from '.
 import fs from 'node:fs'
 import path from 'node:path'
 import { compileRoute } from './router.js'
+import { declared } from './caps.js'
 import { ID_RE, SHA_RE } from './log.js'
-import { env, fail, readJsonFile, sendJson, validateArgs } from './util.js'
+import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.js'
 import { readConfig, writeConfig } from './configfile.js'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
 import { KERNEL_VERSION, runtimeOf } from './plugins.js'
@@ -25,7 +27,8 @@ import {
   getPath,
   readEnvFile,
   validateField,
-  validEnvKey,
+  envKeyRefusal,
+  HAND_EDIT_ENV,
   writeEnvFile,
   writeJsonAtomic,
   KERNEL_ENV,
@@ -101,28 +104,80 @@ export function coreRoutes(k) {
     })
   }
 
-  return [
-    R('GET', '/hello', (req, res) =>
-      sendJson(res, 200, {
-        kernel: { version: '1.0.0' },
-        token: k.token,
-        plugins: [...k.plugins.values()].map((p) => ({
-          id: p.manifest.id,
-          version: p.manifest.version,
-          description: p.manifest.description,
-          status: p.status,
-          error: p.error || null,
-          requires: serviceNames(p.manifest).requires,
-          provides: serviceNames(p.manifest).provides,
-          runtime: p.manifest.runtime || 'node',
-          mode: p.mode || null,
-          confinement: confinementOf(k, p),
-          contributions: p.rec,
-        })),
-        tools: k.tools.list(),
-        services: [...k.services.entries()].map(([name, s]) => ({ name, plugin: s.plugin })),
-      }),
+  const publicRoutes = [
+    // public: says whether the caller is signed in; everything else only once it is. Never the token.
+    R(
+      'GET',
+      '/hello',
+      (req, res) => {
+        if (k.authenticate(req, new URL(req.url, 'http://x'), 'token')) {
+          return sendJson(res, 200, {
+            kernel: { version: '1.0.0' },
+            authenticated: false,
+            login:
+              'Open the login link printed when the harness started, or run `npm run login` to get a new one.',
+          })
+        }
+        return hello(res)
+      },
+      'none',
     ),
+    // one-time login link -> session cookie -> the app
+    R(
+      'GET',
+      '/login',
+      (req, res, { query }) => {
+        if (!k.auth.useCode(query.get('code'))) {
+          res.writeHead(403, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'",
+          })
+          return res.end(
+            '<!doctype html><title>Login link not valid</title><p>This login link is expired, ' +
+              'already used or not for this harness. Run <code>npm run login</code> (or restart ' +
+              'the harness) for a new one.</p>',
+          )
+        }
+        res.writeHead(303, {
+          'Set-Cookie': k.auth.setCookie(),
+          Location: '/',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+        })
+        res.end()
+      },
+      'none',
+    ),
+    R('POST', '/logout', (req, res) => {
+      res.setHeader('Set-Cookie', k.auth.setCookie(true))
+      sendJson(res, 200, { ok: true })
+    }),
+  ]
+  /** The signed-in /hello payload. */
+  function hello(res) {
+    sendJson(res, 200, {
+      kernel: { version: '1.0.0' },
+      authenticated: true,
+      plugins: [...k.plugins.values()].map((p) => ({
+        id: p.manifest.id,
+        version: p.manifest.version,
+        description: p.manifest.description,
+        status: p.status,
+        error: p.error || null,
+        requires: serviceNames(p.manifest).requires,
+        provides: serviceNames(p.manifest).provides,
+        runtime: p.manifest.runtime || 'node',
+        mode: p.mode || null,
+        confinement: confinementOf(k, p),
+        contributions: p.rec,
+      })),
+      tools: k.tools.list(),
+      services: [...k.services.entries()].map(([name, s]) => ({ name, plugin: s.plugin })),
+    })
+  }
+  return [
+    ...publicRoutes,
 
     R('GET', '/plugins/:id/capabilities', (req, res, { params }) => {
       const p = k.plugins.get(params.id)
@@ -459,7 +514,7 @@ export function coreRoutes(k) {
         })
         fs.createReadStream(k.blobs.path(params.sha)).pipe(res)
       },
-      'query',
+      'token', // the sign-in cookie for <img>; no ?token= in URLs
     ),
 
     // Extension points other plugins declared with k.contribute(point, data) — e.g. 'ui.renderer'
@@ -490,6 +545,11 @@ export function coreRoutes(k) {
           const r = applyValues(current, fields, b.values)
           next = r.config
           errors = r.errors
+        }
+        for (const f of fields.filter((x) => x.handEdit)) {
+          if (JSON.stringify(getPath(next, f.key)) !== JSON.stringify(getPath(current, f.key))) {
+            errors.push(`${f.key} decides which programs run: change it by editing ${k.configPath}`)
+          }
         }
         if (errors.length) {
           return sendJson(res, 400, { error: { message: errors.join('; ') }, errors })
@@ -715,9 +775,11 @@ export function coreRoutes(k) {
         const b = await json()
         const file = k.envPath
         const values = readEnvFile(file)
+        const { fields, secrets } = declaredEnv(k)
         for (const [key, v] of Object.entries(b.set || {})) {
-          if (!validEnvKey(key)) {
-            return fail(res, 400, `bad variable name "${key}"`)
+          const why = envKeyRefusal(key, fields, secrets, file)
+          if (why) {
+            return fail(res, 400, why)
           }
           if (typeof v !== 'string' || v.includes('\n')) {
             return fail(res, 400, `${key}: value must be a single-line string`)
@@ -725,6 +787,11 @@ export function coreRoutes(k) {
           values[key] = v
         }
         for (const key of b.unset || []) {
+          // removing one can change behaviour as much as setting it (PATH back to the shell's)
+          const why = envKeyRefusal(String(key), fields, secrets, file)
+          if (why && key in values && !/not declared/.test(why)) {
+            return fail(res, 400, why)
+          }
           delete values[key]
         }
         writeEnvFile(file, values)
@@ -789,8 +856,14 @@ export function coreRoutes(k) {
     if (!dir || !subOk || !/^[\w-][\w.-]*\.(js|mjs|css|json|svg|png)$/.test(params.file)) {
       return fail(res, 404, 'Not found')
     }
-    const p = params.sub ? `${dir}/${params.sub}/${params.file}` : `${dir}/${params.file}`
-    if (!fs.existsSync(p)) {
+    let p = params.sub ? `${dir}/${params.sub}/${params.file}` : `${dir}/${params.file}`
+    try {
+      // a symlink inside the asset folder must not lead out of it
+      p = fs.realpathSync(p)
+    } catch {
+      return fail(res, 404, 'Not found')
+    }
+    if (!within(dir, p)) {
       return fail(res, 404, 'Not found')
     }
     const type = params.file.endsWith('.css')
@@ -891,6 +964,22 @@ async function applyLive(k, p, fields, current, next) {
 }
 
 /**
+ * Env variables the kernel and the loaded plugins declare (what PUT /config/env may write).
+ *
+ * @param {object} k  kernel
+ * @returns {{fields: object[], secrets: string[]}}
+ */
+function declaredEnv(k) {
+  const fields = [...KERNEL_ENV]
+  const secrets = []
+  for (const p of k.plugins.values()) {
+    fields.push(...(p.manifest.settings?.env || []))
+    secrets.push(...(declared(p.manifest, 'secrets') || []))
+  }
+  return { fields, secrets }
+}
+
+/**
  * Everything the configuration editor shows.
  *
  * @param {object} k
@@ -899,14 +988,21 @@ async function applyLive(k, p, fields, current, next) {
 function configView(k) {
   const file = k.configPath ? readConfig(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
-  const envFields = KERNEL_ENV.map((f) => ({ ...f, plugin: 'kernel', section: f.group }))
+  // handEdit: the API refuses to write it (the UI shows it read-only, with the file to edit)
+  const hand = (f) => Boolean(f.handEdit || HAND_EDIT_ENV.some((re) => re.test(f.key)))
+  const envFields = KERNEL_ENV.map((f) => ({
+    ...f,
+    plugin: 'kernel',
+    section: f.group,
+    handEdit: hand(f),
+  }))
   const graph = graphOf(k)
   const enabledNow = new Set(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {
     const m = p.manifest
     const s = m.settings || {}
     for (const f of s.env || []) {
-      envFields.push({ ...f, plugin: m.id, section: s.section || m.id })
+      envFields.push({ ...f, plugin: m.id, section: s.section || m.id, handEdit: hand(f) })
     }
     return {
       id: m.id,

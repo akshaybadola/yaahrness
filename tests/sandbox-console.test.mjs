@@ -308,7 +308,7 @@ function sse(b, session) {
   const ac = new AbortController()
   const got = []
   const done = (async () => {
-    const r = await fetch(`${b.base}/sessions/${session}/stream?since=9007199254740991`, {
+    const r = await b.fetch(`${b.base}/sessions/${session}/stream?since=9007199254740991`, {
       headers: { 'x-harness-token': b.kernel.token },
       signal: ac.signal,
     })
@@ -339,6 +339,8 @@ for (const mode of ['inproc', 'host:console']) {
         plugins: {
           runtime: { 'sandbox-console': mode },
           config: { 'sandbox-console': { outputRate: 50_000 } },
+          // outside the kernel process, auto-allow needs the operator's grant
+          grants: { 'sandbox-console': { approvals: { grant: ['sandbox_console_*', 'bash'] } } },
         },
       },
     })
@@ -815,6 +817,7 @@ test('sandbox-console: /console default and inline (ephemeral) terminals', async
       plugins: {
         runtime: { 'sandbox-console': 'host:console' },
         config: { 'sandbox-console': { openIn: 'inline', ephemeralIdleS: 0.4 } },
+        grants: { 'sandbox-console': { approvals: { grant: ['sandbox_console_*'] } } },
       },
     },
   })

@@ -166,12 +166,13 @@ export class Tools {
     s.append(
       'tool_call',
       {
+        // caller meta first: it cannot overwrite the call's own fields
+        ...meta,
         call_id: call.id,
         name: call.name,
         args: call.argsError ? undefined : call.args,
         args_raw: call.argsError ? call.argsRaw : undefined,
         tier,
-        ...meta,
       },
       { actor },
     )

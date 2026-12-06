@@ -4,12 +4,14 @@
  *
  * Declaration (every key optional; lists take globs: "*", "trainer.*", "trainer_*"):
  *   "capabilities": {
- *     "events":   {"append": ["train-ops.*"], "subscribe": ["trainer.event"], "emit": [], "user": []},
+ *     "events":   {"append": ["train-ops.*"], "subscribe": ["trainer.event"], "emit": [], "user": [],
+ *                  "actor": ["agent"]},
+ *     "approvals": {"grant": ["sandbox_console_*"]},
  *     "sessions": ["read", "create", "fork"],
  *     "tools":    {"register": ["train_ops_*"], "dispatch": ["trainer_retry_run"]},
  *     "policy": false, "context": true, "http": {"routes": true, "root": false}, "assets": true,
  *     "contribute": ["ui.renderer"], "lifecycle": ["session.deleted"],
- *     "secrets": ["TELEGRAM_BOT_TOKEN"], "net": ["api.telegram.org"],
+ *     "secrets": ["TELEGRAM_BOT_TOKEN"], "net": ["api.telegram.org", "127.0.0.1:8001"],
  *     "fs": {"read": [], "write": []}, "llm": false, "exec": false, "blobs": false
  *   }
  * Services are not listed here: `requires` + `optional` are what a plugin may use, `provides` what
@@ -18,6 +20,12 @@
  * Kernel config: `"capabilities": {"undeclared": "warn"|"allow"|"deny", "mode": "enforce"|"warn"}`.
  * A plugin without a `capabilities` block follows `undeclared` (default "warn": allowed and
  * reported); a declared plugin is checked with `mode` (default "enforce": undeclared use throws).
+ *
+ * Sensitive uses go through `strict()` instead, which ignores `undeclared` and `mode`: acting as
+ * another actor (`events.actor`), writing the kinds policies trust (`user`, `assistant`,
+ * `tool_call`, `tool_result`, `llm_call`) and granting approvals (`approvals.grant`). They need an
+ * explicit entry, and a plugin that does not run in-process needs it from the operator
+ * (`plugins.grants.<id>` in the kernel config): its own manifest is not enough.
  *
  * Example:
  *   const caps = new Capabilities({ mode: 'enforce' })
@@ -33,6 +41,8 @@ export const CAPS = {
   'events.subscribe': 'list',
   'events.emit': 'list',
   'events.user': 'list',
+  'events.actor': 'list',
+  'approvals.grant': 'list',
   sessions: 'list',
   'tools.register': 'list',
   'tools.dispatch': 'list',
@@ -170,6 +180,43 @@ export class Capabilities {
     this.records = new Map()
   }
 
+  /**
+   * Check a sensitive use (see the header): an explicit entry is required whatever `undeclared` and
+   * `mode` say; `literal` refuses globs; a plugin outside the kernel process (`inproc` false) also
+   * needs the entry in its operator grants (`manifest.grants`). Records the use; throws when denied.
+   *
+   * @param {string} id
+   * @param {object} manifest  (operator grants merged into `capabilities`, raw ones in `grants`)
+   * @param {string} cap
+   * @param {string} value
+   * @param {{inproc?: boolean, literal?: boolean}} [opts]
+   * @throws {Error}
+   */
+  strict(id, manifest, cap, value, { inproc = true, literal = true } = {}) {
+    if (!CAPS[cap]) {
+      throw new Error(`unknown capability "${cap}"`)
+    }
+    const r = this.rec(id)
+    /** Does a declared list admit the value (literally, or as a glob)? */
+    const hit = (list) =>
+      literal ? (list || []).includes(String(value)) : matchAny(list || [], value)
+    const declaredOk = hit(declared(manifest, cap))
+    const grantedOk = hit(declared({ capabilities: manifest.grants || {} }, cap))
+    const per = r.used.get(cap) || new Map()
+    per.set(String(value), (per.get(String(value)) || 0) + 1)
+    r.used.set(cap, per)
+    if (declaredOk && (inproc || grantedOk)) {
+      return
+    }
+    this.note(r, cap, value, 'denied')
+    const how = literal ? 'listed literally' : 'listed'
+    const msg = !declaredOk
+      ? `capability "${cap}" (${value}) must be ${how} in the capabilities of ${id}`
+      : `capability "${cap}" (${value}) of ${id} needs an operator grant (kernel config plugins.grants.${id}): it does not run in-process`
+    this.log(msg)
+    throw new Error(msg)
+  }
+
   /** Usage record of a plugin (created on first use). */
   rec(id) {
     if (!this.records.has(id)) {
@@ -193,6 +240,15 @@ export class Capabilities {
     const d = declared(manifest, cap)
     if (CAPS[cap] === 'bool') {
       return d === true
+    }
+    if (cap === 'net') {
+      // "host:port" entries: the host part decides here; the egress proxy checks the port
+      return matchAny(
+        (d || []).map((e) =>
+          e.replace(/^\[([^\]]+)\](:(\d+|\*))?$/, '$1').replace(/^([^:]+):(\d+|\*)$/, '$1'),
+        ),
+        value ?? '',
+      )
     }
     return matchAny(d || [], value ?? '')
   }

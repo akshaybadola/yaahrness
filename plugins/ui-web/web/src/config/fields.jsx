@@ -303,7 +303,15 @@ export const editors = {
  */
 export function FieldEditor({ field, value, onChange, error, bare, inline, masked, extra }) {
   const E = editors[field.type] || JsonEditor
-  const editor = <E field={field} value={value} onChange={onChange} masked={masked} />
+  let editor = <E field={field} value={value} onChange={onChange} masked={masked} />
+  if (field.handEdit) {
+    // it picks programs to run: the kernel refuses to write it (docs/SECURITY.md, finding A)
+    editor = (
+      <fieldset disabled className="hand-edit" title="Edit the file by hand to change this">
+        {editor}
+      </fieldset>
+    )
+  }
   if (bare) {
     return editor
   }
@@ -318,7 +326,7 @@ export function FieldEditor({ field, value, onChange, error, bare, inline, maske
         {label !== field.key && !inline && <code className="field-key">{field.key}</code>}
         <span className="spacer" />
         {extra}
-        {value !== undefined && !inline && (
+        {value !== undefined && !inline && !field.handEdit && (
           <button
             type="button"
             className="link"
@@ -331,6 +339,11 @@ export function FieldEditor({ field, value, onChange, error, bare, inline, maske
       </div>
       {editor}
       {field.help && <div className="hint">{field.help}</div>}
+      {field.handEdit && (
+        <div className="hint">
+          Read-only here: it decides which programs run. Edit the file by hand.
+        </div>
+      )}
       {error && <div className="field-err">{error}</div>}
     </div>
   )

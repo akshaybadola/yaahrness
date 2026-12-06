@@ -6,8 +6,13 @@
  *
  * Without a network namespace a process can ignore the proxy variables: this enforces the declared
  * hosts for well-behaved clients (Python urllib/requests/httplib2 honour them) and records them; it
- * is not a sandbox. Private addresses are refused unless the plugin declares that host literally
- * (`"net": ["127.0.0.1"]`) or kernel config `capabilities.netAllowPrivate` is true (tests only).
+ * is not a sandbox. Private addresses are refused unless the plugin declares that host and port
+ * literally (`"net": ["127.0.0.1:8001"]`; a bare `"127.0.0.1"` no longer reaches loopback) or
+ * kernel config `capabilities.netAllowPrivate` is true (tests only). The harness's own API ports
+ * (and this proxy's) are refused on every local address whatever is declared.
+ *
+ * A `net` entry may carry a port: `"api.example.com:443"` admits that port only; an entry without
+ * one admits any port of a public host.
  *
  * Example:
  *   const proxy = await startNetProxy(kernel)
@@ -17,7 +22,34 @@ import http from 'node:http'
 import net from 'node:net'
 import dns from 'node:dns/promises'
 import crypto from 'node:crypto'
-import { declared } from './caps.js'
+import os from 'node:os'
+import { declared, globRe } from './caps.js'
+
+/**
+ * Split a `net` entry into host glob and port ("*" or none: any port).
+ *
+ * @param {string} entry  e.g. "127.0.0.1:8001", "*.amazonaws.com:443", "api.x.com", "[::1]:9000"
+ * @returns {{host: string, port: number|null}}
+ */
+export function parseNetEntry(entry) {
+  const e = String(entry)
+  const m = /^\[([^\]]+)\](?::(\d+|\*))?$/.exec(e) || /^([^:]+)(?::(\d+|\*))?$/.exec(e)
+  if (!m) {
+    return { host: e, port: null }
+  }
+  return { host: m[1], port: m[2] && m[2] !== '*' ? Number(m[2]) : null }
+}
+
+/** Addresses of this machine (a request to one of them reaches local servers). */
+function localAddresses() {
+  const out = new Set(['127.0.0.1', '::1', '0.0.0.0', '::'])
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) {
+      out.add(a.address)
+    }
+  }
+  return out
+}
 
 /** True for loopback, private, link-local and other non-public addresses. */
 export function isPrivateIp(ip) {
@@ -69,8 +101,15 @@ export async function startNetProxy(kernel) {
     return ok ? id : null
   }
 
-  /** Check plugin, capability and address; returns the address to connect to. */
-  const admit = async (req, host) => {
+  /**
+   * Check plugin, capability, port and address; returns the address to connect to.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {string} host
+   * @param {number} port
+   * @returns {Promise<string>}
+   */
+  const admit = async (req, host, port) => {
     let id = who(req)
     if (id?.startsWith('host:')) {
       // a shared plugin host: the first member whose declaration admits the host answers for it
@@ -92,13 +131,35 @@ export async function startNetProxy(kernel) {
     if (kernel.caps.allows(p.manifest, 'net', host) === null) {
       throw Object.assign(new Error(`${id} declares no capabilities.net`), { status: 403 })
     }
-    // a loopback/private target is admitted when the plugin names it literally ("127.0.0.1",
-    // "localhost"), e.g. an SSM port-forward; a glob never reaches private addresses
-    const literal = (declared(p.manifest, 'net') || []).includes(host)
+    const entries = (declared(p.manifest, 'net') || []).map(parseNetEntry)
+    const matching = entries.filter((e) => globRe(e.host).test(host))
+    if (!matching.some((e) => e.port === null || e.port === port)) {
+      throw Object.assign(new Error(`${id} does not declare port ${port} of ${host}`), {
+        status: 403,
+      })
+    }
+    // a loopback/private target is admitted when the plugin names host AND port literally
+    // ("127.0.0.1:8001", e.g. an SSM port-forward); a glob or a bare host never reaches one
+    const literal = entries.some((e) => e.host === host && e.port === port)
     const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true })
+    const local = localAddresses()
+    const own = new Set([...(kernel.listenPorts?.() || []), server.address()?.port])
+    // the harness API itself: never, whatever is declared (finding B in the security review)
+    if (own.has(port) && addrs.some((a) => local.has(a.address) || isPrivateIp(a.address))) {
+      throw Object.assign(new Error(`port ${port} on this machine is the harness itself`), {
+        status: 403,
+      })
+    }
     const good = addrs.filter((a) => allowPrivate || literal || !isPrivateIp(a.address))
     if (!good.length) {
-      throw Object.assign(new Error(`${host} resolves to a private address`), { status: 403 })
+      const hint =
+        entries.some((e) => e.host === host && e.port === null) &&
+        addrs.some((a) => isPrivateIp(a.address))
+          ? ` (declare "${host}:${port}" to reach it)`
+          : ''
+      throw Object.assign(new Error(`${host} resolves to a private address${hint}`), {
+        status: 403,
+      })
     }
     return good[0].address
   }
@@ -112,13 +173,14 @@ export async function startNetProxy(kernel) {
       return res.end('absolute URL required')
     }
     try {
-      const address = await admit(req, url.hostname)
+      const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80)
+      const address = await admit(req, url.hostname.replace(/^\[|\]$/g, ''), port)
       const headers = { ...req.headers }
       delete headers['proxy-authorization']
       const up = http.request(
         {
           host: address,
-          port: url.port || 80,
+          port,
           method: req.method,
           path: url.pathname + url.search,
           headers: { ...headers, host: url.host },
@@ -142,11 +204,12 @@ export async function startNetProxy(kernel) {
     }
   })
   server.on('connect', async (req, sock, head) => {
-    const [host, portText] = req.url.split(':')
+    const { host, port: given } = parseNetEntry(req.url)
+    const port = given || 443
     try {
-      const address = await admit(req, host)
-      plog.debug('proxy CONNECT', { host, port: portText, address })
-      const up = net.connect({ host: address, port: Number(portText) || 443 }, () => {
+      const address = await admit(req, host, port)
+      plog.debug('proxy CONNECT', { host, port, address })
+      const up = net.connect({ host: address, port }, () => {
         sock.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head?.length) {
           up.write(head)

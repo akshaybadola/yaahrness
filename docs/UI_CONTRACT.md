@@ -4,7 +4,7 @@ The web UI (`plugins/ui-web`) is a plugin like any other: it talks to the kernel
 Any other UI (CLI, mobile, Slack bot…) can replace it by implementing the same calls.
 
 ## What a UI needs
-1. `GET /hello` → token + plugin/tool list. `GET /sessions` → list.
+1. Sign in: a browser follows the one-time login link the server prints (`/api/login?code=…`) and gets an HttpOnly cookie; other clients send `x-harness-token` (from `<home>/api-token`). `GET /hello` → `{authenticated, plugins, tools, …}` (no token, ever). `GET /sessions` → list. With the cookie, every request that is not GET/HEAD sends `x-harness-request: 1`.
 2. Open a session: `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<lastSeq>` (SSE). Fold events into messages (`ui-web/web/src/events.js` is the reference fold).
 3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny (optionally with edited `args`): `POST /approvals/:callId`. Compact: `…/compact`; context breakdown: `GET …/context`.
 4. Settings (provider, model, effort, tool mode) are UI state; they are sent with each message and recorded on the `user` event.
@@ -16,7 +16,7 @@ k.assets('ui')            // serves <plugin>/ui/* (and one subdirectory level) a
 k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.js' })
 ```
 Modules are plain ES modules (no framework, no build step). The UI loads every contribution at start
-(`GET /contributions`) and `import()`s the modules. Browser modules run with the app's origin and `api.fetch` sends the API token, so a module can call any token route of any plugin and of the kernel, whatever runtime its plugin's backend uses (SECURITY.md, "UI token"): only ship code you trust.
+(`GET /contributions`) and `import()`s the modules. Browser modules run with the app's origin and share its sign-in cookie (`api.fetch` adds `x-harness-request`), so a module can call any token route of any plugin and of the kernel, whatever runtime its plugin's backend uses (SECURITY.md, "UI token"): only ship code you trust.
 
 | point | data | where it shows | module ctx |
 |---|---|---|---|
@@ -42,8 +42,8 @@ A module that throws shows a one-line error in its place.
 |---|---|
 | `session` | the open chat's id |
 | `postEvent(kind, payload)` | append a user event of a kind some plugin accepts (`POST /sessions/:id/events`) |
-| `fetch(path, init?)` | `fetch` with the API token header |
-| `url(path)` | the path with `?token=` added, for `<img>`, `<iframe>`, pdf.js (no custom headers) |
+| `fetch(path, init?)` | `fetch` for API routes (the cookie authenticates; adds `x-harness-request: 1` for writes) |
+| `url(path)` | the path unchanged, for `<img>`, `<iframe>`, pdf.js: the cookie authenticates it (no token in URLs any more) |
 | `openPanel(id, props?)` | show that tab, expanding the pane; a mounted panel gets `update` with the new props. Clears what the panel saved |
 | `openChat(sessionId)` | switch the UI to that chat or feed (e.g. a notification card's link to its incident chat) |
 | `openSettings(pluginId)` | open Settings → Plugins with that plugin's card expanded (e.g. a panel whose roots are not configured yet) |

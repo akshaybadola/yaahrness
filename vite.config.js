@@ -24,6 +24,15 @@ const kernelApi = () => {
     ready ||= createHost({ root: process.cwd() }).then((h) => (host = h))
     return ready
   }
+  /** Print the one-time login link once the server listens (the API never hands out the token). */
+  const announce = (s) =>
+    s.httpServer?.once('listening', async () => {
+      await start()
+      const a = s.httpServer.address()
+      const port = typeof a === 'object' && a ? a.port : 5173
+      const url = host.listening(`http://localhost:${port}`)
+      setTimeout(() => console.log(`\n  harness login (one-time link): ${url}\n`), 50)
+    })
   /** Wait for the kernel to be ready, then let it handle the request. */
   const mw = async (req, res, next) => {
     await start()
@@ -34,11 +43,13 @@ const kernelApi = () => {
     /** Dev server: mount the API. */
     configureServer(s) {
       start()
+      announce(s)
       s.middlewares.use('/api', mw)
     },
     /** Preview server: mount the API. */
     configurePreviewServer(s) {
       start()
+      announce(s)
       s.middlewares.use('/api', mw)
     },
   }

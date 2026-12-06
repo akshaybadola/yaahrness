@@ -173,11 +173,26 @@ class Plugin:
         return self.request("service.call", {"name": name, "method": method, "args": list(args)})
 
     def append(self, session, kind, payload=None, actor=None):
-        """Append an event to a session; returns the stored event."""
+        """Append an event to a session; returns the stored event.
+
+        ``actor`` defaults to the plugin id. Another actor (e.g. ``"user"``) needs
+        ``capabilities.events.actor`` and, since a Python plugin runs outside the kernel, an
+        operator grant (``plugins.grants.<id>``). ``approval``/``approval_request``/``session``
+        are written by the kernel only; ``user``/``assistant``/``tool_call``/``tool_result``/
+        ``llm_call`` need a literal ``events.append`` entry plus that operator grant.
+        """
         p = {"session": session, "kind": kind, "payload": payload or {}}
         if actor:
             p["actor"] = actor
         return self.request("log.append", p)
+
+    def grant(self, session, tool, reason=""):
+        """"Always allow" ``tool`` in a session this plugin created (``k.approvals.grant``).
+
+        Needs ``capabilities.approvals.grant`` and an operator grant; returns the approval event
+        or None when the tool is already granted.
+        """
+        return self.k("approvals.grant", session, {"tool": tool, "reason": reason})
 
     def read(self, session, since=None, kinds=None):
         """Events of a session (optionally after ``since`` / of ``kinds``)."""
