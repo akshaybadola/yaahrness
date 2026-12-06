@@ -59,7 +59,10 @@ explicit allowlist), plugin-scoped tokens checked against `capabilities` server-
 ### Plugins
 
 Where a plugin runs is the operator's choice (`plugins.trusted`, `plugins.runtime`; PLUGIN_CONTRACT.md).
-`GET /api/hello` reports it per plugin as `mode` and `confinement`.
+`GET /api/hello` reports it per plugin as `mode` and `confinement`, and the enforced floor as
+`security: {confineRequire, undeclared, capabilitiesMode}`. Only plugins directly in a trusted folder
+run in-process (not folders nested inside it), and a plugin without a `capabilities` block fails to
+load (`capabilities.undeclared: "deny"`, default).
 
 | Runtime | Filesystem | Network | Environment | `confinement` | Ways around it |
 | --- | --- | --- | --- | --- | --- |
@@ -105,6 +108,44 @@ now owns both:
 
 In-process plugins are still the trusted computing base: they share the kernel's memory and these
 checks are accountability for them, not a boundary.
+
+#### Sessions, services and kernel-wide reads (findings F and G)
+
+- **Session scope.** A plugin reaches only the sessions it created and those the kernel pointed it
+  at in this run (a tool of it ran there, its policy judged a call, its context block was rendered,
+  it was handed an event of the session, a signed-in request to its route named the session in the
+  path or query). That covers `log.*`, `events.emit`, `tools.dispatch`, `context.collect`, forks
+  and `llm.complete`. `"sessions": ["all"]` reaches every session; a plugin outside the kernel
+  process needs that from the operator too (`plugins.grants.<id>.sessions`). Only core plugins that
+  serve or show every session declare it: agent-loop, notify, sandbox-podman, scheduler,
+  trajectory, ui-web.
+- **Reach that lasts.** What survives a restart comes from the log or from the user, not from a
+  list a plugin keeps: a session holding an event the plugin wrote (`origin`, kernel-stamped; tool
+  calls it dispatched carry it too) or a call to one of its tools stays reachable. A session the
+  user named in a signed-in request to its route is recorded in `<home>/state/session-grants.json`
+  (0600, kernel-written, dropped when the session is deleted), listed as `sessionGrants` in
+  `GET /api/plugins/:id/capabilities` and revoked with `DELETE
+  /api/plugins/:id/session-grants/:session`. The operator can name single sessions:
+  `plugins.grants.<id>.sessions: ["<session id>"]` (a manifest cannot). Event deliveries, policy
+  and context calls only last for the run.
+- **Narrower words.** `"list"`: summaries (id, title, feed, dates) of every session, not their
+  content (sandbox-console's chat picker, train-ops finding trainer's feeds). Reading only kinds the
+  plugin subscribes to (`log.read(s, {kinds})`, `log.latest(s, kind)`) needs no reach: `events.on`
+  already hands it those events from every session (not for a `'*'` subscription).
+- **Services out of process.** `k.call services.get` and `service.call` hand an out-of-process
+  plugin only the methods the provider lists in `serviceMethods`, with the session argument checked
+  against the caller's scope. The sandbox no longer offers `destroy`, `fork`, `restartAll` or
+  `hostDir` out of process; `egress.add`, `scheduler.create` and the `llm` service (use
+  `llm.complete`) are not offered either. `budget.record` is (train-ops counts VM hours from its
+  host; inflating a budget only stops the agent from being woken).
+- **Kernel-wide reads** need `inspect`: `"tools"` (`tools.list`), `"context"` (`context.collect`,
+  `context.list`), `"ephemeral"` (`events.onEphemeral`). `services.has` is limited to the services a
+  plugin may use; `k.log.blobs` needs `blobs`.
+- **No kernel object** for plugin code: policies get `{session, call, spec, actor, settingsOf}`,
+  tool `run` gets no `kernel`, plugin route handlers get no `kernel` (core routes still do).
+
+In-process plugins can still reach around all of this (they share the kernel's memory); for them
+these checks catch mistakes and keep the record honest.
 
 #### Egress proxy and the harness's own port (finding B)
 
@@ -170,6 +211,21 @@ directly (no network namespace); without the token that gets them only `/hello` 
 - Linux only. macOS (Seatbelt, `sandbox-exec`) and Windows (AppContainer, or WSL2 with bwrap) have
   no backend yet: there `auto` runs unconfined and `bwrap` / `"required"` refuse to start.
 
+#### Refusing unconfined set-ups (`plugins.confine.require`)
+
+`"plugins": {"confine": {"require": "off" | "process" | "strict"}}` (default `off`; edit the config
+file by hand, the API does not write it):
+
+| Level | Refuses |
+| --- | --- |
+| `process` | a process plugin that would run unconfined: `auto` acts as `bwrap`; `mode: "none"` stops the kernel, a per-plugin `"none"` fails that plugin |
+| `strict` | as `process`, plus: `plugins.trusted` other than exactly `["plugins"]`, `capabilities.undeclared` other than `deny`, `capabilities.mode: "warn"`, `plugins.hostPermissions: false` (all stop the kernel); an in-process plugin that is not directly in the harness's `plugins/` folder, or a plugin host with `capabilities.exec` (that plugin fails to load) |
+
+Kernel-wide violations stop the start with one line each (`refusing to start: …`), before any
+plugin's `setup()`. Per-plugin violations fail only that plugin, so enabling one in Settings cannot
+leave the harness down after a restart. The harness's own in-process plugins are still the trusted
+computing base under `strict`: review them, they are not confined.
+
 ### Scheduled jobs (scheduler plugin)
 
 | Protects | How |
@@ -213,7 +269,11 @@ that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`, …; HT
       bwrap).
 - [ ] Confinement backends for macOS (Seatbelt) and Windows.
 - [ ] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary).
-- [ ] `capabilities.undeclared: "deny"` as the default once every plugin declares its capabilities.
+- [x] `capabilities.undeclared: "deny"` by default (a plugin without a declaration fails to load);
+      trusted folders match exactly, not nested; `plugins.confine.require` (process, strict).
+- [x] Untrusted fence: the tag carries a hash of the body, so the body cannot close it.
+- [ ] Untrusted fence by default for tool results that carry outside text (`bash`, `run_code`
+      output of web pages is not fenced; plugins opt in with `untrusted()`).
 - [x] Authentication for reads; `/hello` no longer hands out the token (sign-in link + cookie).
 - [x] Kernel-only `approval` events, kernel-stamped actors and `origin`, `k.approvals.grant`.
 - [x] Egress proxy: loopback needs `host:port`; the harness's own ports are always refused.
@@ -222,5 +282,11 @@ that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`, …; HT
       local users cannot even reach `/hello`.
 - [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated
       (UI token above): today they share the page's origin and would hold it too.
-- [ ] Session scoping for `log.*` and `service.call` (a plugin with `sessions: read` reads every
-      session; sandbox methods take any session id), and a method allowlist for `service.call`.
+- [x] Session scoping for `log.*`, `events.emit`, `tools.dispatch`, `context.collect`,
+      `llm.complete` and service methods; `serviceMethods` allowlist for out-of-process callers;
+      `inspect` for kernel-wide reads; no kernel object for policies, tools or plugin routes.
+- [x] Session scope survives restarts (log-derived reach, user choices in
+      `state/session-grants.json`); sandbox-console names the chat in the URL and needs no `"all"`;
+      `"list"`, subscribed-kind reads and per-session operator grants.
+- [ ] Routes that take a session only in the JSON body do not point the plugin at it (by design:
+      clients put the session in the URL).

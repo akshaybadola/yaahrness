@@ -497,6 +497,26 @@ export default {
         }
       })
 
+    /**
+     * The chat a request is about, from the URL's query: the kernel lets the plugin reach a
+     * session the user names in the URL (docs/SECURITY.md, session scope), not one in the body.
+     * A body value is still accepted when it matches (older clients send only the body).
+     *
+     * Example: fromUrl(ctx, 'target', b.target)  // POST /open?target=<chat>
+     *
+     * @param {{query?: URLSearchParams}} ctx
+     * @param {string} name  query parameter
+     * @param {any} fromBody
+     * @returns {string|undefined}
+     */
+    const fromUrl = (ctx, name, fromBody) => {
+      const q = ctx.query?.get?.(name)
+      if (q && fromBody !== undefined && fromBody !== q) {
+        throw new Error(`${name} in the URL and the body differ`)
+      }
+      return q || fromBody
+    }
+
     /** A pty terminal by route param. */
     const termOf = (ctx) => {
       const t = terms.get(ctx.params?.id)
@@ -554,11 +574,11 @@ export default {
       }
       return { ok: true, result: await chatSessions() }
     })
-    route('POST', '/open', async (b) => {
+    route('POST', '/open', async (b, ctx) => {
       if (method === 'tools') {
         return dispatch(...Object.values(toolCall('open', b, cfg.tools)))
       }
-      const args = { target: b.target }
+      const args = { target: fromUrl(ctx, 'target', b.target) }
       if (b.mode === 'pty' || b.mode === 'exec') args.mode = b.mode
       if (Number.isInteger(b.cols)) args.cols = Math.max(10, Math.min(500, b.cols))
       if (Number.isInteger(b.rows)) args.rows = Math.max(4, Math.min(300, b.rows))
@@ -632,8 +652,8 @@ export default {
       return { ok: true, session: s, history: historyFrom(ev, execTools, cfg.historyLimit) }
     })
     // /sh <cmd> in the composer: the code-exec bash tool in the chat's own sandbox
-    route('POST', '/sh', async (b) => {
-      const target = await needChat(b.session)
+    route('POST', '/sh', async (b, ctx) => {
+      const target = await needChat(fromUrl(ctx, 'session', b.session))
       if (typeof b.cmd !== 'string' || !b.cmd.trim() || b.cmd.length > MAX_CMD) {
         throw new Error('usage: /sh <command>')
       }

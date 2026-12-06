@@ -4,5 +4,11 @@
   "description": "Example out-of-process plugin written in Python (stdlib only). Shows tools, progress, cancel, log access and event subscription over the JSON-lines protocol.",
   "runtime": "process",
   "command": ["python3", "plugin.py"],
-  "default": false
+  "default": false,
+  "capabilities": {
+    "tools": { "register": ["py_*"] },
+    "events": { "subscribe": ["inject"], "append": ["note"] },
+    "sessions": ["read"],
+    "context": true
+  }
 }

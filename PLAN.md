@@ -117,7 +117,6 @@ wrapper, tool-backed provider, `/sh`, audit kinds). Left:
       bwrap).
 - [ ] Plugin hosts under bwrap (Node `--permission` alone is not a boundary).
 - [ ] Confinement backends for macOS (Seatbelt, `sandbox-exec`) and Windows (WSL2 or AppContainer).
-- [ ] `capabilities.undeclared: "deny"` by default once every plugin declares its capabilities.
 - [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user
       machine.
 

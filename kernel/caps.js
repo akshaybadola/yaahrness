@@ -7,19 +7,29 @@
  *     "events":   {"append": ["train-ops.*"], "subscribe": ["trainer.event"], "emit": [], "user": [],
  *                  "actor": ["agent"]},
  *     "approvals": {"grant": ["sandbox_console_*"]},
- *     "sessions": ["read", "create", "fork"],
+ *     "sessions": ["read", "create", "fork", "all"],
+ *     "inspect":  ["tools", "context", "ephemeral"],
  *     "tools":    {"register": ["train_ops_*"], "dispatch": ["trainer_retry_run"]},
  *     "policy": false, "context": true, "http": {"routes": true, "root": false}, "assets": true,
  *     "contribute": ["ui.renderer"], "lifecycle": ["session.deleted"],
  *     "secrets": ["TELEGRAM_BOT_TOKEN"], "net": ["api.telegram.org", "127.0.0.1:8001"],
  *     "fs": {"read": [], "write": []}, "llm": false, "exec": false, "blobs": false
  *   }
+ * `sessions`: a plugin reaches (reads, appends to, emits into, dispatches in, forks) only the
+ * sessions it created and those it was pointed at in this run (a tool of it ran there, it was handed
+ * an event of it, a signed-in request to its route named it); "all" reaches every session, outside
+ * the kernel process only with the operator grant as well (kernel/index.js `sessionAccess`).
+ * `inspect`: read kernel-wide state: "tools" (`tools.list`), "context" (`context.collect`/`list`:
+ * every plugin's prompt blocks), "ephemeral" (`events.onEphemeral`: every session's live stream).
  * Services are not listed here: `requires` + `optional` are what a plugin may use, `provides` what
- * it may publish. The legacy `permissions: ["llm", "http:root"]` still count as `llm` / `http.root`.
+ * it may publish; what an out-of-process plugin may call on a service is the provider's
+ * `serviceMethods` (kernel/remote.js `remoteService`). The legacy `permissions: ["llm", "http:root"]` still count as `llm` / `http.root`.
  *
- * Kernel config: `"capabilities": {"undeclared": "warn"|"allow"|"deny", "mode": "enforce"|"warn"}`.
- * A plugin without a `capabilities` block follows `undeclared` (default "warn": allowed and
- * reported); a declared plugin is checked with `mode` (default "enforce": undeclared use throws).
+ * Kernel config: `"capabilities": {"undeclared": "deny"|"warn"|"allow", "mode": "enforce"|"warn"}`.
+ * A plugin without a `capabilities` block follows `undeclared`: "deny" (default) fails its load
+ * (kernel/plugins.js; an empty block `{}` declares "nothing"), "warn" allows every use and reports
+ * it, "allow" allows silently. A declared plugin is checked with `mode` (default "enforce":
+ * undeclared use throws).
  *
  * Sensitive uses go through `strict()` instead, which ignores `undeclared` and `mode`: acting as
  * another actor (`events.actor`), writing the kinds policies trust (`user`, `assistant`,
@@ -44,6 +54,7 @@ export const CAPS = {
   'events.actor': 'list',
   'approvals.grant': 'list',
   sessions: 'list',
+  inspect: 'list',
   'tools.register': 'list',
   'tools.dispatch': 'list',
   policy: 'bool',
@@ -171,10 +182,17 @@ export class Capabilities {
   /**
    * @param {{undeclared?: 'warn'|'allow'|'deny', mode?: 'enforce'|'warn'}} [cfg]
    * @param {(line: string) => void} [log]
+   * @throws {Error} on an unknown `undeclared` or `mode` value (a typo must not loosen the checks)
    */
   constructor(cfg = {}, log = () => {}) {
-    this.undeclared = cfg.undeclared || 'warn'
+    this.undeclared = cfg.undeclared || 'deny'
     this.mode = cfg.mode || 'enforce'
+    if (!['deny', 'warn', 'allow'].includes(this.undeclared)) {
+      throw new Error(`capabilities.undeclared: "${this.undeclared}" is not deny, warn or allow`)
+    }
+    if (!['enforce', 'warn'].includes(this.mode)) {
+      throw new Error(`capabilities.mode: "${this.mode}" is not enforce or warn`)
+    }
     this.log = log
     /** @type {Map<string, {used: Map<string, Map<string, number>>, denied: object[]}>} */
     this.records = new Map()

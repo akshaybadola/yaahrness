@@ -17,6 +17,7 @@ and every plugin's README must list it (a test enforces that).
 | `requires` | service names that must be provided by another **enabled** plugin, else this plugin fails to load |
 | `optional` | service names to load *after* if present (use `k.services.optional(name)`) |
 | `provides` | service names this plugin will provide; loading fails if `setup` does not call `services.provide` for each |
+| `serviceMethods` | per provided service, the methods an out-of-process plugin (plugin host, process plugin) may call, and where the call's session id is: `{"sandbox": {"exec": {"session": "0.session"}, "readFile": {"session": 0}, "capabilities": {}}}` (argument index, or `"<index>.<field>"`). The kernel checks that session against the caller's (`sessions` below). Unlisted methods and plain values never leave the kernel; a service without an entry offers nothing out of process. In-process callers get the service itself |
 | `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
 | `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
@@ -47,7 +48,7 @@ errors as they are (their cause chain and a hint are written). Lines go to stder
 | `read(session, {since, kinds})` | this session's **own** events |
 | `readAll(session)` | events along the branch (a fork's inherited prefix + its own) |
 | `latest(session, kind)` | newest event of a kind, or `null` |
-| `create({title, meta?})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management. `meta: {feed: true}` makes a **feed**: a session plugins write to (event streams, notifications) that the UI lists apart from chats, without a composer. A `meta` event `{feed: true\|false}` changes it later (needs `events.append` `meta`); `list()` entries carry `feed` |
+| `create({title, meta?})`, `open(id)`, `list()`, `fork(id, atSeq, {title})` | session management (`list()`: the sessions this plugin may reach; a fork is the forking plugin's own). `meta: {feed: true}` makes a **feed**: a session plugins write to (event streams, notifications) that the UI lists apart from chats, without a composer. A `meta` event `{feed: true\|false}` changes it later (needs `events.append` `meta`); `list()` entries carry `feed` |
 | `blobs.put(bufOrString)`, `.get(sha)`, `.getText(sha)`, `.putDataUrl(url)`, `.getDataUrl({blob,mime})` | content-addressed blob store (large outputs, images). In a plugin host `put`, `get`, `getText` and `has` return Promises (capability `blobs`): write `await k.log.blobs.put(…)` and it works in both runtimes |
 
 Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`, `myplugin.thing`). Core kinds are listed in EVENTS.md.
@@ -57,7 +58,7 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 |---|---|
 | `on(kind \| '*', fn)` → off | called **after** the event is persisted, asynchronously; exceptions are caught and logged |
 | `emit(session, type, data)` | **ephemeral** event: delivered to SSE clients, never persisted, never in model context (live deltas, tool progress, run state) |
-| `onEphemeral(fn)` → off | subscribe to ephemeral events |
+| `onEphemeral(fn)` → off | subscribe to ephemeral events of every session (capability `inspect: ["ephemeral"]`) |
 | `settings.effective(fn)` | report the config the plugin runs with (env and defaults applied); `fn()` returns a plain object. The configuration editor uses it for placeholders and as the starting point of "Edit as JSON" |
 | `settings.onChange(fn)` | apply a saved config without a restart: `fn(config)` (may be async) gets the plugin's new saved config when every changed field has `apply: 'live'\|'sandbox'`; a throw falls back to "restart needed". Node plugins (in-process or in a plugin host) |
 | `acceptUser(kind, {validate?})` | let UIs append events of `kind` (must be `<plugin id>.<name>`, one owner per kind) through `POST /api/sessions/:id/events`; `validate(payload)` throws to reject with a 400. Listed in `/api/hello` under `contributions.userEvents` |
@@ -125,7 +126,8 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `events.append` / `events.subscribe` / `events.emit` / `events.user` | `k.log.append` kinds / `k.events.on` kinds / `k.events.emit` types / `k.events.acceptUser` kinds. Trusted kinds (`user`, `assistant`, `tool_call`, `tool_result`, `llm_call`) only when listed literally (strict, below) |
 | `events.actor` | other actors the plugin may record for its events and tool calls (`opts.actor`), listed literally (strict): e.g. `["user", "agent"]`. Without it every event and call is attributed to the plugin id |
 | `approvals.grant` | tool names (globs) `k.approvals.grant` may "always allow" in the plugin's own sessions (strict) |
-| `sessions` | `"read"` (`log.read/readAll/latest/list/open`), `"create"`, `"fork"` |
+| `sessions` | `"read"` (`log.read/readAll/latest/list/open`), `"create"`, `"fork"`, `"all"`. **Scope:** a plugin reaches (reads, appends to, emits into, dispatches tools in, forks, collects context of, `llm.complete` into) only the sessions it created and those it was pointed at in this run: one of its tools ran there, its policy judged a call there, its context block was rendered for it, it was handed an event of it (`events.on`), or a signed-in request to one of its routes named it in the path or query (not the body). `"all"` reaches every session; outside the kernel process it also needs `plugins.grants.<id>.sessions: ["all"]`. Reach lasts across restarts for sessions holding an event the plugin wrote or dispatched (`origin`) or a call to its tools, and for sessions the user named in its route URLs (revocable; SECURITY.md); the operator may grant single session ids in `plugins.grants.<id>.sessions`. `"list"`: `log.list()` returns summaries of every session (content still needs reach). `log.read(s, {kinds})` / `log.latest(s, kind)` for kinds the plugin subscribes to (not `'*'`) need no reach. Other sessions throw (`mode: "warn"`: recorded only). Unknown ids pass to the call. Clients put a session a route acts on in its URL, not only the body |
+| `inspect` | kernel-wide state it may read: `"tools"` (`tools.list`), `"context"` (`context.collect`/`list`: every plugin's prompt blocks), `"ephemeral"` (`events.onEphemeral`) |
 | `tools.register` / `tools.dispatch` | tool names it registers / dispatches |
 | `policy`, `context`, `assets` | booleans |
 | `http.routes`, `http.root` | booleans |
@@ -134,7 +136,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins), optionally with a port (`"api.x.com:443"`: that port only). A private or loopback address only when host **and port** are named literally (`"127.0.0.1:8001"`); the harness's own API port never |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
-| `blobs` | out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
+| `blobs` | `k.log.blobs` (in-process too), and out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
 | `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
 
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
@@ -143,9 +145,10 @@ Services are declared by `requires`/`optional` (may use) and `provides` (may pub
 **Strict capabilities** (`events.actor`, `approvals.grant`, trusted kinds in `events.append`) ignore `undeclared` and
 `mode: "warn"`: they need an explicit entry, and a plugin that does not run in-process needs that entry in
 `plugins.grants.<id>` as well, not only in its own manifest (SECURITY.md, "What a plugin may write and claim").
-Kernel config `"capabilities": {"mode": "enforce"|"warn", "undeclared": "warn"|"allow"|"deny"}`: a declared plugin's
-undeclared use throws (`enforce`, default) or is only recorded (`warn`); a plugin without a declaration is allowed and
-reported (`undeclared: "warn"`, default), allowed silently, or refused.
+Kernel config `"capabilities": {"mode": "enforce"|"warn", "undeclared": "deny"|"warn"|"allow"}`: a declared plugin's
+undeclared use throws (`enforce`, default) or is only recorded (`warn`). A plugin without a `capabilities` block fails
+to load (`undeclared: "deny"`, default; declare `"capabilities": {}` for a plugin that uses nothing), or is allowed and
+reported (`warn`), or allowed silently (`allow`). Unknown values for either key stop the kernel.
 
 ## Where a plugin runs (runtime)
 Rule of thumb (DESIGN.md): a plugin that can do without `k` is a process plugin (any runtime, its own
@@ -153,7 +156,11 @@ repo); one that needs `k` is a core plugin in the harness's `plugins/`, run in-p
 import nothing from outside their folder except the kernel API they are given (their own helpers,
 their own npm dependencies in the root `package.json`), and stay async-safe.
 Chosen by the operator, never silently: kernel config `plugins.trusted` (folders, default the harness's own `plugins/`)
-and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`).
+and `plugins.runtime` (`{"<id>": "inproc" | "host:<group>"}`). Only plugins **directly** in a trusted folder run
+in-process: `plugins/trainer/harness/plugins/x` is not trusted because `plugins/` is (list that folder in
+`plugins.trusted` to trust it). The kernel warns at start for every in-process plugin outside the harness's own
+`plugins/` folder. Copying an external plugin into `plugins/` makes it in-process. `plugins.confine.require: "strict"`
+refuses in-process plugins from anywhere else (SECURITY.md).
 
 | mode | for | isolation |
 |---|---|---|
@@ -167,7 +174,7 @@ The egress proxy is honoured by standard HTTP clients; without a network namespa
 **Writing async-safe plugins** (the same code runs `inproc` and in a host): `await` every `k` call that returns data
 (`services.get/optional/has`, `log.*`, `tools.list/dispatch`, `context.collect`) and every service method; registrations
 may be awaited too (in a host, setup errors surface there). In a host, tool `run` gets `{session, callId, actor, signal,
-emit}`, policies get `{session, call, spec, actor}`, HTTP handlers get a buffered request (`ctx.json()`) and a small
+emit}`, policies get `{session, call, spec, actor}` (in-process also `settingsOf(owner)`: a plugin's effective settings; never the kernel), HTTP handlers get a buffered request (`ctx.json()`) and a small
 response object (no streaming), `settings.effective(fn)` is a snapshot, `events.onEphemeral`/`http.mountRoot`/`log.open`
 are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` service. `k.remote` is `true` in a host.
 

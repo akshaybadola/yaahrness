@@ -109,8 +109,9 @@ export class Tools {
       }))
   }
   /**
-   * Add a policy to the chain. `check({session, call, spec, actor, kernel})` returns undefined
+   * Add a policy to the chain. `check({session, call, spec, actor, settingsOf})` returns undefined
    * (no opinion), `{deny: reason}`, `{approve: reason}` (ask a human) or `{allow: reason}`.
+   * `settingsOf(owner)` gives a plugin's effective settings; policies get no kernel object.
    * Precedence: deny > approve > allow. ACT runs without a human only if some policy says allow;
    * with no policy loaded (or none with an opinion) ACT waits for approval: it fails closed.
    *
@@ -174,7 +175,9 @@ export class Tools {
         args_raw: call.argsError ? call.argsRaw : undefined,
         tier,
       },
-      { actor },
+      // origin: the plugin that dispatched the call (kernel-stamped, like k.log.append's), so its
+      // reach into this session survives a restart (kernel.workedIn)
+      { actor, ...(caller ? { origin: caller } : {}) },
     )
 
     /**
@@ -260,13 +263,15 @@ export class Tools {
     let allowed = false
     for (const p of this.policies) {
       let d
+      k.markInvoked(p.owner, sessionId) // a policy may read the session it judges
       try {
         d = await p.check({
           session: sessionId,
           call: { id: call.id, name: call.name, args: call.args },
           spec,
           actor,
-          kernel: k,
+          // not the kernel (finding F): a policy reads a tool owner's settings, nothing else
+          settingsOf: (owner) => k.settingsOf(owner),
         })
       } catch (e) {
         return finish({
@@ -366,13 +371,14 @@ export class Tools {
         }
         for (const p of this.policies) {
           let d
+          k.markInvoked(p.owner, sessionId)
           try {
             d = await p.check({
               session: sessionId,
               call: { id: call.id, name: call.name, args: decision.args },
               spec,
               actor,
-              kernel: k,
+              settingsOf: (owner) => k.settingsOf(owner),
             })
           } catch (e) {
             d = { deny: `policy failed (${describeError(e).message})` }
@@ -413,8 +419,9 @@ export class Tools {
       actor,
       /** Report progress to the UI (ephemeral, not logged). */
       emit: (o) => k.emit(sessionId, 'progress', { call_id: call.id, ...o }),
-      kernel: k.api(`tool:${spec.name}`),
     }
+    // the tool's plugin may now read and write this session (kernel.sessionAccess)
+    k.markInvoked(spec.owner, sessionId)
     try {
       const out = (await spec.run(args, ctx)) || {}
       return finish(typeof out === 'string' ? { content: out } : out)

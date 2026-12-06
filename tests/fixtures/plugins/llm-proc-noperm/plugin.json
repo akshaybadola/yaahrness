@@ -5,5 +5,6 @@
   "runtime": "process",
   "command": ["python3", "plugin.py"],
   "optional": ["llm"],
-  "default": false
+  "default": false,
+  "capabilities": {"tools": {"register": ["ask"]}, "events": {"user": ["llm-proc-noperm.note"]}}
 }

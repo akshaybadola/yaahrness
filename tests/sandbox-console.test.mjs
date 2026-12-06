@@ -340,7 +340,9 @@ for (const mode of ['inproc', 'host:console']) {
           runtime: { 'sandbox-console': mode },
           config: { 'sandbox-console': { outputRate: 50_000 } },
           // outside the kernel process, auto-allow needs the operator's grant
-          grants: { 'sandbox-console': { approvals: { grant: ['sandbox_console_*', 'bash'] } } },
+          grants: {
+            'sandbox-console': { approvals: { grant: ['sandbox_console_*', 'bash'] } },
+          },
         },
       },
     })
@@ -382,7 +384,8 @@ for (const mode of ['inproc', 'host:console']) {
       assert.ok(targets.includes(chat) && !targets.includes(cs))
 
       // ---- exec console: one dispatched open, one tool_call per command, cwd/env kept
-      const o = (await b.api('POST', `${P}/open`, { target: chat, mode: 'exec' })).json
+      const o = (await b.api('POST', `${P}/open?target=${chat}`, { target: chat, mode: 'exec' }))
+        .json
       assert.equal(o.ok, true, o.error)
       const term = o.result.term
       const ex = async (cmd) => (await b.api('POST', `${P}/exec`, { term, cmd })).json
@@ -408,7 +411,12 @@ for (const mode of ['inproc', 'host:console']) {
       const stream = sse(b, cs)
       await wait(100)
       const op = (
-        await b.api('POST', `${P}/open`, { target: chat, mode: 'pty', cols: 100, rows: 30 })
+        await b.api('POST', `${P}/open?target=${chat}`, {
+          target: chat,
+          mode: 'pty',
+          cols: 100,
+          rows: 30,
+        })
       ).json
       assert.equal(op.ok, true, op.error)
       const t = op.result.term
@@ -513,18 +521,20 @@ for (const mode of ['inproc', 'host:console']) {
       assert.equal(events(b, chat, 'console_input').length, 0)
 
       // ---- /sh: the bash tool in the chat's sandbox, logged in the chat
-      const sh = (await b.api('POST', `${P}/sh`, { session: chat, cmd: 'echo from-sh' })).json
+      const sh = (
+        await b.api('POST', `${P}/sh?session=${chat}`, { session: chat, cmd: 'echo from-sh' })
+      ).json
       assert.equal(sh.ok, true, sh.error)
       assert.match(JSON.stringify(sh.result), /from-sh/)
       const bashCalls = events(b, chat, 'tool_call').filter((c) => c.payload.name === 'bash')
       assert.equal(bashCalls.length, 1)
       assert.equal(
-        (await b.api('POST', `${P}/sh`, { session: cs, cmd: 'id' })).status,
+        (await b.api('POST', `${P}/sh?session=${cs}`, { session: cs, cmd: 'id' })).status,
         400,
         'not into the console session',
       )
       // an open terminal is killed when the kernel stops
-      await b.api('POST', `${P}/open`, { target: chat, mode: 'pty' })
+      await b.api('POST', `${P}/open?target=${chat}`, { target: chat, mode: 'pty' })
       assert.equal(ptyLog.open, 1)
       await b.close()
       assert.equal(ptyLog.open, 0, 'killed on stop')
@@ -555,10 +565,13 @@ test('sandbox-console: refuses trainer config, falls back to exec without pty', 
     const info = (await b.api('GET', `${P}/info`)).json
     assert.equal(info.method, 'exec')
     const chat = newSession(b)
-    const r = (await b.api('POST', `${P}/open`, { target: chat, mode: 'pty' })).json
+    const r = (await b.api('POST', `${P}/open?target=${chat}`, { target: chat, mode: 'pty' })).json
     assert.equal(r.ok, false)
     assert.match(r.error, /no terminals/)
-    assert.equal((await b.api('POST', `${P}/open`, { target: chat })).json.result.mode, 'exec')
+    assert.equal(
+      (await b.api('POST', `${P}/open?target=${chat}`, { target: chat })).json.result.mode,
+      'exec',
+    )
   } finally {
     await b.close()
   }
@@ -576,6 +589,7 @@ test('sandbox-console: tool-backed provider against a fake trainer', async () =>
       runtime: 'node',
       entry: 'index.js',
       default: false,
+      capabilities: { tools: { register: ['trainer_sandbox_*'] } },
     }),
   )
   fs.writeFileSync(
@@ -817,7 +831,9 @@ test('sandbox-console: /console default and inline (ephemeral) terminals', async
       plugins: {
         runtime: { 'sandbox-console': 'host:console' },
         config: { 'sandbox-console': { openIn: 'inline', ephemeralIdleS: 0.4 } },
-        grants: { 'sandbox-console': { approvals: { grant: ['sandbox_console_*'] } } },
+        grants: {
+          'sandbox-console': { approvals: { grant: ['sandbox_console_*'] } },
+        },
       },
     },
   })
@@ -828,10 +844,19 @@ test('sandbox-console: /console default and inline (ephemeral) terminals', async
     assert.match(client.text, /export async function openTerminal/)
     const chat = newSession(b)
     const sbx = b.kernel.services.get('sandbox')
+    // the chat only in the body: the console (in its host) never reaches it
+    const blind = (await b.api('POST', `${P}/open`, { target: chat, mode: 'pty' })).json
+    assert.equal(blind.ok, false)
+    assert.match(String(blind.error), /capability "sessions"/)
     const ptyLog = (sbx.impl ?? sbx).ptyLog
     // an inline terminal with heartbeats stays
-    const keep = (await b.api('POST', `${P}/open`, { target: chat, mode: 'pty', ephemeral: true }))
-      .json.result.term
+    const keep = (
+      await b.api('POST', `${P}/open?target=${chat}`, {
+        target: chat,
+        mode: 'pty',
+        ephemeral: true,
+      })
+    ).json.result.term
     const open = events(b, info.session, 'tool_call').at(-1).payload
     assert.equal(open.args.ephemeral, true, 'ephemeral is in the audited open call')
     for (let i = 0; i < 6; i++) {
@@ -840,7 +865,8 @@ test('sandbox-console: /console default and inline (ephemeral) terminals', async
     }
     assert.equal(ptyLog.open, 1, 'heartbeats keep it')
     // without heartbeats it is killed; a normal (page) terminal is not
-    const page = (await b.api('POST', `${P}/open`, { target: chat, mode: 'pty' })).json.result.term
+    const page = (await b.api('POST', `${P}/open?target=${chat}`, { target: chat, mode: 'pty' }))
+      .json.result.term
     await until(() => ptyLog.open === 1 && ptyLog.kills === 1, 3000, 'inline terminal reaped')
     assert.equal((await b.api('GET', `${P}/terms/${page}/tail?after=0`)).json.exited, null)
     await until(

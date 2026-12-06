@@ -1,7 +1,10 @@
 /**
  * Security review findings A–E (docs/SECURITY.md): sign-in instead of a token from /hello, the env
  * allowlist, hand-edit-only settings, kernel-only approval events, kernel-stamped actors and asset
- * containment. The egress-proxy part of B is in capabilities.test.mjs.
+ * containment; J and plugins.confine.require (exact trusted folders, refusing unconfined set-ups);
+ * F (gated kernel-wide reads, no kernel object for policies and routes) and G (session scope,
+ * service methods offered out of process).
+ * The egress-proxy part of B is in capabilities.test.mjs; the fence (H) in agent-extras.test.mjs.
  *
  * Example:
  *   node --test tests/security.test.mjs
@@ -17,6 +20,9 @@ import { createAuth, loadToken, signLoginCode, TOKEN_FILE } from '../kernel/auth
 import { createHost } from '../kernel/host.js'
 import { containedDir } from '../kernel/util.js'
 import { envKeyRefusal } from '../kernel/settings.js'
+import { runtimeOf } from '../kernel/plugins.js'
+import { requireLevel, requireViolations, pluginViolation } from '../kernel/confine.js'
+import { remoteService, kernelMethods } from '../kernel/remote.js'
 
 /** Dispatch a tool and return its result payload. */
 const run = (b, s, name, args = {}, opts = {}) =>
@@ -325,6 +331,578 @@ test('E: a plugin cannot point assets at a folder outside it', async () => {
     })
     assert.throws(() => k.assets(os.homedir()), /outside the plugin folder/)
     assert.throws(() => k.assets('../../..'), /outside the plugin folder/)
+  } finally {
+    await b.close()
+  }
+})
+
+// ------------------------------------------------------------------------------------- J, trust
+
+/**
+ * Write a minimal Node plugin `<parent>/<id>` (declares `caps`) and return its folder.
+ *
+ * @param {string} parent
+ * @param {string} id
+ * @param {object} [caps]
+ * @returns {string}
+ */
+function minimalPlugin(parent, id, caps = {}) {
+  const dir = path.join(parent, id)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'plugin.json'),
+    JSON.stringify({ id, version: '1.0.0', default: false, capabilities: caps }),
+  )
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export default () => {}\n')
+  return dir
+}
+
+test('trust: only plugins directly in a trusted folder run in-process, not nested ones', () => {
+  const t = tmp()
+  const kernel = { root: '/repo', config: { plugins: { trusted: [t] } } }
+  const direct = minimalPlugin(t, 'direct')
+  const nested = minimalPlugin(path.join(t, 'trainer', 'harness', 'plugins'), 'nested')
+  assert.equal(runtimeOf(kernel, { id: 'direct', dir: direct }), 'inproc')
+  assert.equal(runtimeOf(kernel, { id: 'nested', dir: nested }), 'host:nested')
+  // a sibling folder whose name starts with the trusted one is not inside it
+  const sibling = minimalPlugin(`${t}-other`, 'sib')
+  assert.equal(runtimeOf(kernel, { id: 'sib', dir: sibling }), 'host:sib')
+})
+
+test('trust: a nested plugin dir loads its plugins in their own hosts', async () => {
+  const t = tmp()
+  const inner = path.join(t, 'repo', 'plugins')
+  minimalPlugin(t, 'outer-p')
+  minimalPlugin(inner, 'inner-p')
+  const b = await boot({
+    plugins: ['outer-p', 'inner-p'],
+    pluginDirs: [t, inner],
+    config: { plugins: { trusted: [t, path.join(process.env.REPO || process.cwd(), 'plugins')] } },
+  })
+  try {
+    assert.equal(b.kernel.plugins.get('outer-p').mode, 'inproc')
+    assert.equal(b.kernel.plugins.get('inner-p').mode, 'host:inner-p')
+    assert.equal(b.kernel.plugins.get('inner-p').status, 'loaded')
+  } finally {
+    await b.close()
+  }
+})
+
+// ---------------------------------------------------------------------------- confine.require
+
+/** A kernel stand-in for the require checks. */
+const fakeKernel = (plugins = {}, caps = {}) => ({
+  root: '/repo',
+  config: { plugins },
+  caps: { undeclared: 'deny', mode: 'enforce', ...caps },
+})
+
+test('confine.require: kernel-wide violations per level; unknown levels are refused', () => {
+  assert.deepEqual(requireViolations(fakeKernel({ confine: { mode: 'none' } })), [])
+  const p = requireViolations(fakeKernel({ confine: { mode: 'none', require: 'process' } }))
+  assert.equal(p.length, 1)
+  assert.match(p[0], /plugins.confine.mode is "none"/)
+  // process does not care about trusted folders or capability policy
+  assert.deepEqual(
+    requireViolations(
+      fakeKernel({ confine: { require: 'process' }, trusted: ['x'] }, { undeclared: 'warn' }),
+    ),
+    [],
+  )
+  const s = requireViolations(
+    fakeKernel(
+      {
+        confine: { require: 'strict' },
+        trusted: ['plugins', '../trainer'],
+        hostPermissions: false,
+      },
+      { undeclared: 'warn', mode: 'warn' },
+    ),
+  )
+  assert.equal(s.length, 4, s.join('\n'))
+  assert.ok(s.some((l) => /plugins.trusted must be exactly/.test(l)))
+  assert.ok(s.some((l) => /capabilities.undeclared is "warn"/.test(l)))
+  assert.ok(s.some((l) => /capabilities.mode is "warn"/.test(l)))
+  assert.ok(s.some((l) => /hostPermissions is false/.test(l)))
+  // the default trusted folder, or naming it exactly, is fine
+  assert.deepEqual(requireViolations(fakeKernel({ confine: { require: 'strict' } })), [])
+  assert.deepEqual(
+    requireViolations(fakeKernel({ confine: { require: 'strict' }, trusted: ['plugins'] })),
+    [],
+  )
+  assert.throws(() => requireLevel(fakeKernel({ confine: { require: 'stric' } })), /"stric"/)
+})
+
+test('confine.require strict: per-plugin violations (external in-process, exec in a host)', () => {
+  const k = fakeKernel({ confine: { require: 'strict' } })
+  const own = { id: 'llm', dir: '/repo/plugins/llm', mode: 'inproc' }
+  assert.equal(pluginViolation(k, own), null)
+  assert.match(
+    pluginViolation(k, { id: 'x', dir: '/elsewhere/x', mode: 'inproc' }),
+    /not one of the harness's own plugins/,
+  )
+  assert.match(
+    pluginViolation(k, { id: 'nested', dir: '/repo/plugins/t/plugins/nested', mode: 'inproc' }),
+    /not one of the harness's own/,
+  )
+  const exec = { id: 'nd', dir: '/x/nd', mode: 'host:nd', capabilities: { exec: true } }
+  assert.match(pluginViolation(k, exec), /capabilities.exec in a plugin host/)
+  assert.equal(pluginViolation(k, { ...exec, capabilities: {} }), null)
+  assert.equal(pluginViolation(fakeKernel({ confine: { require: 'process' } }), exec), null)
+})
+
+test('confine.require: refuses to start on kernel-wide violations', async () => {
+  await assert.rejects(
+    boot({ config: { plugins: { confine: { require: 'process', mode: 'none' } } } }),
+    /refusing to start[\s\S]*plugins.confine.mode is "none"/,
+  )
+  // boot() trusts the fixture folders too: strict refuses that
+  await assert.rejects(
+    boot({ config: { plugins: { confine: { require: 'strict' } } } }),
+    /plugins.trusted must be exactly/,
+  )
+})
+
+test('confine.require strict: offending plugins fail, the rest load; /hello reports the level', async () => {
+  const t = tmp()
+  minimalPlugin(t, 'exec-host', { exec: true })
+  const b = await boot({
+    plugins: ['host-demo', 'exec-host', 'notify'],
+    pluginDirs: [t],
+    config: {
+      plugins: {
+        trusted: ['plugins'],
+        confine: { require: 'strict' },
+        // the operator pulls an external plugin in-process: strict refuses it
+        runtime: { 'host-demo': 'inproc' },
+      },
+    },
+  })
+  try {
+    const p = (id) => b.kernel.plugins.get(id)
+    assert.equal(p('host-demo').status, 'failed')
+    assert.match(p('host-demo').error, /not one of the harness's own plugins/)
+    assert.equal(p('exec-host').status, 'failed')
+    assert.match(p('exec-host').error, /capabilities.exec in a plugin host/)
+    assert.equal(p('notify').status, 'loaded', p('notify').error)
+    const hello = (await b.api('GET', '/hello')).json
+    assert.deepEqual(hello.security, {
+      confineRequire: 'strict',
+      undeclared: 'deny',
+      capabilitiesMode: 'enforce',
+    })
+  } finally {
+    await b.close()
+  }
+})
+
+test('confine.require process: a process plugin set to "none" does not start', async () => {
+  const b = await boot({
+    plugins: ['env-dump'],
+    config: { plugins: { confine: { require: 'process', plugins: { 'env-dump': 'none' } } } },
+  })
+  try {
+    assert.equal(b.kernel.plugins.get('env-dump').status, 'failed')
+    assert.match(b.kernel.plugins.get('env-dump').error, /plugins.confine.require is "process"/)
+  } finally {
+    await b.close()
+  }
+})
+
+// -------------------------------------------------------------------------- G: session scope
+
+/** A plugin API with the given capabilities (in-process unless `mode` says otherwise). */
+const apiOf = (b, id, capabilities, extra = {}) =>
+  b.kernel.api(id, { manifest: { id, capabilities, ...extra } })
+
+test('G: a plugin reaches its own sessions and those it was invoked in; list is filtered', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const k = apiOf(b, 'scoped', {
+      sessions: ['read', 'create', 'fork'],
+      events: { append: ['scoped.note'], emit: ['scoped.tick'] },
+    })
+    const other = newSession(b, 'someone else')
+    for (const f of [
+      () => k.log.read(other),
+      () => k.log.readAll(other),
+      () => k.log.latest(other, 'session'),
+      () => k.log.open(other),
+      () => k.log.append(other, 'scoped.note', {}),
+      () => k.events.emit(other, 'scoped.tick', {}),
+      () => k.log.fork(other, 1),
+    ]) {
+      assert.throws(f, /capability "sessions": session "[^"]+" is not one scoped created/)
+    }
+    const mine = k.log.create({ title: 'mine' })
+    assert.ok(k.log.readAll(mine.id).length)
+    k.log.append(mine.id, 'scoped.note', { n: 1 })
+    assert.deepEqual(
+      k.log.list().map((s) => s.id),
+      [mine.id],
+      'list shows only reachable sessions',
+    )
+    // a fork is the forking plugin's own, whatever opts say
+    const f = k.log.fork(mine.id, 1, { actor: 'user' })
+    assert.equal(f.events.find((e) => e.kind === 'session').actor, 'scoped')
+    assert.ok(k.log.readAll(f.id))
+    // invoked: now reachable
+    b.kernel.markInvoked('scoped', other)
+    assert.ok(k.log.readAll(other).length)
+    const r = b.kernel.caps.report('scoped', { capabilities: {} })
+    assert.ok(r.denied.some((d) => d.cap === 'sessions' && d.value === `session:${other}`))
+  } finally {
+    await b.close()
+  }
+})
+
+test('G: "all" reaches every session in-process; outside it only with the operator grant', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const s = newSession(b)
+    assert.ok(apiOf(b, 'viewer', { sessions: ['read', 'all'] }).log.readAll(s).length)
+    const hosted = apiOf(b, 'hviewer', { sessions: ['read', 'all'] }, { mode: 'host:hviewer' })
+    assert.throws(() => hosted.log.readAll(s), /needs the operator grant plugins.grants.hviewer/)
+    const granted = apiOf(
+      b,
+      'gviewer',
+      { sessions: ['read', 'all'] },
+      { mode: 'host:gviewer', grants: { sessions: ['all'] } },
+    )
+    assert.ok(granted.log.readAll(s).length)
+    // unknown ids pass through to the call itself
+    assert.deepEqual(apiOf(b, 'scoped2', { sessions: ['read'] }).log.readAll('nope'), [])
+  } finally {
+    await b.close()
+  }
+  const w = await boot({ plugins: [], config: { capabilities: { mode: 'warn' } } })
+  try {
+    const s = newSession(w)
+    assert.ok(apiOf(w, 'warned', { sessions: ['read'] }).log.readAll(s).length)
+    const r = w.kernel.caps.report('warned', { capabilities: {} })
+    assert.ok(r.denied.some((d) => d.cap === 'sessions' && d.outcome === 'warned'))
+  } finally {
+    await w.close()
+  }
+})
+
+test('G: running a tool, judging a call, a context block and a signed-in route mark a session', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const caps = {
+      sessions: ['read'],
+      tools: { register: ['sc_*'] },
+      policy: true,
+      context: true,
+      http: { routes: true },
+    }
+    const tool = apiOf(b, 'sc-tool', caps)
+    tool.tools.register({
+      name: 'sc_read',
+      tier: 'READ',
+      run: (a, ctx) => String(tool.log.readAll(ctx.session).length),
+    })
+    const s1 = newSession(b)
+    assert.match((await run(b, s1, 'sc_read')).content, /^\d+$/)
+
+    const pol = apiOf(b, 'sc-pol', caps)
+    let seen = null
+    pol.policy.add({
+      id: 'sc',
+      check: ({ session }) => void (seen = pol.log.latest(session, 'session')),
+    })
+    const s2 = newSession(b)
+    await run(b, s2, 'sc_read')
+    assert.equal(seen?.session, s2)
+
+    const ctxp = apiOf(b, 'sc-ctx', caps)
+    ctxp.context.add({ id: 'sc', system: (s) => `${ctxp.log.readAll(s).length} events` })
+    const s3 = newSession(b)
+    const blocks = await b.kernel.collectContext(s3)
+    assert.match(blocks.find((x) => x.id === 'sc').text, /^\d+ events$/)
+
+    const route = apiOf(b, 'sc-route', caps)
+    route.http.route('GET', '/s/:id', (req, res, { params, kernel }) => {
+      res.end(JSON.stringify({ n: route.log.readAll(params.id).length, kernel: !!kernel }))
+    })
+    const s4 = newSession(b)
+    const got = await (await b.fetch(`${b.base}/sc-route/s/${s4}`)).json()
+    assert.ok(got.n > 0)
+    assert.equal(got.kernel, false, 'plugin routes get no kernel object')
+    // a session nobody pointed it at stays out of reach
+    assert.throws(() => route.log.readAll(newSession(b)), /capability "sessions"/)
+  } finally {
+    await b.close()
+  }
+})
+
+// -------------------------------------------------------- G: services out of process, F: gates
+
+test('G: out of process a service offers only its serviceMethods, session-checked', async () => {
+  const b = await boot({ plugins: ['sandbox-fake', 'fake-llm'] })
+  try {
+    const manifest = {
+      id: 'remote-x',
+      mode: 'host:remote-x',
+      requires: ['sandbox', 'llm'],
+      capabilities: { sessions: ['read'], llm: true },
+    }
+    const k = b.kernel.api('remote-x', { manifest })
+    const caller = { id: 'remote-x', manifest, k }
+    const sb = remoteService(b.kernel, caller, 'sandbox', k.services.get('sandbox'))
+    assert.equal(typeof sb.exec, 'function')
+    for (const hidden of ['destroy', 'fork', 'hostDir', 'restartAll', 'release']) {
+      assert.equal(sb[hidden], undefined, `${hidden} is not offered`)
+    }
+    const s = newSession(b)
+    await assert.rejects(async () => sb.listFiles(s), /capability "sessions"/)
+    await assert.rejects(
+      async () => sb.exec({ session: s, argv: ['true'] }),
+      /capability "sessions"/,
+    )
+    b.kernel.markInvoked('remote-x', s)
+    assert.ok(Array.isArray(await sb.listFiles(s)))
+    // a provider that lists nothing offers nothing
+    assert.throws(
+      () => remoteService(b.kernel, caller, 'llm', k.services.get('llm')),
+      /offers no methods to out-of-process plugins/,
+    )
+    // the same through the protocol's service.call
+    const m = kernelMethods({ kernel: b.kernel, resolve: () => caller })
+    await assert.rejects(
+      m['service.call']({ name: 'sandbox', method: 'destroy', args: [s] }),
+      /has no method "destroy" for out-of-process plugins/,
+    )
+    const other = newSession(b)
+    await assert.rejects(
+      m['service.call']({ name: 'sandbox', method: 'readFile', args: [other, 'x'] }),
+      /capability "sessions"/,
+    )
+    // llm.complete writes into the session: same scope
+    await assert.rejects(
+      m['llm.complete']({ session: other, messages: [{ role: 'user', content: 'hi' }] }),
+      /capability "sessions"/,
+    )
+  } finally {
+    await b.close()
+  }
+})
+
+test('F: tools.list, context.*, onEphemeral, services.has and log.blobs need declarations', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const bare = apiOf(b, 'bare-f', {})
+    assert.throws(() => bare.tools.list(), /capability "inspect" \(tools\)/)
+    assert.throws(() => bare.context.list(), /capability "inspect" \(context\)/)
+    assert.throws(() => bare.context.collect(newSession(b)), /capability "inspect" \(context\)/)
+    assert.throws(() => bare.events.onEphemeral(() => {}), /capability "inspect" \(ephemeral\)/)
+    assert.throws(() => bare.services.has('sandbox'), /capability "services.use" \(sandbox\)/)
+    assert.throws(() => bare.log.blobs, /capability "blobs"/)
+    const ok = apiOf(
+      b,
+      'ok-f',
+      { inspect: ['tools', 'context', 'ephemeral'], blobs: true, sessions: ['read', 'all'] },
+      { optional: ['sandbox'] },
+    )
+    assert.ok(Array.isArray(ok.tools.list()))
+    assert.ok(Array.isArray(ok.context.list()))
+    assert.ok(Array.isArray(await ok.context.collect(newSession(b))))
+    ok.events.onEphemeral(() => {})()
+    assert.equal(ok.services.has('sandbox'), false)
+    assert.equal(typeof ok.log.blobs.put, 'function')
+  } finally {
+    await b.close()
+  }
+})
+
+test('F: policies and tools get no kernel object; policies get settingsOf', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const k = apiOf(b, 'nok', { tools: { register: ['nok_*'] }, policy: true })
+    let policyArgs = null
+    let toolCtx = null
+    k.policy.add({ id: 'nok', check: (a) => void (policyArgs = a) })
+    k.tools.register({ name: 'nok_t', tier: 'READ', run: (a, ctx) => void (toolCtx = ctx) || 'ok' })
+    await run(b, newSession(b), 'nok_t')
+    assert.equal('kernel' in policyArgs, false)
+    assert.equal(typeof policyArgs.settingsOf, 'function')
+    assert.equal('kernel' in toolCtx, false)
+  } finally {
+    await b.close()
+  }
+})
+
+// ------------------------------------------------- reach that lasts: log, user choices, grants
+
+/** Minimal plugin folder whose index.js body is `src` (setup receives k). */
+function scopedPlugin(parent, id, caps, src) {
+  const dir = path.join(parent, id)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'plugin.json'),
+    JSON.stringify({ id, version: '1.0.0', default: false, capabilities: caps }),
+  )
+  fs.writeFileSync(path.join(dir, 'index.js'), `export default async (k) => {\n${src}\n}\n`)
+  return dir
+}
+
+test('reach from the log: writing, dispatching and own tool calls survive a restart', async () => {
+  const t = tmp()
+  scopedPlugin(
+    t,
+    'worker',
+    {
+      sessions: ['read'],
+      events: { append: ['worker.note'] },
+      tools: { register: ['worker_*'], dispatch: ['worker_*'] },
+    },
+    `k.tools.register({ name: 'worker_ping', tier: 'READ', run: () => 'pong' })
+     globalThis.__worker = k`,
+  )
+  const trusted = { trusted: [t] }
+  const b = await boot({ plugins: ['worker'], pluginDirs: [t], config: { plugins: trusted } })
+  const home = b.home
+  let wrote, dispatched, called
+  try {
+    const k = globalThis.__worker
+    wrote = newSession(b)
+    dispatched = newSession(b)
+    called = newSession(b)
+    for (const s of [wrote, dispatched]) {
+      b.kernel.markInvoked('worker', s)
+    }
+    k.log.append(wrote, 'worker.note', { n: 1 })
+    await k.tools.dispatch(dispatched, { id: 'c1', name: 'worker_ping', args: {} })
+    const call = events(b, dispatched, 'tool_call').at(-1)
+    assert.equal(call.origin, 'worker', 'a dispatched call carries its origin')
+    await run(b, called, 'worker_ping') // the agent calls its tool
+  } finally {
+    await b.close()
+  }
+  const r = await boot({ plugins: ['worker'], pluginDirs: [t], home, config: { plugins: trusted } })
+  try {
+    const k = globalThis.__worker
+    assert.equal(r.kernel.invoked.get('worker'), undefined, 'nothing in memory after the restart')
+    for (const s of [wrote, dispatched, called]) {
+      assert.ok(k.log.readAll(s).length, s)
+    }
+    assert.throws(() => k.log.readAll(newSession(r)), /capability "sessions"/)
+  } finally {
+    await r.close()
+  }
+})
+
+test('user choices: a session named in a route URL is kept across restarts, revocable', async () => {
+  const t = tmp()
+  scopedPlugin(
+    t,
+    'picker',
+    { sessions: ['read'], http: { routes: true } },
+    `k.http.route('GET', '/s', (req, res, ctx) =>
+       res.end(JSON.stringify({ n: k.log.readAll(ctx.query.get('session')).length })))
+     globalThis.__picker = k`,
+  )
+  const trusted = { trusted: [t] }
+  const b = await boot({ plugins: ['picker'], pluginDirs: [t], config: { plugins: trusted } })
+  const home = b.home
+  let chosen
+  try {
+    chosen = newSession(b)
+    assert.ok((await (await b.fetch(`${b.base}/picker/s?session=${chosen}`)).json()).n > 0)
+    const rep = (await b.api('GET', '/plugins/picker/capabilities')).json
+    assert.deepEqual(
+      rep.sessionGrants.map((g) => g.session),
+      [chosen],
+    )
+    const file = path.join(home, 'state', 'session-grants.json')
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  } finally {
+    await b.close()
+  }
+  const r = await boot({ plugins: ['picker'], pluginDirs: [t], home, config: { plugins: trusted } })
+  try {
+    const k = globalThis.__picker
+    assert.ok(k.log.readAll(chosen).length, 'still reachable after the restart')
+    assert.equal((await r.api('DELETE', `/plugins/picker/session-grants/${chosen}`)).status, 200)
+    assert.throws(() => k.log.readAll(chosen), /capability "sessions"/)
+    // deleting a session drops its grants
+    const other = newSession(r)
+    await r.fetch(`${r.base}/picker/s?session=${other}`)
+    assert.equal(r.kernel.sessionGrants.has('picker', other), true)
+    await r.api('DELETE', `/sessions/${other}`)
+    assert.equal(r.kernel.sessionGrants.has('picker', other), false)
+  } finally {
+    await r.close()
+  }
+})
+
+test('kinds it subscribes to are readable everywhere; "list" shows summaries only', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const feedWriter = apiOf(b, 'feeder', {
+      sessions: ['read', 'create'],
+      events: { append: ['feeder.ev'] },
+    })
+    const feed = feedWriter.log.create({ title: 'Feeder events' })
+    feedWriter.log.append(feed.id, 'feeder.ev', { x: 1 })
+    const reader = apiOf(b, 'reader', {
+      sessions: ['read', 'list'],
+      events: { subscribe: ['feeder.ev'] },
+    })
+    // summaries of every session, not their content
+    assert.ok(reader.log.list().some((s) => s.id === feed.id))
+    assert.throws(() => reader.log.readAll(feed.id), /capability "sessions"/)
+    assert.throws(() => reader.log.read(feed.id), /capability "sessions"/)
+    assert.throws(
+      () => reader.log.read(feed.id, { kinds: ['feeder.ev', 'user'] }),
+      /capability "sessions"/,
+    )
+    assert.equal(reader.log.read(feed.id, { kinds: ['feeder.ev'] }).length, 1)
+    assert.equal(reader.log.latest(feed.id, 'feeder.ev').payload.x, 1)
+    assert.throws(() => reader.log.latest(feed.id, 'session'), /capability "sessions"/)
+    // a '*' subscription is not "every session"
+    const star = apiOf(b, 'star', { sessions: ['read'], events: { subscribe: ['*'] } })
+    assert.throws(() => star.log.read(feed.id, { kinds: ['feeder.ev'] }), /capability "sessions"/)
+    // without "list", list() shows reachable sessions only
+    assert.equal(
+      star.log.list().some((s) => s.id === feed.id),
+      false,
+    )
+  } finally {
+    await b.close()
+  }
+})
+
+test('operator grants name single sessions; a manifest cannot', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    const s = newSession(b)
+    const caps = { sessions: ['read', s] }
+    const self = apiOf(b, 'selfgrant', caps, { mode: 'host:selfgrant' })
+    assert.throws(() => self.log.readAll(s), /capability "sessions"/)
+    const granted = apiOf(b, 'opgrant', caps, {
+      mode: 'host:opgrant',
+      grants: { sessions: [s] },
+    })
+    assert.ok(granted.log.readAll(s).length)
+    assert.throws(() => granted.log.readAll(newSession(b)), /capability "sessions"/)
+  } finally {
+    await b.close()
+  }
+})
+
+test('budget.record is offered out of process (train-ops counts VM hours from its host)', async () => {
+  const b = await boot({ plugins: ['guard'] })
+  try {
+    const manifest = { id: 'ops-x', mode: 'host:ops-x', optional: ['budget'], capabilities: {} }
+    const k = b.kernel.api('ops-x', { manifest })
+    const view = remoteService(
+      b.kernel,
+      { id: 'ops-x', manifest, k },
+      'budget',
+      k.services.get('budget'),
+    )
+    assert.deepEqual(Object.keys(view).sort(), ['over', 'record', 'status'])
   } finally {
     await b.close()
   }

@@ -8,6 +8,7 @@
     "budget": "1.0.0",
     "approval-modes": "1.0.0"
   },
+  "serviceMethods": { "budget": { "status": {}, "over": {}, "record": {} } },
   "optional": {
     "notify": "^1.0.0"
   },

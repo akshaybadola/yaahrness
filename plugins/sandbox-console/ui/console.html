@@ -404,7 +404,7 @@
 
       async function openExec(target) {
         if (info.method === 'tools') return openBox(`ws-${target}`, target, 'tools')
-        const r = await api('/open', { target, mode: 'exec' })
+        const r = await api(`/open?target=${encodeURIComponent(target)}`, { target, mode: 'exec' })
         if (!r.ok) throw new Error(r.error)
         openBox(r.result.term, target, 'exec').setCwd(r.result.cwd)
       }

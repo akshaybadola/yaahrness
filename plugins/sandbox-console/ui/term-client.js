@@ -91,7 +91,8 @@ export async function openTerminal(host, o) {
   if (fitter) xt.loadAddon(fitter)
   xt.open(host)
   if (fitter) fitter.fit()
-  const r = await o.api('/open', {
+  // the chat goes in the URL: that is what lets the plugin reach it (docs/SECURITY.md)
+  const r = await o.api(`/open?target=${encodeURIComponent(o.target)}`, {
     target: o.target,
     mode: 'pty',
     cols: xt.cols,

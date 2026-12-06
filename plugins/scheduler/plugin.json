@@ -13,6 +13,9 @@
   "provides": {
     "scheduler": "0.1.0"
   },
+  "serviceMethods": {
+    "scheduler": { "action": {}, "actions": {}, "list": { "session": 0 } }
+  },
   "default": false,
   "engines": {
     "harness": ">=0.1.0"
@@ -33,7 +36,8 @@
       "append": ["scheduler.*"],
       "subscribe": ["inject", "approval_request", "approval"]
     },
-    "sessions": ["read"],
+    "sessions": ["read", "all"],
+    "inspect": ["tools"],
     "tools": {
       "register": ["schedule_create", "schedule_list", "schedule_cancel"],
       "dispatch": ["*"]

@@ -7,6 +7,19 @@
   "provides": {
     "sandbox": "1.0.0"
   },
+  "serviceMethods": {
+    "sandbox": {
+      "capabilities": {},
+      "health": {},
+      "exec": { "session": "0.session" },
+      "spawn": { "session": 0 },
+      "pty": { "session": 0 },
+      "writeFile": { "session": 0 },
+      "readFile": { "session": 0 },
+      "listFiles": { "session": 0 },
+      "reset": { "session": 0 }
+    }
+  },
   "optional": {
     "egress": "^1.0.0"
   },
@@ -486,9 +499,7 @@
         "sandbox-podman.mounts"
       ]
     },
-    "sessions": [
-      "read"
-    ],
+    "sessions": ["read", "all"],
     "http": {
       "routes": true
     },

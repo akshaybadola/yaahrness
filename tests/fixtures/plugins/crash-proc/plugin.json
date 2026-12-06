@@ -1,1 +1,1 @@
-{ "id": "crash-proc", "runtime": "process", "command": ["python3", "-c", "import sys; sys.exit(3)"], "default": false }
+{ "id": "crash-proc", "runtime": "process", "command": ["python3", "-c", "import sys; sys.exit(3)"], "default": false, "capabilities": {} }

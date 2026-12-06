@@ -1,1 +1,1 @@
-{ "id": "env-dump", "runtime": "process", "command": ["python3", "plugin.py"], "default": false }
+{ "id": "env-dump", "runtime": "process", "command": ["python3", "plugin.py"], "default": false, "capabilities": {"tools": {"register": ["env_dump"]}} }
