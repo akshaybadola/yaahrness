@@ -7,15 +7,18 @@
  *   openai-chat         POST .../chat/completions          (default; also llama.cpp & co.)
  *   openai-responses    POST .../responses                 (<P>_API_STYLE=responses or <P>_RESPONSES_MODELS)
  *   anthropic-messages  POST .../anthropic/v1/messages     (Claude on Azure / Foundry)
+ *   gemini-generate     POST .../models/<m>:streamGenerateContent?alt=sse   (Google Gemini API)
  *
  * Example:
  *   missing('azure')                     // ['AZURE_API_KEY', ...] when not configured
  *   const { url, headers, body, anthropic, responses } = upstream('openai', { model, messages, stream: true })
  *   readable.pipe(anthropicToOpenAI())   // Claude SSE    -> OpenAI-style SSE chunks
  *   readable.pipe(responsesToOpenAI())   // Responses SSE -> OpenAI-style SSE chunks
+ *   readable.pipe(geminiToOpenAI())      // Gemini SSE    -> OpenAI-style SSE chunks
  *
  * Reasoning state round-trips through `thinking_blocks` on assistant messages: Claude blocks are
- * {type:'thinking'|'redacted_thinking'}, Responses items are {type:'reasoning'} (encrypted). Each
+ * {type:'thinking'|'redacted_thinking'}, Responses items are {type:'reasoning'} (encrypted), Gemini
+ * thought signatures are one {type:'gemini_signatures'} block per reply. Each
  * adapter replays only its own kind, so switching models mid-conversation is safe.
  */
 import { Transform } from 'node:stream'
@@ -30,7 +33,17 @@ import { env } from '../../kernel/util.js'
 export const REQUIRED = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],
+  gemini: ['GEMINI_API_KEY', 'GEMINI_API_MODEL'], // GEMINI_API_ENDPOINT is optional
 }
+
+/** Endpoints used when <P>_API_ENDPOINT is unset. */
+const DEFAULT_ENDPOINT = {
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
+}
+
+/** Base URL of a provider (env, else its default), without a trailing slash. */
+const endpointFor = (p) =>
+  (env(`${p.toUpperCase()}_API_ENDPOINT`) || DEFAULT_ENDPOINT[p] || '').replace(/\/+$/, '')
 
 /** Comma-separated environment variable as a trimmed, non-empty list. */
 const list = (name) =>
@@ -42,7 +55,7 @@ const list = (name) =>
 /**
  * Names of required environment variables that are not set.
  *
- * @param {string} p  provider id ("azure" or "openai")
+ * @param {string} p  provider id ("azure", "openai" or "gemini")
  * @returns {string[]}
  */
 export const missing = (p) => (REQUIRED[p] || []).filter((n) => !env(n))
@@ -72,7 +85,7 @@ export function status() {
     out[p] = {
       ok: m.length === 0,
       missing: m,
-      endpoint: env(`${p.toUpperCase()}_API_ENDPOINT`),
+      endpoint: endpointFor(p),
       model: env(`${p.toUpperCase()}_API_MODEL`),
       models: modelsFor(p),
     }
@@ -91,10 +104,13 @@ const isAnthropicModel = (model) =>
  *
  * @param {string} provider
  * @param {string} model
- * @returns {'anthropic-messages'|'openai-responses'|'openai-chat'}
+ * @returns {'anthropic-messages'|'openai-responses'|'openai-chat'|'gemini-generate'}
  */
 export function apiFor(provider, model) {
   const P = provider.toUpperCase()
+  if (provider === 'gemini') {
+    return 'gemini-generate'
+  }
   if (provider === 'azure' && isAnthropicModel(model)) {
     return 'anthropic-messages'
   }
@@ -136,12 +152,14 @@ const errorFrame = (message) =>
 
 /**
  * Line-splitting SSE transform: each complete `data:` JSON line goes to `handle`, whose string
- * result is emitted. The tail is flushed at end of stream, so a final unterminated line is not lost.
+ * result is emitted. The tail is flushed at end of stream, so a final unterminated line is not lost;
+ * then `end()` (optional) may emit closing frames.
  *
  * @param {(event: object) => string} handle
+ * @param {() => string} [end]
  * @returns {Transform}
  */
-function sseTransform(handle) {
+function sseTransform(handle, end) {
   const dec = new StringDecoder('utf8')
   let buf = ''
   const run = (raw) => {
@@ -167,7 +185,7 @@ function sseTransform(handle) {
     flush(cb) {
       const rest = (buf + dec.end()).split('\n').map(run).join('')
       buf = ''
-      cb(null, rest)
+      cb(null, rest + (end?.() || ''))
     },
   })
 }
@@ -675,15 +693,305 @@ export function responsesToOpenAI() {
   })
 }
 
+// ---- Google Gemini API: generateContent ---------------------------------------------------
+// Native API (not the OpenAI-compat layer) so thought signatures survive tool calls: Gemini 3+
+// rejects (HTTP 400) a function call of the current turn sent back without its thoughtSignature.
+// The stream adapter collects the signatures into one {type:'gemini_signatures'} thinking block
+// per reply; toGemini() puts them back on the matching functionCall / text parts.
+
+/** Validator bypass for function calls whose signature we do not have (foreign model, old log). */
+const SKIP_SIGNATURE = 'skip_thought_signature_validator'
+
+/** Gemini 2.x models take a token budget; 3+ take thinkingLevel. 1.x / 2.0 do not think. */
+const geminiGen = (model) => {
+  const m = /gemini-(\d+(?:\.\d+)?)/i.exec(model)
+  return m ? Number(m[1]) : 99 // unknown names (aliases, tunes): assume a current model
+}
+
+/** generationConfig.thinkingConfig for an effort ('' = model default, thoughts still shown). */
+function geminiThinking(model, effort) {
+  const gen = geminiGen(model)
+  if (gen < 2.5) {
+    return undefined
+  }
+  const out = {}
+  if (!/^(off|0|false|no)$/i.test(env('GEMINI_INCLUDE_THOUGHTS'))) {
+    out.includeThoughts = true
+  }
+  if (EFFORTS.includes(effort)) {
+    const pro = /pro/i.test(model)
+    if (gen < 3) {
+      // 2.5 Pro cannot switch thinking off (minimum 128); Flash can (0)
+      out.thinkingBudget = { minimal: pro ? 128 : 0, low: 1024, medium: 8192, high: 24576 }[effort]
+      if (out.thinkingBudget === 0) {
+        delete out.includeThoughts
+      }
+    } else {
+      // Pro models reject "minimal"
+      out.thinkingLevel = effort === 'minimal' && pro ? 'low' : effort
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** OpenAI message part -> Gemini part (text / inline image). Remote image URLs are dropped. */
+function toGeminiPart(p) {
+  if (p?.type === 'text') {
+    return p.text ? { text: p.text } : null
+  }
+  if (p?.type === 'image_url') {
+    const m = /^data:([\w/+.-]+);base64,(.+)$/s.exec(p.image_url?.url || '')
+    if (m) {
+      return { inlineData: { mimeType: m[1], data: m[2] } }
+    }
+  }
+  return null
+}
+
+/** Tool output as a functionResponse.response object (must be a JSON object). */
+function toolResponse(content, isError) {
+  const text = toolOutput(content)
+  if (isError) {
+    return { error: text }
+  }
+  const j = safeJson(text)
+  return j && typeof j === 'object' && !Array.isArray(j) && Object.keys(j).length
+    ? j
+    : { result: text }
+}
+
+/**
+ * Translate an OpenAI-style request into a Gemini generateContent body.
+ *
+ * @param {object} input  `{messages, tools, reasoning_effort, temperature}`
+ * @param {string} model
+ * @returns {object} request body
+ */
+function toGemini(input, model) {
+  const system = []
+  const contents = []
+  const names = {} // tool_call_id -> function name (functionResponse needs the name)
+  const push = (role, parts) => {
+    const last = contents.at(-1)
+    if (last && last.role === role) {
+      last.parts.push(...parts) // parallel function responses go in one content
+    } else {
+      contents.push({ role, parts })
+    }
+  }
+  const strict = geminiGen(model) >= 3
+
+  for (const m of input.messages || []) {
+    if (m.role === 'system' || m.role === 'developer') {
+      const t = textOf(m.content)
+      if (t) {
+        system.push(t)
+      }
+      continue
+    }
+    if (m.role === 'tool') {
+      const name = names[m.tool_call_id] || m.name || 'tool'
+      push('user', [
+        {
+          functionResponse: {
+            name,
+            ...(m.tool_call_id && !m.tool_call_id.startsWith('gem_') ? { id: m.tool_call_id } : {}),
+            response: toolResponse(m.content, m.is_error),
+          },
+        },
+      ])
+      continue
+    }
+    if (m.role === 'assistant') {
+      // signatures only replay into the model that made them
+      const sig = ownBlocks(m, ['gemini_signatures']).find((b) => b.model === model) || {}
+      const calls = sig.calls || {}
+      const parts = []
+      const text = textOf(m.content)
+      if (text) {
+        parts.push({ text, ...(sig.text ? { thoughtSignature: sig.text } : {}) })
+      } else if (sig.text && !m.tool_calls?.length) {
+        parts.push({ text: '', thoughtSignature: sig.text })
+      }
+      ;(m.tool_calls || []).forEach((tc, i) => {
+        names[tc.id] = tc.function.name
+        const s = calls[tc.id] || (strict && i === 0 ? SKIP_SIGNATURE : '')
+        parts.push({
+          functionCall: {
+            name: tc.function.name,
+            args: safeJson(tc.function.arguments),
+            ...(tc.id && !tc.id.startsWith('gem_') ? { id: tc.id } : {}),
+          },
+          ...(s ? { thoughtSignature: s } : {}),
+        })
+      })
+      if (parts.length) {
+        push('model', parts)
+      }
+      continue
+    }
+    const parts =
+      typeof m.content === 'string'
+        ? m.content
+          ? [{ text: m.content }]
+          : []
+        : (m.content || []).map(toGeminiPart).filter(Boolean)
+    if (parts.length) {
+      push('user', parts)
+    }
+  }
+  while (contents.length && contents[0].role !== 'user') {
+    contents.shift()
+  }
+
+  const body = { contents }
+  if (system.join('').trim()) {
+    body.systemInstruction = { parts: [{ text: system.join('\n\n') }] }
+  }
+  if (Array.isArray(input.tools) && input.tools.length) {
+    body.tools = [
+      {
+        functionDeclarations: input.tools.map((t) => ({
+          name: t.function.name,
+          description: t.function.description || '',
+          // full JSON Schema (the older `parameters` field rejects additionalProperties, $ref, ...)
+          parametersJsonSchema: t.function.parameters || { type: 'object', properties: {} },
+        })),
+      },
+    ]
+  }
+  const gc = {}
+  const thinking = geminiThinking(model, input.reasoning_effort)
+  if (thinking) {
+    gc.thinkingConfig = thinking
+  }
+  // Gemini 3 is tuned for temperature 1; only send one when no effort is chosen (as elsewhere)
+  if (!EFFORTS.includes(input.reasoning_effort) && typeof input.temperature === 'number') {
+    gc.temperature = Math.min(2, Math.max(0, input.temperature))
+  }
+  const max = Number(env('GEMINI_MAX_OUTPUT_TOKENS'))
+  if (max > 0) {
+    gc.maxOutputTokens = max
+  }
+  if (Object.keys(gc).length) {
+    body.generationConfig = gc
+  }
+  return body
+}
+
+/** Finish reasons that mean "no usable answer" when nothing was produced. */
+const GEMINI_BAD_FINISH = new Set([
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'MALFORMED_FUNCTION_CALL',
+  'UNEXPECTED_TOOL_CALL',
+  'OTHER',
+])
+
+/**
+ * Stream transform: Gemini SSE (`alt=sse`, one GenerateContentResponse per event) in, OpenAI-style
+ * chunks out. Each functionCall arrives whole, so it becomes one complete tool_calls delta.
+ *
+ * @param {string} model  model id, stored with the signatures
+ * @returns {Transform}
+ */
+export function geminiToOpenAI(model) {
+  const sig = { type: 'gemini_signatures', model, calls: {}, text: '' }
+  let nTools = 0
+  let produced = false
+  let usage = null
+  let failed = ''
+  const handle = (j) => {
+    if (j.error) {
+      failed = j.error.message || 'Gemini error'
+      return errorFrame(failed)
+    }
+    if (j.promptFeedback?.blockReason) {
+      failed = `Prompt blocked by Gemini: ${j.promptFeedback.blockReason}`
+      return errorFrame(failed)
+    }
+    let out = ''
+    const u = j.usageMetadata
+    if (u) {
+      const thoughts = u.thoughtsTokenCount || 0
+      usage = {
+        prompt_tokens: (u.promptTokenCount || 0) + (u.toolUsePromptTokenCount || 0),
+        completion_tokens: (u.candidatesTokenCount || 0) + thoughts,
+      }
+      usage.total_tokens = u.totalTokenCount || usage.prompt_tokens + usage.completion_tokens
+      if (u.cachedContentTokenCount) {
+        usage.prompt_tokens_details = { cached_tokens: u.cachedContentTokenCount }
+      }
+      if (thoughts) {
+        usage.completion_tokens_details = { reasoning_tokens: thoughts }
+      }
+    }
+    const cand = j.candidates?.[0]
+    for (const p of cand?.content?.parts || []) {
+      if (p.functionCall) {
+        const id = p.functionCall.id || `gem_${Date.now().toString(36)}_${nTools}`
+        if (p.thoughtSignature) {
+          sig.calls[id] = p.thoughtSignature
+        }
+        produced = true
+        out += frame({
+          tool_calls: [
+            {
+              index: nTools++,
+              id,
+              type: 'function',
+              function: {
+                name: p.functionCall.name,
+                arguments: JSON.stringify(p.functionCall.args || {}),
+              },
+            },
+          ],
+        })
+        continue
+      }
+      if (p.thoughtSignature) {
+        sig.text = p.thoughtSignature // the last text part's signature wins
+      }
+      if (!p.text) {
+        continue
+      }
+      if (p.thought) {
+        out += frame({ reasoning_content: p.text })
+      } else {
+        produced = true
+        out += frame({ content: p.text })
+      }
+    }
+    const fr = cand?.finishReason
+    if (fr && !produced && GEMINI_BAD_FINISH.has(fr)) {
+      failed = `Gemini stopped without an answer (finishReason ${fr})`
+      out += errorFrame(failed)
+    }
+    return out
+  }
+  return sseTransform(handle, () =>
+    failed
+      ? ''
+      : // signatures (replayed on the next request), final usage, done
+        (Object.keys(sig.calls).length || sig.text ? frame({ thinking_block: sig }) : '') +
+        (usage ? usageFrame(usage) : '') +
+        'data: [DONE]\n\n',
+  )
+}
+
 // ---- request building ---------------------------------------------------------------------
 
 /**
  * Build the upstream HTTP request for a provider.
  *
- * @param {string} provider  "azure" or "openai"
+ * @param {string} provider  "azure", "openai" or "gemini"
  * @param {object} input  OpenAI-style request (`model`, `messages`, `tools`, ...)
- * @returns {{url: string, headers: object, body: object, anthropic?: boolean, responses?: boolean}}
- *   `anthropic` / `responses`: pipe the stream through anthropicToOpenAI() / responsesToOpenAI()
+ * @returns {{url: string, headers: object, body: object, anthropic?: boolean, responses?: boolean,
+ *   gemini?: boolean}}  `anthropic` / `responses` / `gemini`: pipe the stream through
+ *   anthropicToOpenAI() / responsesToOpenAI() / geminiToOpenAI(model)
  * @throws {Error} (status 400) when the model is not in the allowed list
  */
 export function upstream(provider, input) {
@@ -699,6 +1007,16 @@ export function upstream(provider, input) {
     )
   }
   const api = apiFor(provider, model)
+  if (api === 'gemini-generate') {
+    return {
+      gemini: true,
+      model, // the model actually used (the default when none was asked for)
+      // key in a header, not ?key=, so it never shows up in logged URLs
+      url: `${endpointFor('gemini')}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: toGemini(input, model),
+    }
+  }
   const authHeaders =
     provider === 'azure'
       ? { 'Content-Type': 'application/json', 'api-key': key }

@@ -401,3 +401,24 @@ test('agent: sessionPlugins sets the plugins on in new chats, pinned on the firs
     await b.close()
   }
 })
+
+test('agent: provider ids pass through to the llm service (gemini is not turned into azure)', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    const s = newSession(b)
+    const n = globalThis.__llm.requests.length
+    globalThis.__llm.script.push({ content: 'ok' })
+    assert.equal((await send(b, s, 'hi', { provider: 'gemini', model: 'gemini-x' })).status, 202)
+    await finished(b, s)
+    assert.equal(globalThis.__llm.requests[n].provider, 'gemini')
+    // stored with the message, so the UI restores gemini for this chat
+    assert.equal(events(b, s, 'user').at(-1).payload.settings.provider, 'gemini')
+    // the next message without settings keeps the session's provider
+    globalThis.__llm.script.push({ content: 'again' })
+    await send(b, s, 'more')
+    await finished(b, s)
+    assert.equal(globalThis.__llm.requests.at(-1).provider, 'gemini')
+  } finally {
+    await b.close()
+  }
+})

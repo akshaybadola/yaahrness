@@ -198,6 +198,14 @@ import {
 } from './commands.js'
 import { BUILTINS } from './builtins.js'
 
+/** LLM providers the server's llm plugin knows, with their display names. */
+const PROVIDER_LABELS = {
+  azure: 'Azure OpenAI',
+  openai: 'OpenAI-compatible',
+  gemini: 'Google Gemini',
+}
+const PROVIDER_IDS = Object.keys(PROVIDER_LABELS)
+
 /**
  * Normalise saved settings (unknown values fall back to defaults).
  *
@@ -206,7 +214,7 @@ import { BUILTINS } from './builtins.js'
  */
 function mergeSettings(s) {
   return {
-    provider: s?.provider === 'openai' ? 'openai' : 'azure',
+    provider: PROVIDER_IDS.includes(s?.provider) ? s.provider : 'azure',
     systemPrompt: s?.systemPrompt ?? DEFAULT_SETTINGS.systemPrompt,
     temperature: s?.temperature ?? DEFAULT_SETTINGS.temperature,
     models: { ...DEFAULT_SETTINGS.models, ...(s?.models || {}) },
@@ -252,8 +260,7 @@ function overlay(defaults, s) {
   if (!s) {
     return defaults
   }
-  const provider =
-    s.provider === 'openai' || s.provider === 'azure' ? s.provider : defaults.provider
+  const provider = PROVIDER_IDS.includes(s.provider) ? s.provider : defaults.provider
   const merged = mergeSettings({ ...defaults, ...s, provider })
   if (s.model !== undefined) {
     merged.models = { ...merged.models, [provider]: s.model }
@@ -1314,6 +1321,7 @@ function CommandOutput({ out, onClose }) {
 const ENV_HINT = {
   azure: 'AZURE_API_ENDPOINT, AZURE_API_KEY, AZURE_API_VERSION, AZURE_API_MODEL',
   openai: 'OPENAI_API_ENDPOINT, OPENAI_API_KEY, OPENAI_API_MODEL',
+  gemini: 'GEMINI_API_KEY, GEMINI_API_MODEL (GEMINI_API_ENDPOINT optional)',
 }
 
 /**
@@ -1349,8 +1357,11 @@ function LlmBrowserSettings({ settings, onChange, config, configError }) {
       <div>
         <label>Provider</label>
         <select value={p} onChange={(e) => onChange({ ...settings, provider: e.target.value })}>
-          <option value="azure">Azure OpenAI</option>
-          <option value="openai">OpenAI-compatible</option>
+          {PROVIDER_IDS.map((id) => (
+            <option key={id} value={id}>
+              {PROVIDER_LABELS[id]}
+            </option>
+          ))}
         </select>
 
         <div className={`status ${c?.ok ? 'ok' : 'bad'}`}>
@@ -1385,11 +1396,11 @@ function LlmBrowserSettings({ settings, onChange, config, configError }) {
 
         <p className="hint">
           Endpoint, key and model are read by the server from the environment it was started in (
-          {ENV_HINT[p]}). Optional: {p === 'azure' ? 'AZURE_API_MODELS' : 'OPENAI_API_MODELS'}{' '}
-          (comma-separated) adds more choices to the model picker below the chat box. Azure
-          deployments named claude* automatically use Anthropic's Messages API
-          (services.ai.azure.com/anthropic). Edit them below, then restart. Chats are stored on the
-          server as append-only event logs (harness-data/sessions).
+          {ENV_HINT[p]}). Optional: {`${p.toUpperCase()}_API_MODELS`} (comma-separated) adds more
+          choices to the model picker below the chat box. Azure deployments named claude*
+          automatically use Anthropic's Messages API (services.ai.azure.com/anthropic). Edit them
+          below, then restart. Chats are stored on the server as append-only event logs
+          (harness-data/sessions).
         </p>
         <ToastSetting />
 
@@ -2250,7 +2261,7 @@ export default function App() {
   const envError =
     configError ||
     (c && !c.ok
-      ? `Missing environment variables for ${settings.provider === 'azure' ? 'Azure OpenAI' : 'OpenAI-compatible'}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
+      ? `Missing environment variables for ${PROVIDER_LABELS[settings.provider]}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
       : '')
 
   // side pane: tabs are the registered panels of plugins on in this chat; mount each lazily,
@@ -2492,7 +2503,7 @@ export default function App() {
             )}
             <span className="model">
               {active ? ' · ' : ''}
-              {settings.provider === 'azure' ? 'Azure' : 'OpenAI-compatible'} ·{' '}
+              {settings.provider === 'azure' ? 'Azure' : PROVIDER_LABELS[settings.provider]} ·{' '}
               {model || 'no model'}
             </span>
             <span className="spacer" />

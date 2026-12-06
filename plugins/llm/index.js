@@ -1,6 +1,6 @@
 /**
  * llm plugin: the "llm" service, a streaming chat client for Azure OpenAI, OpenAI-compatible
- * endpoints and Claude on Azure. The API key never leaves the server.
+ * endpoints, Claude on Azure and Google Gemini. The API key never leaves the server.
  *
  * Example:
  *   const llm = k.services.get('llm')
@@ -14,6 +14,7 @@ import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import {
   anthropicToOpenAI,
+  geminiToOpenAI,
   responsesToOpenAI,
   missing,
   REQUIRED,
@@ -187,7 +188,15 @@ async function* rawStream({
   if (temperature !== '' && temperature != null && !isNaN(Number(temperature))) {
     input.temperature = Number(temperature)
   }
-  const { url, headers, body, anthropic, responses } = upstream(provider, input)
+  const {
+    url,
+    headers,
+    body,
+    anthropic,
+    responses,
+    gemini,
+    model: used,
+  } = upstream(provider, input)
   // const { url, headers, body, anthropic } = upstream(provider, input)
   const what = `${provider}${model ? ' ' + model : ''}, ${messages.length} messages${tools?.length ? `, ${tools.length} tools` : ''}`
   const res = await postWithRetry(url, {
@@ -233,6 +242,8 @@ async function* rawStream({
     readable = readable.pipe(anthropicToOpenAI())
   } else if (responses) {
     readable = readable.pipe(responsesToOpenAI())
+  } else if (gemini) {
+    readable = readable.pipe(geminiToOpenAI(used))
   }
   // if (anthropic) {
   //   readable = readable.pipe(anthropicToOpenAI())

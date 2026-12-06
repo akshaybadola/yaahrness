@@ -490,16 +490,19 @@ export function applyEnvFile(file) {
 }
 
 /**
- * Where an env value comes from and what it is (secrets masked).
+ * Where an env value comes from and what it is (secrets masked). Declared keys (`keys`) are masked
+ * only when listed in `secretKeys`; the name guess (KEY/TOKEN/...) is for undeclared keys, so a
+ * declared integer like *_MAX_OUTPUT_TOKENS is shown as its number, not "••••".
  *
  * @param {string} home
- * @param {string[]} keys  keys to report (plus every key in the file)
+ * @param {string[]} keys  declared keys to report (plus every key in the file)
  * @param {Set<string>} secretKeys
  * @param {Record<string, any>} [defaults]  key -> value used when set nowhere (source 'default')
  * @returns {Record<string, {source: 'file'|'shell'|'default'|'unset', value: string, set: boolean, shell: boolean}>}
  */
 export function envState(envPath, keys, secretKeys, defaults = {}) {
   const file = readEnvFile(envPath)
+  const declared = new Set(keys)
   const out = {}
   for (const k of new Set([...keys, ...Object.keys(file)])) {
     const inFile = k in file
@@ -510,7 +513,10 @@ export function envState(envPath, keys, secretKeys, defaults = {}) {
       source: inFile ? 'file' : shell ? 'shell' : dflt ? 'default' : 'unset',
       set: inFile || shell,
       shell,
-      value: (secretKeys.has(k) || SECRET_NAME.test(k)) && v && (inFile || shell) ? mask(v) : v,
+      value:
+        (secretKeys.has(k) || (!declared.has(k) && SECRET_NAME.test(k))) && v && (inFile || shell)
+          ? mask(v)
+          : v,
     }
   }
   return out
