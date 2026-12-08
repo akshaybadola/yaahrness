@@ -57,6 +57,7 @@
     "contribute": [
       "ui.renderer"
     ],
-    "assets": true
+    "assets": true,
+    "context": true
   }
 }

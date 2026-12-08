@@ -126,6 +126,12 @@ export async function openTerminal(host, o) {
         await o.api(`/terms/${term}/input`, { seq: inSeq, data })
       }
     } catch (e) {
+      if (/no such terminal|terminal has exited/.test(e.message)) {
+        // gone on the server (the kernel restarted, the shell died, it was reaped): stop sending
+        // keys into nothing and say so, instead of one error per keystroke
+        pending = ''
+        h.onExit(null)
+      }
       onError(e.message)
     } finally {
       inflight = false

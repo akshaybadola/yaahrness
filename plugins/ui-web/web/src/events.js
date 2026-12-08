@@ -95,6 +95,7 @@ export function fold(events, live = {}, ext = new Set()) {
           id: `e${e.seq}`,
           seq: e.seq,
           role: 'user',
+          ts: e.ts,
           content: p.text || '',
           ...(p.images?.length ? { images: p.images.map(img), imageRefs: p.images } : {}),
           ...(p.steer ? { steer: true } : {}),
@@ -105,6 +106,7 @@ export function fold(events, live = {}, ext = new Set()) {
           id: `e${e.seq}`,
           seq: e.seq,
           role: 'assistant',
+          ts: e.ts,
           content: p.text || '',
           stream: p.stream,
           ...(p.reasoning ? { reasoning: p.reasoning } : {}),
@@ -190,7 +192,14 @@ export function fold(events, live = {}, ext = new Set()) {
         })
         break
       case 'error':
-        out.push({ id: `e${e.seq}`, seq: e.seq, role: 'assistant', content: '', error: p.message })
+        out.push({
+          id: `e${e.seq}`,
+          seq: e.seq,
+          role: 'assistant',
+          ts: e.ts,
+          content: '',
+          error: p.message,
+        })
         break
       case 'system':
       case 'meta':
@@ -298,4 +307,32 @@ export function usageStats(events) {
     }
   }
   return { last, totalIn, totalOut, totalCached, replies, cost, unpriced }
+}
+
+/**
+ * Short time of a message: "14:05" today, "Mon 14:05" within a week, "3 Dec 14:05" this year,
+ * "3 Dec 2025" before. Empty without a timestamp.
+ *
+ * @param {number} ts  seconds since the epoch (log events' `ts`)
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function msgTime(ts, now = new Date()) {
+  if (!ts) {
+    return ''
+  }
+  const d = new Date(ts * 1000)
+  const hm = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const days = Math.round((day(now) - day(d)) / 86400000)
+  if (days === 0) {
+    return hm
+  }
+  if (days > 0 && days < 7) {
+    return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${hm}`
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${hm}`
+  }
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }

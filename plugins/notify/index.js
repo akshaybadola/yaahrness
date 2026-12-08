@@ -93,7 +93,8 @@ export default {
        * is logged as `notify.answer` in the question's session with `actor` = the channel.
        *
        * @param {string} qid
-       * @param {string|string[]} answer  several choices for a `multi` question
+       * @param {string|string[]|Object<string, string|string[]>} answer  several choices for a
+       *   `multi` question; for a form of several questions an object {questionId: answer}
        * @param {string} [by]  channel name, e.g. "telegram"
        * @returns {boolean} false when no question with that qid is waiting
        */
@@ -102,12 +103,13 @@ export default {
         if (!q) {
           return false
         }
-        k.log.append(
-          q.session,
-          'notify.answer',
-          // the channel is in `via`; the actor is this plugin (a plugin cannot pick any actor)
-          { qid, answer: Array.isArray(answer) ? answer.map(String) : String(answer), via: by },
-        )
+        const one = (a) => (Array.isArray(a) ? a.map(String) : String(a))
+        const body =
+          answer && typeof answer === 'object' && !Array.isArray(answer)
+            ? { answers: Object.fromEntries(Object.entries(answer).map(([i, a]) => [i, one(a)])) }
+            : { answer: one(answer) }
+        // the channel is in `via`; the actor is this plugin (a plugin cannot pick any actor)
+        k.log.append(q.session, 'notify.answer', { qid, ...body, via: by })
         return true
       },
       /**
@@ -136,11 +138,22 @@ export default {
     const waiting = new Map() // qid -> resolve(answer payload)
     const questions = new Map() // qid -> {session} while waiting
     k.events.acceptUser('notify.answer', {
-      /** An answer names the question and carries text (or a list of choices). */
+      /**
+       * An answer names the question and carries text (or a list of choices), or, for a form of
+       * several questions, `answers` {questionId: text | list}.
+       */
       validate(p) {
-        const many = Array.isArray(p.answer) && p.answer.every((x) => typeof x === 'string')
-        if (typeof p.qid !== 'string' || (typeof p.answer !== 'string' && !many)) {
-          throw new Error('payload must be {qid: string, answer: string | string[]}')
+        const ok = (a) =>
+          typeof a === 'string' || (Array.isArray(a) && a.every((x) => typeof x === 'string'))
+        const form =
+          p.answers && typeof p.answers === 'object' && !Array.isArray(p.answers)
+            ? Object.values(p.answers).every(ok)
+            : false
+        if (typeof p.qid !== 'string' || !(form || ok(p.answer))) {
+          throw new Error(
+            'payload must be {qid: string, answer: string | string[]} or ' +
+              '{qid: string, answers: {[id]: string | string[]}}',
+          )
         }
       },
     })
@@ -152,23 +165,54 @@ export default {
       }
     })
 
+    k.context.add({
+      id: 'notify',
+      requiresTools: true,
+      /** Tells the model to ask through ask_user, so the UI draws a form. */
+      system: () =>
+        'When you need a decision from the user (pick an option, confirm a plan, fill in a value), ' +
+        'call the ask_user tool rather than writing the options as text and ending your turn: ' +
+        'text is shown as plain prose, only ask_user draws an answer form. Several related ' +
+        'questions go in one call as `questions` (each with `choices`, and `multi` where several ' +
+        'apply); put the findings the user needs to decide in `intro`.',
+    })
+
     k.tools.register({
       name: 'ask_user',
       tier: 'READ',
       timeoutMs: 0,
       description:
-        'Ask the user a question and wait for the answer (blocking, with a timeout). Use only ' +
-        'for genuine clarification; prefer notify for status updates. Give `choices` when the ' +
-        'answer is one of a few options (`multi: true` lets the user pick several; ' +
-        '`allow_other: false` forbids a free-text answer).',
+        'Ask the user one or more questions as an answer form (radio buttons, checkboxes, free ' +
+        'text); blocks until answered or timeout. Use it instead of ending your turn with ' +
+        'lettered options or a yes/no question. Give either `question` (one) or `questions` ' +
+        '(several, answered together in one form), plus optional `intro` (plain-text context shown ' +
+        'above). Per question: `choices` when the answer is one of a few options, `multi: true` ' +
+        'to allow several, `allow_other: false` to forbid free text. Use notify for status updates.',
       parameters: {
         type: 'object',
-        required: ['question'],
         properties: {
+          intro: { type: 'string', description: 'context shown above the questions' },
           question: { type: 'string' },
           choices: { type: 'array', items: { type: 'string' } },
           multi: { type: 'boolean' },
           allow_other: { type: 'boolean' },
+          questions: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10,
+            items: {
+              type: 'object',
+              required: ['question'],
+              properties: {
+                id: { type: 'string', description: 'key in the answer (default q1, q2…)' },
+                question: { type: 'string' },
+                choices: { type: 'array', items: { type: 'string' } },
+                multi: { type: 'boolean' },
+                allow_other: { type: 'boolean' },
+                optional: { type: 'boolean', description: 'may be left unanswered' },
+              },
+            },
+          },
           timeout_s: { type: 'integer', minimum: 10, maximum: 86400 },
         },
       },
@@ -176,20 +220,22 @@ export default {
       async run(args, ctx) {
         const qid = `q-${ctx.callId}`
         const timeout = (args.timeout_s || 600) * 1000
-        const choices = args.choices || []
-        const question = {
-          qid,
-          question: args.question,
-          choices,
-          multi: !!args.multi && choices.length > 0,
-          allow_other: args.allow_other ?? true,
+        const form = Array.isArray(args.questions) && args.questions.length > 0
+        if (!form && typeof args.question !== 'string') {
+          throw new Error('give `question` or a non-empty `questions` list')
         }
+        const items = normalize(form ? args.questions : [args])
+        // a single question keeps the old flat payload; a form adds `questions` (and `intro`)
+        const { id: _id, optional: _opt, ...flat } = items[0]
+        const question = form
+          ? { qid, question: args.intro || items[0].question, intro: args.intro, questions: items }
+          : { qid, ...flat }
         k.log.append(ctx.session, 'notify.question', question)
         questions.set(qid, { session: ctx.session })
         service.send({
           level: 'warn',
-          title: 'question from the agent',
-          text: args.question,
+          title: form ? `${items.length} questions from the agent` : 'question from the agent',
+          text: form ? items.map((q) => `- ${q.question}`).join('\n') : args.question,
           session: ctx.session,
           source: 'agent',
           data: question,
@@ -213,13 +259,51 @@ export default {
         if (!answer) {
           return { content: `no answer within ${timeout / 1000}s`, data: { qid, answered: false } }
         }
-        const a = answer.answer
+        const show = (a) =>
+          a == null ? '(no answer)' : Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a
+        if (!form) {
+          const a = answer.answer ?? Object.values(answer.answers || {})[0]
+          return { content: show(a), data: { qid, answered: true, answer: a } }
+        }
+        // a form: answers by id (a channel may answer a form with one plain `answer`: the first)
+        const answers = answer.answers || { [items[0].id]: answer.answer }
         return {
-          content: Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a,
-          data: { qid, answered: true, answer: a },
+          content: items.map((q) => `${q.id}. ${q.question}\n→ ${show(answers[q.id])}`).join('\n'),
+          data: { qid, answered: true, answers },
         }
       },
     })
+
+    /**
+     * Questions with defaults and unique ids.
+     *
+     * @param {object[]} list  [{id?, question, choices?, multi?, allow_other?, optional?}]
+     * @returns {object[]}
+     */
+    function normalize(list) {
+      /** A choice as a label: models sometimes send {label, description} instead of a string. */
+      const label = (c) =>
+        c && typeof c === 'object'
+          ? String(c.label ?? c.value ?? c.text ?? c.name ?? c.title ?? JSON.stringify(c))
+          : String(c)
+      const seen = new Set()
+      return list.map((q, i) => {
+        let id = String(q.id || `q${i + 1}`)
+        while (seen.has(id)) {
+          id += '_'
+        }
+        seen.add(id)
+        const choices = (Array.isArray(q.choices) ? q.choices : []).map(label)
+        return {
+          id,
+          question: String(q.question),
+          choices,
+          multi: !!q.multi && choices.length > 0,
+          allow_other: q.allow_other ?? true,
+          optional: !!q.optional,
+        }
+      })
+    }
 
     k.tools.register({
       name: 'notify',

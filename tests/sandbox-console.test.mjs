@@ -842,6 +842,10 @@ test('sandbox-console: /console default and inline (ephemeral) terminals', async
     assert.equal(info.openIn, 'inline')
     const client = await b.api('GET', `${P}/term-client.js`)
     assert.match(client.text, /export async function openTerminal/)
+    // the page signs in with the browser's cookie: no API token, the request header on writes
+    const html = (await b.api('GET', `${P}/`)).text
+    assert.doesNotMatch(html, /x-harness-token|getToken/)
+    assert.match(html, /'x-harness-request': '1'/)
     const chat = newSession(b)
     const sbx = b.kernel.services.get('sandbox')
     // the chat only in the body: the console (in its host) never reaches it
