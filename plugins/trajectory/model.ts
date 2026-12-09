@@ -9,19 +9,47 @@
  *   t.steps[0] // {seq: 3, ts, type: 'model', title: 'gpt-x (tools on)', ...}
  */
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- event payloads: the log's JSON */
+
+/** An event as the trajectory reads it. */
+export interface TEvent {
+  seq: number
+  ts: number
+  kind: string
+  actor?: string
+  payload?: any
+}
+
+/** One step of a trajectory (fields depend on `type`). */
+export type Step = Record<string, any> & { seq: number; ts: number; type: string; title: string }
+
+export interface Stats {
+  events: number
+  modelCalls: number
+  pluginModelCalls: number
+  tokens: { prompt: number; completion: number; cached: number }
+  tools: Record<string, number>
+  toolErrors: number
+  denied: number
+  approvals: { asked: number; granted: number; refused: number }
+  wakes: number
+  durationS: number
+  models: Record<string, number>
+}
+
 /** Payload kinds that are plumbing, not steps. */
 const HIDDEN = new Set(['session', 'tools', 'system', 'meta'])
 
 /** First line of a text, shortened. */
-export const brief = (text, n = 120) => {
+export const brief = (text: unknown, n = 120): string => {
   const line = String(text ?? '')
     .trim()
-    .split('\n')[0]
+    .split('\n')[0] as string
   return line.length > n ? `${line.slice(0, n - 1)}…` : line
 }
 
 /** Sum the numeric token fields of a usage object into {prompt, completion, cached}. */
-function addUsage(acc, u) {
+function addUsage(acc: Stats['tokens'], u: any): Stats['tokens'] {
   if (!u) {
     return acc
   }
@@ -33,14 +61,11 @@ function addUsage(acc, u) {
 
 /**
  * Build the trajectory of a list of events.
- *
- * @param {object[]} events  a session's events (readAll order)
- * @returns {{steps: object[], stats: object}}
  */
-export function trajectory(events) {
-  const steps = []
-  const calls = new Map() // call_id -> step
-  const stats = {
+export function trajectory(events: readonly TEvent[]): { steps: Step[]; stats: Stats } {
+  const steps: Step[] = []
+  const calls = new Map<string, Step>() // call_id -> step
+  const stats: Stats = {
     events: events.length,
     modelCalls: 0,
     pluginModelCalls: 0,
@@ -53,7 +78,13 @@ export function trajectory(events) {
     durationS: 0,
     models: {},
   }
-  let lastRequest = null
+  // counted in Maps (keys are names from the log: "__proto__" must stay a plain key), turned into
+  // objects at the end with Object.fromEntries, which defines own properties
+  const tools = new Map<string, number>()
+  const models = new Map<string, number>()
+  const inc = (m: Map<string, number>, key: unknown) =>
+    m.set(String(key), (m.get(String(key)) || 0) + 1)
+  let lastRequest: Step | null = null
   for (const e of events) {
     const p = e.payload || {}
     if (HIDDEN.has(e.kind)) {
@@ -62,8 +93,7 @@ export function trajectory(events) {
     const base = { seq: e.seq, ts: e.ts, actor: e.actor, kind: e.kind }
     if (e.kind === 'request') {
       stats.modelCalls++
-      stats.models[p.model || p.provider || '?'] =
-        (stats.models[p.model || p.provider || '?'] || 0) + 1
+      inc(models, p.model || p.provider || '?')
       lastRequest = {
         ...base,
         type: 'model',
@@ -74,8 +104,8 @@ export function trajectory(events) {
       steps.push(lastRequest)
     } else if (e.kind === 'assistant') {
       addUsage(stats.tokens, p.usage)
-      const names = (p.tool_calls || []).map((c) => c.name)
-      const step = {
+      const names = (p.tool_calls || []).map((c: any) => c.name)
+      const step: Step = {
         ...base,
         type: p.error ? 'error' : 'reply',
         title: p.error
@@ -91,8 +121,8 @@ export function trajectory(events) {
       }
       steps.push(step)
     } else if (e.kind === 'tool_call') {
-      stats.tools[p.name] = (stats.tools[p.name] || 0) + 1
-      const step = {
+      inc(tools, p.name)
+      const step: Step = {
         ...base,
         type: 'tool',
         title: `${p.name}`,
@@ -181,7 +211,9 @@ export function trajectory(events) {
     }
   }
   if (events.length > 1) {
-    stats.durationS = Math.max(0, events.at(-1).ts - events[0].ts)
+    stats.durationS = Math.max(0, (events.at(-1) as TEvent).ts - (events[0] as TEvent).ts)
   }
+  stats.tools = Object.fromEntries(tools)
+  stats.models = Object.fromEntries(models)
   return { steps, stats }
 }

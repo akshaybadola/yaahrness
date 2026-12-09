@@ -1,6 +1,7 @@
 {
   "id": "trajectory",
   "version": "1.0.0",
+  "entry": "index.ts",
   "description": "Trajectory viewer: a session's log as a timeline of model calls, tool calls, approvals, wakes, plugin model calls and summaries, with token and time totals, filters, payloads, dry replay of any model request and a diff of two sessions.",
   "default": true,
   "engines": { "harness": ">=0.1.0" },

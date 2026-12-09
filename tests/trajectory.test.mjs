@@ -7,7 +7,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession } from './helpers.mjs'
-import { trajectory } from '../plugins/trajectory/model.js'
+import { trajectory } from '../plugins/trajectory/model.ts'
 
 /** A session log fragment as the kernel writes it. */
 const LOG = [

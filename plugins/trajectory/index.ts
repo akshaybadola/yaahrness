@@ -14,15 +14,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { trajectory } from './model.js'
+import { trajectory } from './model.ts'
+import type { ServerResponse } from 'node:http'
+import type { PluginApi } from '../../sdk/types.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 export default {
   /** Register the routes and a UI link. */
-  async setup(k) {
+  async setup(k: PluginApi) {
     /** Send a JSON reply. */
-    const json = (res, status, body) => {
+    const json = (res: ServerResponse, status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
       res.end(JSON.stringify(body))
     }
@@ -35,7 +37,9 @@ export default {
     })
     await k.http.route('GET', '/sessions', async (req, res) => {
       const list = await k.log.list()
-      json(res, 200, { sessions: [...list].sort((a, b) => (b.updated || 0) - (a.updated || 0)) })
+      json(res, 200, {
+        sessions: [...list].sort((a, b) => Number(b['updated'] || 0) - Number(a['updated'] || 0)),
+      })
     })
     await k.http.route('GET', '/sessions/:id', async (req, res, { params }) => {
       const events = await k.log.readAll(params.id)
