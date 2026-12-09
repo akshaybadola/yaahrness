@@ -68,6 +68,16 @@ Policies get `settingsOf(owner)` (the plugin's own view, never used to loosen a 
 `k.tools.dispatch` returns the logged `tool_result` payload (`DispatchResult`: `ok`, `content`,
 `denied?`, `aborted?`), not a tool's own `ToolResult`: test `ok`, never `isError`.
 
+## Style gate
+
+`npm run lint:style` (tests/style.gate.mjs) checks `.ts`/`.tsx` like JavaScript: prettier, an
+`Example:` in the header comment, a doc comment on every named function, one statement per line,
+braces after `if`/`for`/`while`. It parses TypeScript after `tests/ts-erase.mjs` blanks the types
+(TypeScript compiler AST; lines and columns unchanged), so a doc comment must sit directly above
+its function: put a type declaration above the comment, not between comment and function.
+`tests/ts-erase.test.mjs` (in `npm test`) checks that every TypeScript file erases to JavaScript
+with the same tokens as Node's own type stripping.
+
 ## Plugins in other repos
 
 Type-only imports are erased when Node strips types, so a plugin in another repo needs the harness

@@ -135,8 +135,9 @@ wrapper, tool-backed provider, `/sh`, audit kinds). Left:
       Gmail inbound polling.
 - [ ] Optional: a pattern allowlist for `bash` (for example `pytest *`), since grants match whole
       tools.
-- [ ] Style enforcement: deferred; `tests/style.gate.mjs` (`npm run lint:style`) stays outside `npm test` until then (it
-      currently reports about 19 missing doc comments and black formatting in older files).
+- [ ] Style enforcement: `tests/style.gate.mjs` (`npm run lint:style`) passes for JavaScript,
+      TypeScript (types blanked by `tests/ts-erase.mjs`) and Python since 2026-12-09; it stays
+      outside `npm test` until we decide to enforce it there.
 - [ ] Browser e2e (`tests/e2e/run-ui.sh`) stops after the first scenario: the second `Send` click
       finds a hidden button. Pre-existing; the approval-card scenario passes on its own
       (`E2E_ONLY=always_allow`).
