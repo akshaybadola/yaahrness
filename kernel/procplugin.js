@@ -13,7 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.ts'
 import { kernelMethods } from './remote.ts'
-import { pluginEnv } from './sandboxenv.js'
+import { pluginEnv } from './sandboxenv.ts'
 import {
   confinement,
   mounts,

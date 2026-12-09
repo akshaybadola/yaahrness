@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describeError, wrapError } from '../kernel/errors.ts'
-import { createLogger } from '../kernel/logger.js'
+import { createLogger } from '../kernel/logger.ts'
 import { boot } from './helpers.mjs'
 
 test('describeError walks the cause chain and adds a hint', () => {

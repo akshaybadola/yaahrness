@@ -8,7 +8,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { depGraph, manifestProblems, needsOf, providesOf } from '../kernel/deps.js'
+import { depGraph, manifestProblems, needsOf, providesOf } from '../kernel/deps.ts'
 import { boot, newSession, events } from './helpers.mjs'
 
 const M = [

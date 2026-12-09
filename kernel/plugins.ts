@@ -28,11 +28,11 @@ import { pathToFileURL } from 'node:url'
 import { newRecord } from './router.ts'
 import { startProcessPlugin } from './procplugin.js'
 import { env } from './util.ts'
-import { depGraph, serviceNames } from './deps.js'
+import { depGraph, serviceNames } from './deps.ts'
 import { mergeCaps } from './caps.ts'
 import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
 import { describeError } from './errors.ts'
-import { redact } from './logger.js'
+import { redact } from './logger.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The kernel object (kernel/index.js, still JS): orchestration code here touches most of it. */
@@ -295,7 +295,7 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
   const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m as Manifest)
   // every plugin found, enabled or not: who else declares a secret (kernel/secrets.ts)
   kernel.manifests = manifests
-  const graph = depGraph(manifests, KERNEL_VERSION) as { check(id: string, enabled: Set<string>): string[] }
+  const graph = depGraph(manifests, KERNEL_VERSION)
   const enabledSet = new Set(todo.keys())
   const plan = new Map<string, Manifest[]>()
   for (const m of todo.values()) {

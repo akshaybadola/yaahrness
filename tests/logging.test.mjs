@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createLogger } from '../kernel/logger.js'
+import { createLogger } from '../kernel/logger.ts'
 import { discover } from '../kernel/plugins.ts'
 import { boot, tmp } from './helpers.mjs'
 

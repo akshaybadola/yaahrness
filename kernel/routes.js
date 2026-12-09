@@ -20,8 +20,8 @@ import { compileRoute } from './router.ts'
 import { declared } from './caps.ts'
 import { ID_RE, SHA_RE } from './log.ts'
 import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.ts'
-import { readConfig, writeConfig } from './configfile.js'
-import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
+import { readConfig, writeConfig } from './configfile.ts'
+import { depGraph, needsOf, providesOf, serviceNames } from './deps.ts'
 import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
 import {
   applyValues,

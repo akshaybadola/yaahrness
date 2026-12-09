@@ -1,9 +1,5 @@
 {
- "kernel/configfile.js": 4,
- "kernel/deps.js": 31,
  "kernel/hosts.js": 43,
- "kernel/logger.js": 18,
- "kernel/procplugin.js": 63,
- "kernel/sandboxenv.js": 8,
+ "kernel/procplugin.js": 50,
  "plugins/guard/ledger.js": 8
 }

@@ -25,7 +25,7 @@ import { Peer, lines } from './rpc.ts'
 import { kernelMethods } from './remote.ts'
 import { declared } from './caps.ts'
 import { readableSecrets } from './secrets.ts'
-import { pluginEnv } from './sandboxenv.js'
+import { pluginEnv } from './sandboxenv.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 /** Entry script of a plugin host process. */

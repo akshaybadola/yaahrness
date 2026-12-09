@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import { createKernel } from './index.js'
 import { applyEnvFile, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
-import { readConfig } from './configfile.js'
+import { readConfig } from './configfile.ts'
 import { createAuth } from './auth.ts'
 
 /**

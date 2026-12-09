@@ -43,7 +43,7 @@
  *   caps.report('notify', manifest)  // {declared, used, denied, unused}
  */
 import fs from 'node:fs'
-import { serviceNames } from './deps.js'
+import { serviceNames } from './deps.ts'
 
 /** Capability names and how their value is matched: a glob list, a boolean, or a word list. */
 export const CAPS = Object.freeze({

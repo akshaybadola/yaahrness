@@ -33,12 +33,32 @@ import path from 'node:path'
 import util from 'node:util'
 import { describeError } from './errors.ts'
 
-export const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 }
+export const LEVELS: Record<string, number> = { debug: 10, info: 20, warn: 30, error: 40 }
+export type Level = 'debug' | 'info' | 'warn' | 'error'
+
+/** A scoped logger: call it for info, or use .debug/.info/.warn/.error. */
+export interface ScopedLog {
+  (...a: unknown[]): void
+  debug(...a: unknown[]): void
+  info(...a: unknown[]): void
+  warn(...a: unknown[]): void
+  error(...a: unknown[]): void
+  isDebug(): boolean
+}
+
+export interface Logger {
+  ring: Array<{ ts: string; level: string; scope: string; text: string }>
+  file: string | null
+  kernelFile: string | null
+  readonly level: string
+  setLevel(l: string): void
+  scope(name: string): ScopedLog
+}
 const MAX_BYTES = 10 * 1024 * 1024
 const RING = 1000
 
 /** Render one log argument (errors in full, objects as key=value or JSON). */
-function render(a) {
+function render(a: unknown): string {
   if (a instanceof Error || (a && typeof a === 'object' && 'message' in a && 'stack' in a)) {
     const d = describeError(a)
     return `\n  ${d.text.replace(/\n/g, '\n  ')}`
@@ -55,12 +75,8 @@ const SECRET = /(key|token|secret|password|passwd|credential|auth)/i
 
 /**
  * Copy a config-like value with secret-looking keys masked, for logging.
- *
- * @param {any} v
- * @param {number} [depth]
- * @returns {any}
  */
-export function redact(v, depth = 0) {
+export function redact(v: unknown, depth: number = 0): any {
   if (depth > 6 || v === null || typeof v !== 'object') {
     return v
   }
@@ -79,15 +95,12 @@ export function redact(v, depth = 0) {
 
 /**
  * An appender for one rotating log file (10 MB, 3 kept), or a no-op without a path.
- *
- * @param {string|null} file
- * @returns {(line: string) => void}
  */
-function appender(file) {
+function appender(file: string | null): (line: string) => void {
   if (!file) {
     return () => {}
   }
-  return (line) => {
+  return (line: string) => {
     try {
       if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_BYTES) {
         for (let i = 2; i >= 1; i--) {
@@ -95,7 +108,8 @@ function appender(file) {
         }
         fs.renameSync(file, `${file}.1`)
       }
-      fs.appendFileSync(file, line + '\n')
+      // logs carry session content and tool output: owner-only (review section 11)
+      fs.appendFileSync(file, line + '\n', { mode: 0o600 })
     } catch {
       /* best effort */
     }
@@ -104,12 +118,6 @@ function appender(file) {
 
 /**
  * Create a logger.
- *
- * @param {{level?: string, dir?: string|null, console?: 'stdout'|'stderr'|false,
- *   stderr?: boolean, detailLevel?: string, detailFile?: boolean}} [opts]  detail* = kernel.log
- *   (in `dir`); `stderr: false` is the older spelling of `console: false`
- * @returns {{scope: (name: string) => Function, ring: object[], level: string, setLevel: Function,
- *   file: string|null, kernelFile: string|null}}
  */
 export function createLogger({
   level = 'info',
@@ -118,14 +126,21 @@ export function createLogger({
   stderr = true,
   detailLevel = 'debug',
   detailFile = true,
-} = {}) {
-  const state = { min: LEVELS[level] ?? LEVELS.info, level }
+}: {
+  level?: string
+  dir?: string | null
+  console?: 'stdout' | 'stderr' | false
+  stderr?: boolean
+  detailLevel?: string
+  detailFile?: boolean
+} = {}): Logger {
+  const state = { min: LEVELS[level] ?? 20, level }
   const out = stderr === false || sink === false ? null : process[sink] || process.stdout
-  const detailMin = LEVELS[detailLevel] ?? LEVELS.debug
-  const ring = []
+  const detailMin = LEVELS[detailLevel] ?? 10
+  const ring: Logger['ring'] = []
   if (dir) {
     try {
-      fs.mkdirSync(dir, { recursive: true })
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     } catch {
       /* unwritable home: log to stderr only */
     }
@@ -135,9 +150,10 @@ export function createLogger({
   const toFile = appender(file)
   const toKernel = appender(kernelFile)
   /** Write one record at a level: normal sinks at the normal level, kernel.log at the detail level. */
-  const write = (lvl, scope, args) => {
-    const normal = LEVELS[lvl] >= state.min
-    const detail = kernelFile && LEVELS[lvl] >= detailMin
+  const write = (lvl: Level, scope: string, args: unknown[]) => {
+    const n = LEVELS[lvl] ?? 20
+    const normal = n >= state.min
+    const detail = kernelFile && n >= detailMin
     if (!normal && !detail) {
       return
     }
@@ -166,27 +182,25 @@ export function createLogger({
       return state.level
     },
     /** Change the level at runtime. */
-    setLevel(l) {
-      if (LEVELS[l]) {
-        state.min = LEVELS[l]
+    setLevel(l: string) {
+      const n = LEVELS[l]
+      if (n) {
+        state.min = n
         state.level = l
       }
     },
     /**
      * A scoped logging function: call it for info, or use .debug/.info/.warn/.error.
-     *
-     * @param {string} name
-     * @returns {Function}
      */
-    scope(name) {
+    scope(name: string): ScopedLog {
       /** Log at info. */
-      const f = (...a) => write('info', name, a)
+      const f = ((...a: unknown[]) => write('info', name, a)) as ScopedLog
       f.debug = (...a) => write('debug', name, a)
       f.info = f
       f.warn = (...a) => write('warn', name, a)
       f.error = (...a) => write('error', name, a)
       /** Whether debug lines are written (to skip building expensive messages). */
-      f.isDebug = () => state.min <= LEVELS.debug || (!!kernelFile && detailMin <= LEVELS.debug)
+      f.isDebug = () => state.min <= 10 || (!!kernelFile && detailMin <= 10)
       return f
     },
   }

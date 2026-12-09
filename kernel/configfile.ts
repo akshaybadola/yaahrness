@@ -13,16 +13,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
 
-const isYaml = (file) => /\.ya?ml$/i.test(file)
+const isYaml = (file: string): boolean => /\.ya?ml$/i.test(file)
 
 /**
  * The default config file of a project: harness.config.yaml (or .yml) when present, else
  * harness.config.json.
- *
- * @param {string} root
- * @returns {string}
  */
-export function defaultConfigPath(root) {
+export function defaultConfigPath(root: string): string {
   for (const name of ['harness.config.yaml', 'harness.config.yml']) {
     if (fs.existsSync(path.join(root, name))) {
       return path.join(root, name)
@@ -35,17 +32,14 @@ export function defaultConfigPath(root) {
  * Read a config file. A missing file gives `fallback`; a file that does not parse throws, naming
  * the file and the line (a typo must not silently become an empty config).
  *
- * @param {string} file
- * @param {any} fallback
- * @returns {any}
  * @throws {Error} on a parse error, or when the top level is not a mapping
  */
-export function readConfig(file, fallback) {
-  let text
+export function readConfig<T>(file: string, fallback: T): Record<string, any> | T {
+  let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
   } catch (e) {
-    if (e.code === 'ENOENT') {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return fallback
     }
     throw e
@@ -53,7 +47,7 @@ export function readConfig(file, fallback) {
   if (!text.trim()) {
     return fallback
   }
-  let data
+  let data: unknown
   try {
     if (isYaml(file)) {
       const doc = YAML.parseDocument(text, { prettyErrors: true })
@@ -65,7 +59,7 @@ export function readConfig(file, fallback) {
       data = JSON.parse(text)
     }
   } catch (e) {
-    throw new Error(`${file}: ${e.message}`)
+    throw new Error(`${file}: ${(e as Error).message}`)
   }
   if (data == null) {
     return fallback
@@ -73,23 +67,18 @@ export function readConfig(file, fallback) {
   if (typeof data !== 'object' || Array.isArray(data)) {
     throw new Error(`${file}: the top level must be a mapping of settings`)
   }
-  return data
+  return data as Record<string, any>
 }
 
 /**
  * Make a YAML node hold `value`, keeping comments on what did not change.
- *
- * @param {YAML.Document} doc
- * @param {any} node  existing node (or undefined)
- * @param {any} value  plain JS value
- * @returns {any}  the node to store
  */
-function syncNode(doc, node, value) {
+function syncNode(doc: YAML.Document, node: any, value: any): any {
   const plainObject = value && typeof value === 'object' && !Array.isArray(value)
   if (plainObject && YAML.isMap(node)) {
     for (const pair of [...node.items]) {
       const key = YAML.isScalar(pair.key) ? pair.key.value : pair.key
-      if (!(key in value)) {
+      if (!(String(key) in value)) {
         node.delete(pair.key)
       }
     }
@@ -123,15 +112,11 @@ function syncNode(doc, node, value) {
 
 /**
  * Write a config file atomically (temp file + rename). YAML keeps the existing comments.
- *
- * @param {string} file
- * @param {object} data
- * @param {number} [mode]
  */
-export function writeConfig(file, data, mode = 0o644) {
-  let text
+export function writeConfig(file: string, data: unknown, mode: number = 0o644): void {
+  let text: string
   if (isYaml(file)) {
-    let doc
+    let doc: YAML.Document
     try {
       doc = YAML.parseDocument(fs.readFileSync(file, 'utf8'))
     } catch {

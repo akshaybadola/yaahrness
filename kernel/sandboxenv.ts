@@ -1,7 +1,7 @@
 /**
  * The environment a plugin process or plugin host starts with: a minimal base (no API keys), the
  * values of the secrets its manifest declares (`capabilities.secrets`), and proxy variables that
- * route its HTTP(S) through the kernel's egress proxy (kernel/netproxy.js) when it declares
+ * route its HTTP(S) through the kernel's egress proxy (kernel/netproxy.ts) when it declares
  * `capabilities.net`.
  *
  * Example:
@@ -10,18 +10,24 @@
  */
 import { declared } from './caps.ts'
 import { readableSecrets } from './secrets.ts'
+import type { SecretKernel, SecretManifest } from './secrets.ts'
+
+/** The kernel parts used. */
+export interface EnvKernel extends SecretKernel {
+  caps: SecretKernel['caps'] & { gate(id: string, m: SecretManifest, cap: string, value?: string): void }
+  netproxy?: { envFor(id: string): Record<string, string> } | null
+}
 
 /**
  * Build the environment for one plugin (or the union for several plugins sharing a host).
- *
- * @param {object} kernel
- * @param {object|object[]} manifests
- * @param {object} [extra]  additional variables (`HARNESS_HOST_GROUP` marks a shared host)
- * @returns {object}
  */
-export function pluginEnv(kernel, manifests, extra = {}) {
+export function pluginEnv(
+  kernel: EnvKernel,
+  manifests: SecretManifest | SecretManifest[],
+  extra: Record<string, string> = {},
+): Record<string, string | undefined> {
   const list = Array.isArray(manifests) ? manifests : [manifests]
-  const out = {
+  const out: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     LANG: process.env.LANG || 'C.UTF-8',
@@ -36,12 +42,16 @@ export function pluginEnv(kernel, manifests, extra = {}) {
       }
     }
   }
-  if (kernel.netproxy && list.some((m) => (declared(m, 'net') || []).length)) {
+  const declaresNet = (m: SecretManifest) => {
+    const d = declared(m, 'net')
+    return Array.isArray(d) && d.length > 0
+  }
+  if (kernel.netproxy && list[0] && list.some(declaresNet)) {
     // a shared host proxies as its group; the proxy admits the union of its members' hosts
     Object.assign(
       out,
       kernel.netproxy.envFor(
-        extra.HARNESS_HOST_GROUP ? `host:${extra.HARNESS_HOST_GROUP}` : list[0].id,
+        extra['HARNESS_HOST_GROUP'] ? `host:${extra['HARNESS_HOST_GROUP']}` : list[0].id,
       ),
     )
   }

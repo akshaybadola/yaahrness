@@ -20,39 +20,46 @@ import semver from 'semver'
 /** Version of a service declared without one. */
 export const DEFAULT_SERVICE_VERSION = '1.0.0'
 
+/** The manifest fields read here. */
+export interface DepManifest {
+  id: string
+  provides?: unknown
+  requires?: unknown
+  optional?: unknown
+  engines?: { harness?: string } | undefined
+  default?: boolean | undefined
+}
+
+export interface DepGraph {
+  providers(name: string, enabled?: Set<string>): Array<{ id: string; version: string }>
+  check(id: string, enabled: Set<string>): string[]
+  plan(id: string, on: boolean, enabled: Set<string>): { enable: string[]; disable: string[]; problems: string[] }
+}
+
 /**
  * Normalize a provides list/map to `[{name, version}]`.
- *
- * @param {string[]|object|undefined} p
- * @returns {{name: string, version: string}[]}
  */
-export function providesOf(p) {
+export function providesOf(p: unknown): Array<{ name: string; version: string }> {
   if (Array.isArray(p)) {
-    return p.map((name) => ({ name, version: DEFAULT_SERVICE_VERSION }))
+    return p.map((name) => ({ name: String(name), version: DEFAULT_SERVICE_VERSION }))
   }
-  return Object.entries(p || {}).map(([name, version]) => ({ name, version: String(version) }))
+  return Object.entries((p as Record<string, unknown>) || {}).map(([name, version]) => ({ name, version: String(version) }))
 }
 
 /**
  * Normalize a requires/optional list/map to `[{name, range}]`.
- *
- * @param {string[]|object|undefined} r
- * @returns {{name: string, range: string}[]}
  */
-export function needsOf(r) {
+export function needsOf(r: unknown): Array<{ name: string; range: string }> {
   if (Array.isArray(r)) {
-    return r.map((name) => ({ name, range: '*' }))
+    return r.map((name) => ({ name: String(name), range: '*' }))
   }
-  return Object.entries(r || {}).map(([name, range]) => ({ name, range: String(range || '*') }))
+  return Object.entries((r as Record<string, unknown>) || {}).map(([name, range]) => ({ name, range: String(range || '*') }))
 }
 
 /**
  * Service names a manifest provides / requires (for code that only needs names).
- *
- * @param {object} m
- * @returns {{provides: string[], requires: string[], optional: string[]}}
  */
-export function serviceNames(m) {
+export function serviceNames(m: Partial<DepManifest>): { provides: string[]; requires: string[]; optional: string[] } {
   return {
     provides: providesOf(m.provides).map((s) => s.name),
     requires: needsOf(m.requires).map((s) => s.name),
@@ -62,12 +69,9 @@ export function serviceNames(m) {
 
 /**
  * Problems in a manifest's dependency fields (bad versions or ranges).
- *
- * @param {object} m
- * @returns {string[]}
  */
-export function manifestProblems(m) {
-  const out = []
+export function manifestProblems(m: Partial<DepManifest>): string[] {
+  const out: string[] = []
   for (const s of providesOf(m.provides)) {
     if (!semver.valid(s.version)) {
       out.push(`provides "${s.name}": "${s.version}" is not a version`)
@@ -87,23 +91,15 @@ export function manifestProblems(m) {
 
 /**
  * Build the dependency graph of all discovered manifests.
- *
- * @param {object[]} manifests
- * @param {string} [kernelVersion]
- * @returns {object}  {providers(name, enabled?), check(id, enabled), plan(id, on, enabled)}
  */
-export function depGraph(manifests, kernelVersion = '0.0.0') {
+export function depGraph(manifests: DepManifest[], kernelVersion: string = '0.0.0'): DepGraph {
   const byId = new Map(manifests.map((m) => [m.id, m]))
 
   /**
    * Plugins providing a service (optionally only among `enabled`), with versions.
-   *
-   * @param {string} name
-   * @param {Set<string>} [enabled]
-   * @returns {{id: string, version: string}[]}
    */
-  function providers(name, enabled) {
-    const out = []
+  function providers(name: string, enabled?: Set<string>): Array<{ id: string; version: string }> {
+    const out: Array<{ id: string; version: string }> = []
     for (const m of manifests) {
       if (enabled && !enabled.has(m.id)) {
         continue
@@ -118,7 +114,7 @@ export function depGraph(manifests, kernelVersion = '0.0.0') {
   }
 
   /** Does some provider in `list` satisfy `range`? */
-  const satisfying = (list, range) =>
+  const satisfying = (list: Array<{ id: string; version: string }>, range: string): Array<{ id: string; version: string }> =>
     list.filter(
       (p) =>
         semver.valid(p.version) && semver.satisfies(p.version, range, { includePrerelease: true }),
@@ -126,12 +122,8 @@ export function depGraph(manifests, kernelVersion = '0.0.0') {
 
   /**
    * Why a plugin cannot load with this set of enabled plugins (empty: it can).
-   *
-   * @param {string} id
-   * @param {Set<string>} enabled
-   * @returns {string[]}
    */
-  function check(id, enabled) {
+  function check(id: string, enabled: Set<string>): string[] {
     const m = byId.get(id)
     if (!m) {
       return [`unknown plugin "${id}"`]
@@ -177,38 +169,35 @@ export function depGraph(manifests, kernelVersion = '0.0.0') {
    * Enabling pulls in, recursively, one provider for every required service that no enabled
    * plugin satisfies (preferring plugins enabled by default). Disabling also disables, recursively,
    * every enabled plugin that requires a service only the disabled ones provide.
-   *
-   * @param {string} id
-   * @param {boolean} on
-   * @param {Set<string>} enabled  currently enabled ids
-   * @returns {{enable: string[], disable: string[], problems: string[]}}
    */
-  function plan(id, on, enabled) {
+  function plan(id: string, on: boolean, enabled: Set<string>) {
     const next = new Set(enabled)
-    const enable = []
-    const disable = []
-    const problems = []
+    const enable: string[] = []
+    const disable: string[] = []
+    const problems: string[] = []
     if (on) {
       const queue = [id]
       next.add(id)
       while (queue.length) {
-        const cur = byId.get(queue.shift())
+        const cur = byId.get(queue.shift() as string)
         for (const need of needsOf(cur?.requires)) {
           if (satisfying(providers(need.name, next), need.range).length) {
             continue
           }
-          const cands = satisfying(providers(need.name), need.range).map((p) => byId.get(p.id))
+          const cands = satisfying(providers(need.name), need.range)
+            .map((p) => byId.get(p.id))
+            .filter((c): c is DepManifest => !!c)
           if (!cands.length) {
             problems.push(
-              `${cur.id} requires service "${need.name}" ${need.range}, which no installed plugin provides`,
+              `${cur?.id} requires service "${need.name}" ${need.range}, which no installed plugin provides`,
             )
             continue
           }
-          cands.sort((a, b) => (b.default !== false) - (a.default !== false))
-          const pick = cands[0].id
+          cands.sort((a, b) => Number(b.default !== false) - Number(a.default !== false))
+          const pick = (cands[0] as DepManifest).id
           if (cands.length > 1) {
             problems.push(
-              `"${need.name}" for ${cur.id}: chose ${pick} (also: ${cands
+              `"${need.name}" for ${cur?.id}: chose ${pick} (also: ${cands
                 .slice(1)
                 .map((c) => c.id)
                 .join(', ')})`,

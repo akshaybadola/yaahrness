@@ -13,7 +13,7 @@
  *   applyEnvFile('/home/me/harness-data')                        // file values into process.env
  */
 import fs from 'node:fs'
-import { defaultConfigPath } from './configfile.js'
+import { defaultConfigPath } from './configfile.ts'
 import os from 'node:os'
 import path from 'node:path'
 
