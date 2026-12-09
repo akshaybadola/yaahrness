@@ -15,67 +15,77 @@
     }
   },
   "settings": {
-    "section": "Sandbox-Egress",
+    "section": "Sandbox",
+    "sectionOrder": 20,
     "fields": [
       {
         "key": "allow",
+        "group": "Network",
         "type": "list",
         "item": {
           "type": "string"
         },
-        "label": "Initial allowlist",
-        "help": "Host names, e.g. pypi.org, files.pythonhosted.org"
+        "label": "Allowed hosts (initial)",
+        "help": "Hosts the egress proxy allows at first start (written to its allow.txt; later changes go there or through egress_allow, which a human approves), e.g. pypi.org, files.pythonhosted.org. \"*.example.com\" means subdomains only."
       },
       {
-        "key": "allowPrivate",
-        "type": "boolean",
-        "label": "Allow private addresses"
+        "key": "proxyHost",
+        "group": "Network",
+        "default": "host.containers.internal",
+        "type": "string",
+        "help": "Name the sandbox uses to reach the proxy (goes into HTTP(S)_PROXY inside the container).",
+        "placeholder": "host.containers.internal",
+        "env": "SANDBOX_EGRESS_PROXY_HOST",
+        "label": "Proxy host as seen from the sandbox"
+      },
+      {
+        "key": "proxyAddr",
+        "group": "Network",
+        "type": "string",
+        "help": "Proxy IP for the firewall rule. Empty: the sandbox backend resolves the proxy host name in the container.",
+        "placeholder": "",
+        "env": "SANDBOX_EGRESS_PROXY_ADDR",
+        "label": "Proxy address as seen from the sandbox"
+      },
+      {
+        "key": "listen",
+        "group": "Network",
+        "type": "string",
+        "placeholder": "127.0.0.1",
+        "env": "SANDBOX_EGRESS_LISTEN",
+        "default": "127.0.0.1",
+        "help": "Host address the proxy binds. With pasta (Podman >= 5.3) host.containers.internal reaches the host loopback, so 127.0.0.1 works; otherwise use an address the container can reach and firewall the port from the LAN.",
+        "label": "Proxy listen address"
       },
       {
         "key": "port",
+        "group": "Network",
         "type": "integer",
         "min": 1,
         "max": 65535,
         "placeholder": "3128",
         "env": "SANDBOX_EGRESS_PORT",
         "default": 3128,
-        "help": "Proxy port."
-      },
-      {
-        "key": "listen",
-        "type": "string",
-        "placeholder": "127.0.0.1",
-        "env": "SANDBOX_EGRESS_LISTEN",
-        "default": "127.0.0.1",
-        "help": "Host address the allowlist proxy binds."
+        "help": "Port the allowlist proxy listens on.",
+        "label": "Proxy port"
       },
       {
         "key": "python",
+        "group": "Network",
         "handEdit": true,
         "type": "string",
         "placeholder": "python3",
         "env": "SANDBOX_EGRESS_PYTHON",
         "default": "python3",
-        "help": "python3 used to run the proxy."
-      }
-    ],
-    "env": [
-      {
-        "key": "SANDBOX_EGRESS_PROXY_HOST",
-        "path": "proxyHost",
-        "default": "host.containers.internal",
-        "type": "string",
-        "group": "Egress proxy",
-        "help": "Name of the proxy as seen from the sandbox (goes into HTTP(S)_PROXY).",
-        "placeholder": "host.containers.internal"
+        "help": "python3 (3.10+, stdlib only) that runs the proxy.",
+        "label": "Python for the proxy"
       },
       {
-        "key": "SANDBOX_EGRESS_PROXY_ADDR",
-        "path": "proxyAddr",
-        "type": "string",
-        "group": "Egress proxy",
-        "help": "Proxy IP as seen from the sandbox. Empty: the sandbox backend resolves the host name.",
-        "placeholder": ""
+        "key": "allowPrivate",
+        "group": "Network",
+        "type": "boolean",
+        "label": "Allow private addresses",
+        "help": "Let the proxy reach private, loopback and link-local addresses (tests only)."
       }
     ]
   },

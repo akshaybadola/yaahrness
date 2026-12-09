@@ -39,127 +39,57 @@
   },
   "settings": {
     "section": "Sandbox",
+    "sectionOrder": 10,
     "fields": [
       {
-        "key": "image",
-        "type": "string",
-        "placeholder": "localhost/chat-sandbox:latest",
-        "help": "Container image (build it with npm run sandbox:build).",
-        "apply": "sandbox",
-        "env": "SANDBOX_IMAGE",
-        "default": "localhost/chat-sandbox:latest"
-      },
-      {
-        "key": "workdir",
-        "type": "string",
-        "placeholder": "/work",
-        "env": "SANDBOX_WORKDIR",
-        "default": "/work",
-        "help": "Absolute working folder inside the container."
-      },
-      {
-        "key": "workspace",
-        "type": "enum",
-        "values": [
-          "volume",
-          "bind",
-          "image"
-        ],
-        "help": "Where /work lives: a named volume, a host folder, or only the container",
-        "env": "SANDBOX_WORKSPACE",
-        "default": "volume"
-      },
-      {
         "key": "memory",
+        "group": "Limits and timeouts",
         "type": "string",
         "placeholder": "2g",
         "apply": "sandbox",
         "env": "SANDBOX_MEMORY",
         "default": "2g",
-        "help": "podman --memory."
+        "help": "Memory limit per container (podman --memory), e.g. 2g.",
+        "label": "Memory"
       },
       {
         "key": "cpus",
+        "group": "Limits and timeouts",
         "type": "string",
         "placeholder": "2",
         "apply": "sandbox",
         "env": "SANDBOX_CPUS",
         "default": "2",
-        "help": "podman --cpus."
+        "help": "CPU limit per container (podman --cpus).",
+        "label": "CPUs"
       },
       {
         "key": "pids",
+        "group": "Limits and timeouts",
         "type": "integer",
         "min": 16,
         "placeholder": "512",
         "apply": "sandbox",
         "env": "SANDBOX_PIDS",
         "default": 512,
-        "help": "podman --pids-limit."
-      },
-      {
-        "key": "network",
-        "type": "enum",
-        "values": [
-          "auto",
-          "none",
-          "egress"
-        ],
-        "help": "egress needs the sandbox-egress plugin",
-        "env": "SANDBOX_NETWORK",
-        "default": "auto"
-      },
-      {
-        "key": "readOnly",
-        "type": "boolean",
-        "label": "Read-only root filesystem",
-        "apply": "sandbox",
-        "env": "SANDBOX_READ_ONLY",
-        "default": true,
-        "help": "Read-only root filesystem (default on)."
-      },
-      {
-        "key": "tmpfs",
-        "type": "string",
-        "placeholder": "/tmp:rw,size=256m",
-        "apply": "sandbox",
-        "env": "SANDBOX_TMPFS",
-        "default": "/tmp:rw,size=256m",
-        "help": "tmpfs mount spec; empty disables it."
-      },
-      {
-        "key": "user",
-        "type": "string",
-        "help": "Empty: the image's USER",
-        "apply": "sandbox",
-        "env": "SANDBOX_USER"
-      },
-      {
-        "key": "init",
-        "type": "enum",
-        "values": [
-          "tini",
-          "podman",
-          "none"
-        ],
-        "apply": "sandbox",
-        "env": "SANDBOX_INIT",
-        "default": "tini",
-        "help": "PID 1: tini (in the image), podman (podman --init) or none."
+        "help": "Process limit per container (podman --pids-limit).",
+        "label": "Processes"
       },
       {
         "key": "timeoutMs",
+        "group": "Limits and timeouts",
         "type": "integer",
         "min": 1000,
         "label": "Default timeout (ms)",
         "apply": "live",
         "env": "SANDBOX_TIMEOUT_MS",
         "default": 60000,
-        "help": "Default time limit of one command (ms).",
+        "help": "Default time limit of one command (ms). A timeout kills the whole container (files stay); it restarts on the next call.",
         "placeholder": "60000"
       },
       {
         "key": "maxTimeoutMs",
+        "group": "Limits and timeouts",
         "type": "integer",
         "min": 1000,
         "label": "Max timeout (ms)",
@@ -171,6 +101,7 @@
       },
       {
         "key": "idleMs",
+        "group": "Limits and timeouts",
         "type": "integer",
         "min": 60000,
         "label": "Stop idle containers after (ms)",
@@ -178,11 +109,103 @@
         "env": "SANDBOX_IDLE_MIN",
         "envScale": 60000,
         "default": 1800000,
-        "help": "Idle containers are stopped after this long (files are kept). The shell variable SANDBOX_IDLE_MIN is in minutes.",
+        "help": "Containers idle this long are stopped; files stay and the container restarts when needed. The shell variable is in minutes.",
         "placeholder": "1800000"
       },
       {
+        "key": "maxOutput",
+        "group": "Limits and timeouts",
+        "default": 65536,
+        "type": "integer",
+        "help": "Bytes of stdout and of stderr kept per command; the rest is dropped and the result says \"truncated\".",
+        "placeholder": "65536",
+        "min": 1,
+        "env": "SANDBOX_MAX_OUTPUT",
+        "label": "Output kept per stream (bytes)",
+        "apply": "live"
+      },
+      {
+        "key": "maxReadMB",
+        "group": "Limits and timeouts",
+        "default": 20,
+        "type": "integer",
+        "help": "Largest file the harness reads out of the sandbox (MB), e.g. for the file viewer.",
+        "placeholder": "20",
+        "min": 1,
+        "env": "SANDBOX_MAX_READ_MB",
+        "label": "Largest file read back (MB)",
+        "apply": "live"
+      },
+      {
+        "key": "maxDirMB",
+        "group": "Limits and timeouts",
+        "default": 500,
+        "type": "integer",
+        "help": "Commands are refused once the workspace holds more than this (MB).",
+        "placeholder": "500",
+        "min": 1,
+        "env": "SANDBOX_MAX_DIR_MB",
+        "label": "Workspace size limit (MB)",
+        "apply": "live"
+      },
+      {
+        "key": "workdir",
+        "group": "Workspace",
+        "type": "string",
+        "placeholder": "/work",
+        "env": "SANDBOX_WORKDIR",
+        "default": "/work",
+        "help": "The agent's working folder inside the container (absolute). run_code writes its files here.",
+        "label": "Working folder"
+      },
+      {
+        "key": "workspace",
+        "group": "Workspace",
+        "type": "enum",
+        "values": [
+          "volume",
+          "bind",
+          "image"
+        ],
+        "help": "Where the working folder's files live. volume: a named volume per chat (survives container restarts). bind: a host folder per chat under the bind folder (browsable; uid mapping must allow writes). image: the container's own filesystem (lost when the container stops).",
+        "env": "SANDBOX_WORKSPACE",
+        "default": "volume",
+        "label": "Workspace storage"
+      },
+      {
+        "key": "baseDir",
+        "group": "Workspace",
+        "default": "<home>/workspaces",
+        "type": "string",
+        "help": "Host folder for workspace \"bind\" (one subfolder per chat).",
+        "placeholder": "<home>/workspaces",
+        "handEdit": true,
+        "env": "SANDBOX_DIR",
+        "label": "Bind workspaces folder"
+      },
+      {
+        "key": "volumeOpts",
+        "group": "Workspace",
+        "type": "string",
+        "help": "Options appended to the workspace mount, e.g. U (chown to the container user) or Z (SELinux relabel, bind). Empty: none for volumes, Z for bind.",
+        "placeholder": "",
+        "env": "SANDBOX_VOLUME_OPTS",
+        "label": "Workspace mount options",
+        "apply": "sandbox"
+      },
+      {
+        "key": "trackFiles",
+        "group": "Workspace",
+        "default": true,
+        "type": "boolean",
+        "help": "List the files each command wrote (download links in tool cards). Costs two extra podman exec calls per command and needs GNU find in the image.",
+        "env": "SANDBOX_TRACK_FILES",
+        "label": "List changed files",
+        "apply": "live"
+      },
+      {
         "key": "mountRoots",
+        "group": "Data folders",
         "type": "list",
         "label": "Data folder roots",
         "help": "Host folders whose sub-folders users may mount read-only into a chat's sandbox, at <mountDir>/<folder>. Pick the folders per chat in the side pane (Data & repos); nothing outside these roots can be mounted. Example: name \"datasets\", path \"~/data/datasets\".",
@@ -211,16 +234,18 @@
       },
       {
         "key": "mountDir",
+        "group": "Data folders",
         "type": "string",
         "placeholder": "/data",
         "label": "Data folders appear under",
         "apply": "sandbox",
         "env": "SANDBOX_MOUNT_DIR",
         "default": "/data",
-        "help": "Where read-only data folders appear in the sandbox"
+        "help": "Where read-only data folders appear inside the sandbox."
       },
       {
         "key": "mountLabel",
+        "group": "Data folders",
         "type": "enum",
         "values": [
           "disable",
@@ -234,7 +259,132 @@
         "placeholder": "disable"
       },
       {
+        "key": "network",
+        "group": "Network",
+        "type": "enum",
+        "values": [
+          "auto",
+          "none",
+          "egress"
+        ],
+        "help": "auto: egress through the allowlist proxy when sandbox-egress is enabled and healthy, otherwise no network. egress: required; sandboxes do not start without it. none: never any network. There is no open mode.",
+        "env": "SANDBOX_NETWORK",
+        "default": "auto",
+        "label": "Network mode"
+      },
+      {
+        "key": "egressNetwork",
+        "group": "Network",
+        "default": "pasta",
+        "type": "string",
+        "help": "podman --network for containers with egress; the firewall then allows only the proxy.",
+        "placeholder": "pasta",
+        "env": "SANDBOX_EGRESS_NETWORK",
+        "label": "Podman network with egress",
+        "apply": "sandbox"
+      },
+      {
+        "key": "nsenter",
+        "group": "Network",
+        "handEdit": true,
+        "default": "nsenter",
+        "type": "string",
+        "help": "Host nsenter used to write the firewall into the container's network namespace (must exist on the host).",
+        "placeholder": "nsenter",
+        "env": "SANDBOX_NSENTER",
+        "label": "nsenter executable"
+      },
+      {
+        "key": "nft",
+        "group": "Network",
+        "handEdit": true,
+        "default": "/usr/sbin/nft",
+        "type": "string",
+        "help": "Host nft used for that firewall (\"nft\" if /usr/sbin/nft does not exist).",
+        "placeholder": "/usr/sbin/nft",
+        "env": "SANDBOX_NFT",
+        "label": "nft executable"
+      },
+      {
+        "key": "podman",
+        "group": "Podman",
+        "handEdit": true,
+        "default": "podman",
+        "type": "string",
+        "help": "The podman binary on the host.",
+        "placeholder": "podman",
+        "env": "SANDBOX_PODMAN",
+        "label": "Podman executable"
+      },
+      {
+        "key": "image",
+        "group": "Podman",
+        "type": "string",
+        "placeholder": "localhost/chat-sandbox:latest",
+        "help": "Container image; it must exist locally (nothing is pulled). Build the bundled one with npm run sandbox:build.",
+        "apply": "sandbox",
+        "env": "SANDBOX_IMAGE",
+        "default": "localhost/chat-sandbox:latest",
+        "label": "Image"
+      },
+      {
+        "key": "init",
+        "group": "Podman",
+        "type": "enum",
+        "values": [
+          "tini",
+          "podman",
+          "none"
+        ],
+        "apply": "sandbox",
+        "env": "SANDBOX_INIT",
+        "default": "tini",
+        "help": "How the container's PID 1 is provided: tini (in the image; the bundled one has it), podman (podman --init, for images without tini) or none (plain sleep).",
+        "label": "PID 1"
+      },
+      {
+        "key": "user",
+        "group": "Podman",
+        "type": "string",
+        "help": "User inside the container (\"uid:gid\" or a name). Empty: the image's USER. Under rootless Podman, root inside is your own uid on the host, with no capabilities.",
+        "apply": "sandbox",
+        "env": "SANDBOX_USER",
+        "label": "User"
+      },
+      {
+        "key": "userns",
+        "group": "Podman",
+        "type": "string",
+        "help": "podman --userns. Empty: podman's default. keep-id breaks the egress firewall: leave it empty when egress is on.",
+        "placeholder": "",
+        "env": "SANDBOX_USERNS",
+        "label": "User namespace",
+        "apply": "sandbox"
+      },
+      {
+        "key": "readOnly",
+        "group": "Podman",
+        "type": "boolean",
+        "label": "Read-only root filesystem",
+        "apply": "sandbox",
+        "env": "SANDBOX_READ_ONLY",
+        "default": true,
+        "help": "Read-only root filesystem (default on): only the working folder, the tmpfs and added volumes are writable."
+      },
+      {
+        "key": "tmpfs",
+        "group": "Podman",
+        "type": "string",
+        "placeholder": "/tmp:rw,size=256m",
+        "apply": "sandbox",
+        "env": "SANDBOX_TMPFS",
+        "default": "/tmp:rw,size=256m",
+        "help": "tmpfs mount (podman --tmpfs syntax); empty disables it.",
+        "label": "tmpfs"
+      },
+      {
         "key": "runArgs",
+        "group": "Podman",
         "handEdit": true,
         "type": "list",
         "item": {
@@ -248,151 +398,51 @@
       },
       {
         "key": "env",
+        "group": "Podman",
         "type": "json",
         "label": "Container environment",
         "help": "{\"KEY\": \"value\"}",
         "apply": "sandbox",
         "placeholder": "{\"HF_HOME\": \"/work/.cache/hf\"}"
-      }
-    ],
-    "env": [
-      {
-        "key": "SANDBOX_PODMAN",
-        "path": "podman",
-        "handEdit": true,
-        "default": "podman",
-        "type": "string",
-        "group": "Sandbox: container",
-        "help": "podman executable.",
-        "placeholder": "podman"
       },
       {
-        "key": "SANDBOX_USERNS",
-        "path": "userns",
+        "key": "envFile",
+        "group": "Podman",
         "type": "string",
-        "group": "Sandbox: container",
-        "help": "podman --userns. Empty: podman's default (keep-id breaks the nft lockdown).",
-        "placeholder": ""
-      },
-      {
-        "key": "SANDBOX_ENV_FILE",
-        "path": "envFile",
-        "type": "string",
-        "group": "Sandbox: container",
-        "help": "podman --env-file for the container (KEY=value lines). Prefer the env field (the container environment in this file).",
+        "help": "podman --env-file for the container (KEY=value lines, see sandbox/sandbox.env.example). Prefer the container environment field.",
         "placeholder": "/path/sandbox.env",
-        "handEdit": true
+        "handEdit": true,
+        "env": "SANDBOX_ENV_FILE",
+        "label": "Container env file"
       },
       {
-        "key": "SANDBOX_DIR",
-        "path": "baseDir",
-        "default": "<home>/workspaces",
-        "type": "string",
-        "group": "Sandbox: workspace",
-        "help": "Host folder for bind workspaces (one subfolder per chat).",
-        "placeholder": "<home>/workspaces",
-        "handEdit": true
-      },
-      {
-        "key": "SANDBOX_VOLUME_OPTS",
-        "path": "volumeOpts",
-        "type": "string",
-        "group": "Sandbox: workspace",
-        "help": "Volume mount options, e.g. U (chown to --user) or Z (SELinux, bind).",
-        "placeholder": ""
-      },
-      {
-        "key": "SANDBOX_MAX_DIR_MB",
-        "path": "maxDirMB",
-        "default": 500,
-        "type": "integer",
-        "group": "Sandbox: workspace",
-        "help": "Workspace size limit (MB).",
-        "placeholder": "500",
-        "min": 1
-      },
-      {
-        "key": "SANDBOX_TRACK_FILES",
-        "path": "trackFiles",
+        "key": "pty",
+        "group": "Podman",
         "default": true,
         "type": "boolean",
-        "group": "Sandbox: workspace",
-        "help": "List files changed by each run (download links in tool cards)."
+        "help": "Terminals for the sandbox console through node-pty when it is installed (npm run pty:install).",
+        "env": "SANDBOX_PTY",
+        "label": "Terminals (node-pty)"
       },
       {
-        "key": "SANDBOX_PTY",
-        "path": "pty",
-        "default": true,
-        "type": "boolean",
-        "group": "Sandbox: workspace",
-        "help": "Terminals for the sandbox console through node-pty when it is installed (npm run pty:install)."
-      },
-      {
-        "key": "SANDBOX_MAX_OUTPUT",
-        "path": "maxOutput",
-        "default": 65536,
-        "type": "integer",
-        "group": "Sandbox: limits",
-        "help": "Bytes of stdout and of stderr kept per command.",
-        "placeholder": "65536",
-        "min": 1
-      },
-      {
-        "key": "SANDBOX_MAX_READ_MB",
-        "path": "maxReadMB",
-        "default": 20,
-        "type": "integer",
-        "group": "Sandbox: limits",
-        "help": "Largest file read from the sandbox (MB).",
-        "placeholder": "20",
-        "min": 1
-      },
-      {
-        "key": "SANDBOX_EGRESS_NETWORK",
-        "path": "egressNetwork",
-        "default": "pasta",
-        "type": "string",
-        "group": "Sandbox: network",
-        "help": "podman --network used when egress is on.",
-        "placeholder": "pasta"
-      },
-      {
-        "key": "SANDBOX_NSENTER",
-        "path": "nsenter",
-        "handEdit": true,
-        "default": "nsenter",
-        "type": "string",
-        "group": "Sandbox: network",
-        "help": "nsenter executable (locks the container network down to the proxy).",
-        "placeholder": "nsenter"
-      },
-      {
-        "key": "SANDBOX_NFT",
-        "path": "nft",
-        "handEdit": true,
-        "default": "/usr/sbin/nft",
-        "type": "string",
-        "group": "Sandbox: network",
-        "help": "nft executable used for that lockdown.",
-        "placeholder": "/usr/sbin/nft"
-      },
-      {
-        "key": "SANDBOX_BASE_IMAGE",
-        "path": "build.baseImage",
+        "key": "build.baseImage",
+        "group": "Image build",
         "default": "docker.io/library/node:22-bookworm-slim",
         "type": "string",
-        "group": "Sandbox: image build",
         "help": "npm run sandbox:build only: base image. A local image is used as-is.",
-        "placeholder": "docker.io/library/node:22-bookworm-slim"
+        "placeholder": "docker.io/library/node:22-bookworm-slim",
+        "env": "SANDBOX_BASE_IMAGE",
+        "label": "Base image"
       },
       {
-        "key": "SANDBOX_INSTALL",
-        "path": "build.install",
+        "key": "build.install",
+        "group": "Image build",
         "default": "all",
         "type": "string",
-        "group": "Sandbox: image build",
         "help": "npm run sandbox:build only: all, none, or a comma list of apt,pip,npm.",
-        "placeholder": "all"
+        "placeholder": "all",
+        "env": "SANDBOX_INSTALL",
+        "label": "Install"
       }
     ]
   },

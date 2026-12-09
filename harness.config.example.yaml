@@ -119,28 +119,6 @@
 #       # pass the cap
 #       estimates: null
 #     llm:
-#       # Tokens per model, e.g. {"gpt-4.1": 1047576, "*": 128000}. Shown as context used/available
-#       # under the chat.
-#       contextWindows: null
-#       # Read n_ctx from the OpenAI-compatible server when no window is set
-#       probeProps: null
-#       # TCP+TLS connection to the provider; raise on slow networks
-#       connectTimeoutMs: 30000
-#       # Time to first response headers (ms)
-#       headersTimeoutMs: 300000
-#       # Longest gap between streamed chunks (ms)
-#       bodyTimeoutMs: 300000
-#       # Connect/DNS/reset errors and HTTP 408/5xx (429 has its own count); a started stream is
-#       # never retried
-#       retries: 2
-#       # Rate limits usually clear within a minute: with the defaults roughly 1, 3, 9, 27, 60, 60 s
-#       # (or what the server asks via retry-after-ms / Retry-After / x-ratelimit-reset-*), with
-#       # jitter
-#       retries429: 6
-#       # Retry n waits between half and all of min(max, base·3^(n-1))
-#       retryBaseMs: 1000
-#       # Upper bound for one wait, also for server-asked waits
-#       retryMaxMs: 60000
 #       providers:
 #         azure:
 #           # Azure OpenAI resource endpoint. e.g. https://<resource>.openai.azure.com. (shell:
@@ -224,6 +202,28 @@
 #           # Cap on output tokens per response. Empty: the API default. (shell:
 #           # GEMINI_MAX_OUTPUT_TOKENS)
 #           maxOutputTokens: null
+#       # Tokens per model, e.g. {"gpt-4.1": 1047576, "*": 128000}. Shown as context used/available
+#       # under the chat.
+#       contextWindows: null
+#       # Read n_ctx from the OpenAI-compatible server when no window is set
+#       probeProps: null
+#       # TCP+TLS connection to the provider; raise on slow networks
+#       connectTimeoutMs: 30000
+#       # Time to first response headers (ms)
+#       headersTimeoutMs: 300000
+#       # Longest gap between streamed chunks (ms)
+#       bodyTimeoutMs: 300000
+#       # Connect/DNS/reset errors and HTTP 408/5xx (429 has its own count); a started stream is
+#       # never retried
+#       retries: 2
+#       # Rate limits usually clear within a minute: with the defaults roughly 1, 3, 9, 27, 60, 60 s
+#       # (or what the server asks via retry-after-ms / Retry-After / x-ratelimit-reset-*), with
+#       # jitter
+#       retries429: 6
+#       # Retry n waits between half and all of min(max, base·3^(n-1))
+#       retryBaseMs: 1000
+#       # Upper bound for one wait, also for server-asked waits
+#       retryMaxMs: 60000
 #     notify:
 #       # Notifications session title
 #       sessionTitle: Notifications
@@ -261,22 +261,27 @@
 #       # "trainer_sandbox_clean", "target": "workspace", "extras": ["vm", "gpu", "timeout"]}
 #       tools: null
 #     sandbox-egress:
-#       # Host names, e.g. pypi.org, files.pythonhosted.org
+#       # Hosts the egress proxy allows at first start (written to its allow.txt; later changes go
+#       # there or through egress_allow, which a human approves), e.g. pypi.org,
+#       # files.pythonhosted.org. "*.example.com" means subdomains only.
 #       allow: []
-#       # Allow private addresses
-#       allowPrivate: null
-#       # Proxy port. (shell: SANDBOX_EGRESS_PORT)
-#       port: 3128
-#       # Host address the allowlist proxy binds. (shell: SANDBOX_EGRESS_LISTEN)
-#       listen: 127.0.0.1
-#       # python3 used to run the proxy. (shell: SANDBOX_EGRESS_PYTHON; edit by hand only)
-#       python: python3
-#       # Name of the proxy as seen from the sandbox (goes into HTTP(S)_PROXY). (shell:
-#       # SANDBOX_EGRESS_PROXY_HOST)
+#       # Name the sandbox uses to reach the proxy (goes into HTTP(S)_PROXY inside the container).
+#       # (shell: SANDBOX_EGRESS_PROXY_HOST)
 #       proxyHost: host.containers.internal
-#       # Proxy IP as seen from the sandbox. Empty: the sandbox backend resolves the host name.
-#       # (shell: SANDBOX_EGRESS_PROXY_ADDR)
+#       # Proxy IP for the firewall rule. Empty: the sandbox backend resolves the proxy host name in
+#       # the container. (shell: SANDBOX_EGRESS_PROXY_ADDR)
 #       proxyAddr: ""
+#       # Host address the proxy binds. With pasta (Podman >= 5.3) host.containers.internal reaches
+#       # the host loopback, so 127.0.0.1 works; otherwise use an address the container can reach
+#       # and firewall the port from the LAN. (shell: SANDBOX_EGRESS_LISTEN)
+#       listen: 127.0.0.1
+#       # Port the allowlist proxy listens on. (shell: SANDBOX_EGRESS_PORT)
+#       port: 3128
+#       # python3 (3.10+, stdlib only) that runs the proxy. (shell: SANDBOX_EGRESS_PYTHON; edit by
+#       # hand only)
+#       python: python3
+#       # Let the proxy reach private, loopback and link-local addresses (tests only).
+#       allowPrivate: null
 #     sandbox-files:
 #       # Default access One of: none, r, rw.
 #       default: null
@@ -299,87 +304,102 @@
 #       # Largest import pack or export bundle accepted e.g. 200.
 #       maxMB: null
 #     sandbox-podman:
-#       # Container image (build it with npm run sandbox:build). (shell: SANDBOX_IMAGE)
-#       image: localhost/chat-sandbox:latest
-#       # Absolute working folder inside the container. (shell: SANDBOX_WORKDIR)
-#       workdir: /work
-#       # Where /work lives: a named volume, a host folder, or only the container One of: volume,
-#       # bind, image. (shell: SANDBOX_WORKSPACE)
-#       workspace: volume
-#       # podman --memory. (shell: SANDBOX_MEMORY)
+#       # Memory limit per container (podman --memory), e.g. 2g. (shell: SANDBOX_MEMORY)
 #       memory: 2g
-#       # podman --cpus. (shell: SANDBOX_CPUS)
+#       # CPU limit per container (podman --cpus). (shell: SANDBOX_CPUS)
 #       cpus: "2"
-#       # podman --pids-limit. (shell: SANDBOX_PIDS)
+#       # Process limit per container (podman --pids-limit). (shell: SANDBOX_PIDS)
 #       pids: 512
-#       # egress needs the sandbox-egress plugin One of: auto, none, egress. (shell:
-#       # SANDBOX_NETWORK)
-#       network: auto
-#       # Read-only root filesystem (default on). (shell: SANDBOX_READ_ONLY)
-#       readOnly: true
-#       # tmpfs mount spec; empty disables it. (shell: SANDBOX_TMPFS)
-#       tmpfs: /tmp:rw,size=256m
-#       # Empty: the image's USER (shell: SANDBOX_USER)
-#       user: ""
-#       # PID 1: tini (in the image), podman (podman --init) or none. One of: tini, podman, none.
-#       # (shell: SANDBOX_INIT)
-#       init: tini
-#       # Default time limit of one command (ms). (shell: SANDBOX_TIMEOUT_MS)
+#       # Default time limit of one command (ms). A timeout kills the whole container (files stay);
+#       # it restarts on the next call. (shell: SANDBOX_TIMEOUT_MS)
 #       timeoutMs: 60000
 #       # Largest time limit a tool call may ask for (ms). (shell: SANDBOX_MAX_TIMEOUT_MS)
 #       maxTimeoutMs: 600000
-#       # Idle containers are stopped after this long (files are kept). The shell variable
-#       # SANDBOX_IDLE_MIN is in minutes. (shell: SANDBOX_IDLE_MIN)
+#       # Containers idle this long are stopped; files stay and the container restarts when needed.
+#       # The shell variable is in minutes. (shell: SANDBOX_IDLE_MIN)
 #       idleMs: 1800000
+#       # Bytes of stdout and of stderr kept per command; the rest is dropped and the result says
+#       # "truncated". (shell: SANDBOX_MAX_OUTPUT)
+#       maxOutput: 65536
+#       # Largest file the harness reads out of the sandbox (MB), e.g. for the file viewer. (shell:
+#       # SANDBOX_MAX_READ_MB)
+#       maxReadMB: 20
+#       # Commands are refused once the workspace holds more than this (MB). (shell:
+#       # SANDBOX_MAX_DIR_MB)
+#       maxDirMB: 500
+#       # The agent's working folder inside the container (absolute). run_code writes its files
+#       # here. (shell: SANDBOX_WORKDIR)
+#       workdir: /work
+#       # Where the working folder's files live. volume: a named volume per chat (survives container
+#       # restarts). bind: a host folder per chat under the bind folder (browsable; uid mapping must
+#       # allow writes). image: the container's own filesystem (lost when the container stops). One
+#       # of: volume, bind, image. (shell: SANDBOX_WORKSPACE)
+#       workspace: volume
+#       # Host folder for workspace "bind" (one subfolder per chat). (shell: SANDBOX_DIR; edit by
+#       # hand only)
+#       baseDir: <home>/workspaces
+#       # Options appended to the workspace mount, e.g. U (chown to the container user) or Z
+#       # (SELinux relabel, bind). Empty: none for volumes, Z for bind. (shell: SANDBOX_VOLUME_OPTS)
+#       volumeOpts: ""
+#       # List the files each command wrote (download links in tool cards). Costs two extra podman
+#       # exec calls per command and needs GNU find in the image. (shell: SANDBOX_TRACK_FILES)
+#       trackFiles: true
 #       # Host folders whose sub-folders users may mount read-only into a chat's sandbox, at
 #       # <mountDir>/<folder>. Pick the folders per chat in the side pane (Data & repos); nothing
 #       # outside these roots can be mounted. Example: name "datasets", path "~/data/datasets".
 #       mountRoots: []
-#       # Where read-only data folders appear in the sandbox (shell: SANDBOX_MOUNT_DIR)
+#       # Where read-only data folders appear inside the sandbox. (shell: SANDBOX_MOUNT_DIR)
 #       mountDir: /data
 #       # disable: --security-opt label=disable for containers with data folders (host files are
 #       # never relabelled). keep: label them container_file_t yourself One of: disable, keep.
 #       # (shell: SANDBOX_MOUNT_LABEL)
 #       mountLabel: disable
+#       # auto: egress through the allowlist proxy when sandbox-egress is enabled and healthy,
+#       # otherwise no network. egress: required; sandboxes do not start without it. none: never any
+#       # network. There is no open mode. One of: auto, none, egress. (shell: SANDBOX_NETWORK)
+#       network: auto
+#       # podman --network for containers with egress; the firewall then allows only the proxy.
+#       # (shell: SANDBOX_EGRESS_NETWORK)
+#       egressNetwork: pasta
+#       # Host nsenter used to write the firewall into the container's network namespace (must exist
+#       # on the host). (shell: SANDBOX_NSENTER; edit by hand only)
+#       nsenter: nsenter
+#       # Host nft used for that firewall ("nft" if /usr/sbin/nft does not exist). (shell:
+#       # SANDBOX_NFT; edit by hand only)
+#       nft: /usr/sbin/nft
+#       # The podman binary on the host. (shell: SANDBOX_PODMAN; edit by hand only)
+#       podman: podman
+#       # Container image; it must exist locally (nothing is pulled). Build the bundled one with npm
+#       # run sandbox:build. (shell: SANDBOX_IMAGE)
+#       image: localhost/chat-sandbox:latest
+#       # How the container's PID 1 is provided: tini (in the image; the bundled one has it), podman
+#       # (podman --init, for images without tini) or none (plain sleep). One of: tini, podman,
+#       # none. (shell: SANDBOX_INIT)
+#       init: tini
+#       # User inside the container ("uid:gid" or a name). Empty: the image's USER. Under rootless
+#       # Podman, root inside is your own uid on the host, with no capabilities. (shell:
+#       # SANDBOX_USER)
+#       user: ""
+#       # podman --userns. Empty: podman's default. keep-id breaks the egress firewall: leave it
+#       # empty when egress is on. (shell: SANDBOX_USERNS)
+#       userns: ""
+#       # Read-only root filesystem (default on): only the working folder, the tmpfs and added
+#       # volumes are writable. (shell: SANDBOX_READ_ONLY)
+#       readOnly: true
+#       # tmpfs mount (podman --tmpfs syntax); empty disables it. (shell: SANDBOX_TMPFS)
+#       tmpfs: /tmp:rw,size=256m
 #       # One argument per row, e.g. --device=/dev/fuse e.g. --security-opt=no-new-privileges.
 #       # (shell: SANDBOX_RUN_ARGS; edit by hand only)
 #       runArgs: []
 #       # {"KEY": "value"} e.g. {"HF_HOME": "/work/.cache/hf"}.
 #       env: null
-#       # podman executable. (shell: SANDBOX_PODMAN; edit by hand only)
-#       podman: podman
-#       # podman --userns. Empty: podman's default (keep-id breaks the nft lockdown). (shell:
-#       # SANDBOX_USERNS)
-#       userns: ""
-#       # podman --env-file for the container (KEY=value lines). Prefer the env field (the container
-#       # environment in this file). e.g. /path/sandbox.env. (shell: SANDBOX_ENV_FILE; edit by hand
-#       # only)
+#       # podman --env-file for the container (KEY=value lines, see sandbox/sandbox.env.example).
+#       # Prefer the container environment field. e.g. /path/sandbox.env. (shell: SANDBOX_ENV_FILE;
+#       # edit by hand only)
 #       envFile: ""
-#       # Host folder for bind workspaces (one subfolder per chat). (shell: SANDBOX_DIR; edit by
-#       # hand only)
-#       baseDir: <home>/workspaces
-#       # Volume mount options, e.g. U (chown to --user) or Z (SELinux, bind). (shell:
-#       # SANDBOX_VOLUME_OPTS)
-#       volumeOpts: ""
-#       # Workspace size limit (MB). (shell: SANDBOX_MAX_DIR_MB)
-#       maxDirMB: 500
-#       # List files changed by each run (download links in tool cards). (shell:
-#       # SANDBOX_TRACK_FILES)
-#       trackFiles: true
 #       # Terminals for the sandbox console through node-pty when it is installed (npm run
 #       # pty:install). (shell: SANDBOX_PTY)
 #       pty: true
-#       # Bytes of stdout and of stderr kept per command. (shell: SANDBOX_MAX_OUTPUT)
-#       maxOutput: 65536
-#       # Largest file read from the sandbox (MB). (shell: SANDBOX_MAX_READ_MB)
-#       maxReadMB: 20
-#       # podman --network used when egress is on. (shell: SANDBOX_EGRESS_NETWORK)
-#       egressNetwork: pasta
-#       # nsenter executable (locks the container network down to the proxy). (shell:
-#       # SANDBOX_NSENTER; edit by hand only)
-#       nsenter: nsenter
-#       # nft executable used for that lockdown. (shell: SANDBOX_NFT; edit by hand only)
-#       nft: /usr/sbin/nft
 #       build:
 #         # npm run sandbox:build only: base image. A local image is used as-is. (shell:
 #         # SANDBOX_BASE_IMAGE)
