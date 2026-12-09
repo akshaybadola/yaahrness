@@ -145,7 +145,8 @@ export class Kernel {
   readonly tools: Tools
   readonly services = new Map<string, { plugin: string; impl: any; version?: string }>()
   routes: Route[] = []
-  rootHandlers: Array<{ plugin: string; handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown }> = []
+  /** what plugins mounted at "/" (k.http.mountRoot), called in order by the standalone server */
+  rootHandlers: Array<(req: IncomingMessage, res: ServerResponse, next: () => void) => unknown> = []
   contexts: Array<{ plugin: string; [k: string]: any }> = []
   /** { plugin, point, data } */
   contributions: Array<{ plugin: string; point: string; data: any }> = []
@@ -899,7 +900,7 @@ export class Kernel {
           kernel.routes.push(compileRoute(method, full, handler, auth, pluginId))
         },
         /** Serve the web app itself at "/" (standalone server only); needs permission http:root. */
-        mountRoot: (handler: any) => {
+        mountRoot: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown) => {
           gate('http.root')
           note(rec.routes, 'ROOT /')
           reg('root handler', {})
