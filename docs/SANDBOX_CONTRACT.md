@@ -54,6 +54,11 @@ Egress is a request, not a mechanism. The `egress` service owns the allowlist, t
 exposes `proxy()` → `{host, addr, port, env}`. A backend that can confine its sandbox to that proxy does so and reports
 `network:'egress'`; one that cannot reports `network:'none'`. A remote backend can run its own proxy or firewall.
 
+Out of process (a plugin host or process plugin calling the service) only the methods a backend lists in its manifest's
+`serviceMethods.sandbox` are reachable, each with its session checked against the caller's (PLUGIN_CONTRACT.md):
+`sandbox-podman` lists `capabilities`, `health`, `exec`, `spawn`, `pty`, `writeFile`, `readFile`, `listFiles`, `reset`;
+`destroy`, `fork`, `release`, `restartAll`, `hostDir` stay with in-process callers (the kernel's archive/delete hooks).
+
 Backends: `sandbox-podman` (below) and `tests/fixtures/plugins/sandbox-fake` (in memory, used by the contract test). Docker,
 a VM, or a restricted file/command API fit the same contract. A restricted API only limits what the *tool* offers;
 anything that can run python/node can shell out.

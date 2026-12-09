@@ -232,11 +232,25 @@ test('loader: requires missing -> failed; failing setup is rolled back completel
 test('loader: reserved plugin id cannot mount routes; manifest provides must be honoured', async () => {
   const b = await boot()
   try {
-    assert.throws(() => b.kernel.api('sessions').http.route('GET', '/x', () => {}), /reserved/)
-    assert.throws(() => b.kernel.api('p').http.mountRoot(() => {}), /http:root/)
-    const k = b.kernel.api('p1')
+    // undeclared capabilities are denied by default: each API gets a manifest
+    const routes = { manifest: { capabilities: { http: { routes: true } } } }
+    assert.throws(
+      () => b.kernel.api('sessions', routes).http.route('GET', '/x', () => {}),
+      /reserved/,
+    )
+    assert.throws(
+      () => b.kernel.api('p', { manifest: { capabilities: {} } }).http.mountRoot(() => {}),
+      /http:root/,
+    )
+    const provider = {
+      manifest: { provides: ['svc'], capabilities: { tools: { register: ['*'] } } },
+    }
+    const k = b.kernel.api('p1', provider)
     k.services.provide('svc', {})
-    assert.throws(() => b.kernel.api('p2').services.provide('svc', {}), /already provided/)
+    assert.throws(
+      () => b.kernel.api('p2', provider).services.provide('svc', {}),
+      /already provided/,
+    )
     assert.throws(() => k.tools.register({ name: 'bad name', run() {} }), /invalid tool name/)
     assert.throws(() => k.tools.register({ name: 'ok', tier: 'ROOT', run() {} }), /tier/)
   } finally {
@@ -247,7 +261,15 @@ test('loader: reserved plugin id cannot mount routes; manifest provides must be 
 test('subscribers run after persist, errors are contained; ephemeral events are not persisted', async () => {
   const b = await boot()
   try {
-    const k = b.kernel.api('t')
+    const k = b.kernel.api('t', {
+      manifest: {
+        capabilities: {
+          events: { subscribe: ['note'], append: ['note'], emit: ['progress'] },
+          sessions: ['all'],
+          inspect: ['ephemeral'],
+        },
+      },
+    })
     const seen = []
     k.events.on('note', (e) => seen.push(e.payload.n))
     k.events.on('note', () => {

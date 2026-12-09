@@ -71,9 +71,8 @@
         "agent"
       ]
     },
-    "sessions": [
-      "read"
-    ],
+    "sessions": ["read"],
+    "blobs": true,
     "http": {
       "routes": true
     },

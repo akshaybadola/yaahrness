@@ -36,10 +36,8 @@
         "system"
       ]
     },
-    "sessions": [
-      "read",
-      "create"
-    ],
+    "sessions": ["read", "create", "all"],
+    "blobs": true,
     "http": {
       "routes": true,
       "root": true

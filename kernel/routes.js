@@ -7,7 +7,13 @@
  *   POST /api/sessions {"title":"x"}     -> { id }
  *   GET  /api/sessions/<id>/stream       -> server-sent events (persisted + ephemeral)
  */
-import { requestedMounts, normaliseApprovals, refusedMount, expandHome } from './confine.js'
+import {
+  requestedMounts,
+  normaliseApprovals,
+  refusedMount,
+  expandHome,
+  requireLevel,
+} from './confine.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { compileRoute } from './router.js'
@@ -159,6 +165,12 @@ export function coreRoutes(k) {
     sendJson(res, 200, {
       kernel: { version: '1.0.0' },
       authenticated: true,
+      // the enforced floor (docs/SECURITY.md): confine.require level and undeclared-capability policy
+      security: {
+        confineRequire: requireLevel(k),
+        undeclared: k.caps.undeclared,
+        capabilitiesMode: k.caps.mode,
+      },
       plugins: [...k.plugins.values()].map((p) => ({
         id: p.manifest.id,
         version: p.manifest.version,
@@ -189,7 +201,15 @@ export function coreRoutes(k) {
         mode: p.mode || null,
         confinement: confinementOf(k, p),
         ...k.caps.report(params.id, p.manifest),
+        // sessions the user pointed it at through its routes (kernel/session-grants.js)
+        sessionGrants: k.sessionGrants.list(params.id),
       })
+    }),
+    // revoke one: the plugin no longer reaches that session (unless it created or works in it)
+    R('DELETE', '/plugins/:id/session-grants/:session', (req, res, { params }) => {
+      const had = k.sessionGrants.revoke(params.id, params.session)
+      k.invoked.get(params.id)?.delete(params.session)
+      sendJson(res, had ? 200 : 404, { ok: had })
     }),
 
     // recent log lines (newest last): ?level=warn&scope=llm&limit=200; token because lines may name hosts and paths

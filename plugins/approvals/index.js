@@ -91,12 +91,12 @@ export default {
        *
        * @returns {undefined | {allow: string} | {approve: string}}
        */
-      check({ session, spec, kernel }) {
+      check({ session, spec, settingsOf }) {
         if (spec.tier !== 'ACT') {
           return undefined
         } // READ: always runs; APPROVE: the kernel forces approval regardless of policies
         // a provider of "approval-modes" (the guard plugin) decides for the tools it covers
-        if (k.services.optional('approval-modes')?.covers(spec, kernel)) {
+        if (k.services.optional('approval-modes')?.covers(spec, settingsOf)) {
           return undefined
         }
         // the chat's tools mode, from the latest user message (only an actor-"user" event counts)

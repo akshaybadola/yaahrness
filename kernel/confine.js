@@ -18,6 +18,16 @@
  *   bwrap  path of the bwrap binary (default: "bwrap" on PATH)
  *   python false: do not mount a Python plugin's import folders (see interpreterMounts)
  * A manifest with `"confine": "required"` never starts unconfined, whatever the config says.
+ *
+ * `plugins.confine.require` ("off" | "process" | "strict"; default "off") refuses unconfined set-ups:
+ *   process  every process plugin runs under bwrap ("auto" acts as "bwrap"; "none", global or per
+ *            plugin, is refused)
+ *   strict   process, and only the harness's own plugins (<root>/plugins) run in-process, no plugin
+ *            host has `capabilities.exec`, `plugins.trusted` is exactly the harness's plugins folder,
+ *            `capabilities.undeclared` is "deny", `capabilities.mode` "enforce", and
+ *            `plugins.hostPermissions` is not false
+ * Kernel-wide violations stop the start (requireViolations, from loadPlugins before any setup);
+ * a plugin that breaks the rule fails to load (pluginViolation), the others start.
  * A manifest can mount folders named in its own config (`"mounts": {"ro": ["config:roots"]}`):
  * the user picks them in the plugin's settings, the plugin cannot widen them at run time.
  * `"config-dir:<key>"` mounts the folder of a file setting (bind-mounting a single file breaks as
@@ -45,6 +55,104 @@ const SYSTEM_RO = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', 
 
 /** Values of `plugins.confine.mode` and per-plugin overrides. */
 const MODES = new Set(['auto', 'bwrap', 'none'])
+
+/** Values of `plugins.confine.require`, weakest first. */
+const REQUIRE = ['off', 'process', 'strict']
+
+/**
+ * The configured `plugins.confine.require` level.
+ *
+ * @param {object} kernel
+ * @returns {'off'|'process'|'strict'}
+ * @throws {Error} on an unknown value (a typo must not switch the check off)
+ */
+export function requireLevel(kernel) {
+  const v = kernel.config.plugins?.confine?.require ?? 'off'
+  if (!REQUIRE.includes(v)) {
+    throw new Error(`plugins.confine.require: "${v}" is not one of ${REQUIRE.join(', ')}`)
+  }
+  return v
+}
+
+/** The harness's own plugins folder (the only one `strict` lets run in-process). */
+export const ownPluginDir = (kernel) => path.resolve(kernel.root, 'plugins')
+
+/**
+ * Is the plugin one of the harness's own (its folder directly in <root>/plugins)?
+ *
+ * @param {object} kernel
+ * @param {{dir: string}} m  manifest
+ * @returns {boolean}
+ */
+export const isOwnPlugin = (kernel, m) =>
+  Boolean(m.dir) && path.dirname(path.resolve(m.dir)) === ownPluginDir(kernel)
+
+/**
+ * Kernel-wide settings that break `plugins.confine.require` (checked before any plugin loads).
+ *
+ * Example: requireViolations(kernel)
+ *   // ['plugins.confine.mode is "none" (plugins.confine.require: "process")']
+ *
+ * @param {object} kernel
+ * @returns {string[]}  one line per violation (empty: fine)
+ */
+export function requireViolations(kernel) {
+  const level = requireLevel(kernel)
+  if (level === 'off') {
+    return []
+  }
+  const cfg = kernel.config.plugins || {}
+  const at = `(plugins.confine.require: "${level}")`
+  const out = []
+  if (cfg.confine?.mode === 'none') {
+    out.push(`plugins.confine.mode is "none" ${at}`)
+  }
+  if (level !== 'strict') {
+    return out
+  }
+  if (cfg.trusted) {
+    const dirs = cfg.trusted.map((d) => path.resolve(kernel.root, d))
+    if (dirs.length !== 1 || dirs[0] !== ownPluginDir(kernel)) {
+      out.push(
+        `plugins.trusted must be exactly ["plugins"], not ${JSON.stringify(cfg.trusted)} ${at}`,
+      )
+    }
+  }
+  if (kernel.caps.undeclared !== 'deny') {
+    out.push(`capabilities.undeclared is "${kernel.caps.undeclared}", not "deny" ${at}`)
+  }
+  if (kernel.caps.mode !== 'enforce') {
+    out.push(`capabilities.mode is "${kernel.caps.mode}", not "enforce" ${at}`)
+  }
+  if (cfg.hostPermissions === false) {
+    out.push(
+      `plugins.hostPermissions is false (plugin hosts without Node's permission model) ${at}`,
+    )
+  }
+  return out
+}
+
+/**
+ * Why one plugin may not load under `plugins.confine.require: "strict"` (null: it may). Process
+ * plugins are checked when they start (confinement()).
+ *
+ * @param {object} kernel
+ * @param {object} m  manifest with `mode` set (runtimeOf) and operator grants merged
+ * @returns {string|null}
+ */
+export function pluginViolation(kernel, m) {
+  if (requireLevel(kernel) !== 'strict') {
+    return null
+  }
+  const at = '(plugins.confine.require: "strict")'
+  if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
+    return `runs in-process but is not one of the harness's own plugins (${ownPluginDir(kernel)}) ${at}`
+  }
+  if (m.mode?.startsWith('host:') && declared(m, 'exec') === true) {
+    return `has capabilities.exec in a plugin host: its child processes escape Node's permission model ${at}`
+  }
+  return null
+}
 
 /**
  * Find an executable on PATH (absolute and relative paths are returned resolved).
@@ -231,6 +339,15 @@ export async function confinement(kernel, manifest) {
   if (!MODES.has(mode)) {
     throw new Error(`plugins.confine: "${mode}" is not one of auto, bwrap, none`)
   }
+  const level = requireLevel(kernel)
+  if (level !== 'off') {
+    if (mode === 'none') {
+      throw new Error(
+        `plugins.confine says "none" for this plugin but plugins.confine.require is "${level}"`,
+      )
+    }
+    mode = 'bwrap' // "auto" may not fall back to unconfined
+  }
   if (required && mode === 'none') {
     throw new Error(
       `plugin requires confinement ("confine": "required") but plugins.confine says "none"`,
@@ -244,9 +361,12 @@ export async function confinement(kernel, manifest) {
     return { mode: 'bwrap' }
   }
   if (required || mode === 'bwrap') {
-    throw new Error(
-      `cannot confine the plugin and it may not run unconfined (${required ? 'manifest "confine": "required"' : 'plugins.confine is "bwrap"'}): ${p.why}`,
-    )
+    const why = required
+      ? 'manifest "confine": "required"'
+      : level !== 'off'
+        ? `plugins.confine.require is "${level}"`
+        : 'plugins.confine is "bwrap"'
+    throw new Error(`cannot confine the plugin and it may not run unconfined (${why}): ${p.why}`)
   }
   return { mode: 'none', why: p.why }
 }

@@ -1,1 +1,1 @@
-{ "id": "needs-x", "requires": ["nonexistent"], "default": false }
+{ "id": "needs-x", "requires": ["nonexistent"], "default": false, "capabilities": {} }

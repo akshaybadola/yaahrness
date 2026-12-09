@@ -1342,12 +1342,43 @@ aside .links a {
 }
 .pq-card form {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pq-intro {
+  white-space: pre-wrap;
+  margin-bottom: 8px;
+}
+.pq-item {
+  display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
+  align-items: center;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.pq-item + .pq-item {
+  margin-top: 6px;
+}
+.pq-item > .pq-question {
+  flex-basis: 100%;
+  padding: 0;
+}
+.pq-submit {
+  display: flex;
+  gap: 8px;
   align-items: center;
 }
 .pq-choice {
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pq-choice input {
+  margin: 0;
 }
 .pq-other {
   flex: 1;
@@ -1796,4 +1827,21 @@ fieldset.hand-edit {
   padding: 0;
   min-width: 0;
   opacity: 0.7;
+}
+
+/* ---- message timestamps (msgTime in events.js); .msg is a flex row: wrap it below the bubble */
+.msg:has(> .msg-time) {
+  flex-wrap: wrap;
+}
+.msg-time {
+  display: block;
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  padding: 0 4px;
+  opacity: 0.75;
+}
+.msg.user .msg-time {
+  text-align: right;
 }

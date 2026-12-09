@@ -88,9 +88,8 @@
         "sandbox-files.rules"
       ]
     },
-    "sessions": [
-      "read"
-    ],
+    "sessions": ["read"],
+    "blobs": true,
     "http": {
       "routes": true
     },

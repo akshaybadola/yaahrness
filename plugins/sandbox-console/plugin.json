@@ -123,10 +123,7 @@
     ]
   },
   "capabilities": {
-    "sessions": [
-      "read",
-      "create"
-    ],
+    "sessions": ["read", "create", "list"],
     "tools": {
       "register": [
         "sandbox_console_*"

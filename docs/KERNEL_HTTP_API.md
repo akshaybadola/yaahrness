@@ -15,10 +15,11 @@ Browsers sign in with the one-time link the server prints at start (`npm start`,
 ## Core routes
 | route | auth | purpose |
 |---|---|---|
-| `GET /hello` | none | not signed in: `{kernel, authenticated: false, login}` only. Signed in: `{ kernel, authenticated: true, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?, pending?, mounts?, interpreter?}` (SECURITY.md, PLUGIN_PROTOCOL.md) |
+| `GET /hello` | none | not signed in: `{kernel, authenticated: false, login}` only. Signed in: `{ kernel, authenticated: true, security: {confineRequire, undeclared, capabilitiesMode}, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?, pending?, mounts?, interpreter?}` (SECURITY.md, PLUGIN_PROTOCOL.md) |
 | `GET /login?code=` | none | one-time login code (`<expiry>.<nonce>.<hmac>`, signed with the token) → 303 to `/` with the sign-in cookie (`HttpOnly; SameSite=Strict; Path=/api`); 403 page when expired, reused or forged |
 | `POST /logout` | token | clears this browser's cookie |
-| `GET /plugins/:id/capabilities` | token | `{id, mode, declared, used, denied, unused, policy, grants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |
+| `GET /plugins/:id/capabilities` | token | `{id, mode, declared, used, denied, unused, policy, grants, sessionGrants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |
+| `DELETE /plugins/:id/session-grants/:session` | token | revoke a session the user pointed the plugin at (`sessionGrants`); 404 when there was none. The plugin keeps a session it created or wrote to (docs/SECURITY.md) |
 | `GET /logs` | token | recent kernel log lines `{level, file, lines:[{ts, level, scope, text}]}`; `?level=warn&scope=llm&limit=200` |
 | `POST /logs/level` | token | `{level: "debug"\|"info"\|"warn"\|"error"}`: change the log level until restart |
 | `GET /sessions` | token | `{ sessions:[{id,title,created,updated,lastSeq,fork}] }` |

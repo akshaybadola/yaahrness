@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { fold } from '../plugins/ui-web/web/src/events.js'
+import { fold, msgTime } from '../plugins/ui-web/web/src/events.js'
 import { diffLines, hunks } from '../plugins/sandbox-files/ui/diff.js'
 import * as question from '../plugins/notify/ui/question.js'
 
@@ -122,6 +122,47 @@ test('ask_user: multi choice answer as a list; renderer contributed with groupin
       also: ['notify.answer'],
     })
     assert.equal((await b.api('GET', '/assets/notify/question.js')).status, 200)
+  } finally {
+    await b.close()
+  }
+})
+
+test('ask_user: several questions in one form, answered together', async () => {
+  const b = await boot({ plugins: [...P, 'notify'] })
+  try {
+    const s = newSession(b)
+    globalThis.__llm.script.push(
+      tc('q2', 'ask_user', {
+        intro: 'Found two corpora.',
+        questions: [
+          { id: 'pool', question: 'Which pool?', choices: ['a', 'b', 'c'] },
+          { question: 'Stratify on score?', choices: ['yes', 'no'], allow_other: false },
+          { question: 'Anything else?', optional: true },
+          { id: 'obj', question: 'Objects?', choices: [{ label: 'x', description: 'd' }, 'y'], optional: true },
+        ],
+      }),
+      { content: 'thanks' },
+    )
+    await send(b, s, { text: 'ask me', settings: { tools: 'auto' } })
+    const q = await until(() => events(b, s, 'notify.question')[0], 3000, 'question')
+    assert.equal(q.payload.intro, 'Found two corpora.')
+    assert.deepEqual(
+      q.payload.questions.map((x) => x.id),
+      ['pool', 'q2', 'q3', 'obj'],
+    )
+    assert.deepEqual(q.payload.questions[3].choices, ['x', 'y'])
+    assert.equal(q.payload.questions[1].allow_other, false)
+    const post = (payload) =>
+      b.api('POST', `/sessions/${s}/events`, { kind: 'notify.answer', payload })
+    assert.ok((await post({ qid: q.payload.qid, answers: { pool: 1 } })).status >= 400)
+    assert.ok((await post({ qid: q.payload.qid, answers: { pool: 'b', q2: 'yes' } })).status < 300)
+    await finished(b, s)
+    const r = events(b, s, 'tool_result').at(-1).payload
+    assert.deepEqual(r.data.answers, { pool: 'b', q2: 'yes' })
+    assert.equal(
+      r.content,
+      'pool. Which pool?\n→ b\nq2. Stratify on score?\n→ yes\nq3. Anything else?\n→ (no answer)\nobj. Objects?\n→ (no answer)',
+    )
   } finally {
     await b.close()
   }
@@ -242,4 +283,22 @@ test('diff module: line diff and hunks', () => {
     ['@@ -1,6 +1,6 @@', '@@ -23,7 +23,7 @@'],
   )
   assert.deepEqual(diffLines([], ['a']), [['+', 'a']])
+})
+
+test('message timestamps: fold keeps ts; msgTime picks the format by age', () => {
+  const out = fold([
+    { seq: 1, ts: 100, kind: 'user', payload: { text: 'hi' } },
+    { seq: 2, ts: 101, kind: 'assistant', payload: { text: 'yo' } },
+  ])
+  assert.deepEqual(
+    out.map((m) => m.ts),
+    [100, 101],
+  )
+  const now = new Date(2026, 11, 8, 15, 0)
+  const at = (...a) => new Date(...a).getTime() / 1000
+  assert.equal(msgTime(0, now), '')
+  assert.match(msgTime(at(2026, 11, 8, 9, 5), now), /^09.05$/)
+  assert.match(msgTime(at(2026, 11, 6, 9, 5), now), /\S+ 09.05$/)
+  assert.match(msgTime(at(2026, 10, 3, 9, 5), now), /3.*09.05$/)
+  assert.match(msgTime(at(2025, 10, 3, 9, 5), now), /2025/)
 })

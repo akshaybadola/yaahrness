@@ -7,7 +7,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { boot, newSession, until } from './helpers.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { boot, newSession, until, tmp } from './helpers.mjs'
 
 /** Dispatch a tool and return its result payload. */
 const run = (b, s, name, args = {}) =>
@@ -42,6 +44,21 @@ test('declared capabilities: allowed calls pass, undeclared ones throw and are r
   }
 })
 
+/** A plugin folder (in a fresh plugins dir) whose manifest declares no capabilities. */
+function undeclaredPlugin() {
+  const dir = tmp('undecl-')
+  fs.mkdirSync(path.join(dir, 'bare'))
+  fs.writeFileSync(
+    path.join(dir, 'bare/plugin.json'),
+    JSON.stringify({ id: 'bare', version: '1.0.0', default: false }),
+  )
+  fs.writeFileSync(
+    path.join(dir, 'bare/index.js'),
+    `export default (k) => k.events.on('user', () => {})\n`,
+  )
+  return dir
+}
+
 test('mode "warn" allows undeclared use but records it; undeclared plugins follow "undeclared"', async () => {
   const b = await boot({ plugins: ['caps-demo'], config: { capabilities: { mode: 'warn' } } })
   try {
@@ -52,16 +69,36 @@ test('mode "warn" allows undeclared use but records it; undeclared plugins follo
   } finally {
     await b.close()
   }
-  const d = await boot({
-    plugins: ['user-kinds'],
-    config: { capabilities: { undeclared: 'deny' } },
-  })
+  // default "deny": a plugin without a capabilities block fails its load, before any setup
+  const dir = undeclaredPlugin()
+  const trusted = { trusted: [dir] }
+  const d = await boot({ plugins: ['bare'], pluginDirs: [dir], config: { plugins: trusted } })
   try {
-    assert.equal(d.kernel.plugins.get('user-kinds').status, 'failed')
-    assert.match(d.kernel.plugins.get('user-kinds').error, /not declared by user-kinds/)
+    assert.equal(d.kernel.caps.undeclared, 'deny')
+    assert.equal(d.kernel.plugins.get('bare').status, 'failed')
+    assert.match(d.kernel.plugins.get('bare').error, /declares no capabilities/)
   } finally {
     await d.close()
   }
+  // "warn": loads, every use allowed and reported
+  const w = await boot({
+    plugins: ['bare'],
+    pluginDirs: [dir],
+    config: { plugins: trusted, capabilities: { undeclared: 'warn' } },
+  })
+  try {
+    assert.equal(w.kernel.plugins.get('bare').status, 'loaded')
+    const r = await (await w.fetch(`${w.base}/plugins/bare/capabilities`)).json()
+    assert.equal(r.policy, 'undeclared:warn')
+    assert.ok(r.denied.some((x) => x.cap === 'events.subscribe' && x.outcome === 'undeclared'))
+  } finally {
+    await w.close()
+  }
+  // a typo never loosens the checks
+  await assert.rejects(
+    boot({ plugins: [], config: { capabilities: { undeclared: 'dney' } } }),
+    /capabilities.undeclared: "dney"/,
+  )
 })
 
 test('runtime: plugins outside trusted folders run in their own host; config picks the mode', async () => {

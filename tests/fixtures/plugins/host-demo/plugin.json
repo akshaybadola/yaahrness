@@ -5,6 +5,7 @@
   "default": false,
   "optional": { "echo-svc": "^1.0.0" },
   "provides": { "host-demo": "1.0.0" },
+  "serviceMethods": { "host-demo": { "add": {}, "onTick": {} } },
   "capabilities": {
     "events": { "append": ["host-demo.*"], "subscribe": ["host-demo.ping"] },
     "sessions": ["read"],

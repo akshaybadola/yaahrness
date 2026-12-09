@@ -167,14 +167,14 @@ export default {
      * Approval mode of a tool owner.
      *
      * @param {string} owner
-     * @param {object} [kernel]
+     * @param {(owner: string) => any} [settingsOf]  a plugin's effective settings (policy argument)
      * @returns {'allow_all' | 'always_ask' | null}
      */
-    function modeOf(owner, kernel) {
+    function modeOf(owner, settingsOf) {
       let mode = cfg.approvals[owner]
       if (!mode) {
         try {
-          mode = kernel?.effective?.get(owner)?.()?.approvals
+          mode = settingsOf?.(owner)?.approvals
         } catch {
           mode = undefined
         }
@@ -187,10 +187,10 @@ export default {
        * Whether guard decides approvals for this tool (the approvals plugin then abstains).
        *
        * @param {{owner?: string, tier: string}} spec
-       * @param {object} [kernel]
+       * @param {(owner: string) => any} [settingsOf]
        * @returns {boolean}
        */
-      covers: (spec, kernel) => spec.tier === 'ACT' && modeOf(spec.owner, kernel) !== null,
+      covers: (spec, settingsOf) => spec.tier === 'ACT' && modeOf(spec.owner, settingsOf) !== null,
     })
 
     const grants = new Map() // session -> {tools, plugins} remembered in `approval` events
@@ -276,7 +276,7 @@ export default {
        *
        * @returns {undefined | {deny: string} | {allow: string} | {approve: string}}
        */
-      check({ session, spec, kernel }) {
+      check({ session, spec, settingsOf }) {
         const s = status()
         for (const [r, v] of Object.entries(s.resources)) {
           const list = cfg.deny[r]
@@ -298,7 +298,7 @@ export default {
         if (spec.tier !== 'ACT') {
           return undefined
         }
-        const mode = modeOf(spec.owner, kernel)
+        const mode = modeOf(spec.owner, settingsOf)
         if (mode === 'always_ask') {
           // the user's per-session "always allow" (tool or whole plugin) wins over always_ask
           const granted = grantReason(session, spec)

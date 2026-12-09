@@ -161,13 +161,63 @@ function plain(path, v, ctx) {
   if (path === 'log.create' || path === 'log.fork') {
     return v ? { id: v.id, title: v.title, parent: v.parent ?? null } : null
   }
-  if (
-    (path === 'services.get' || path === 'services.optional') &&
-    (typeof v?.spawn === 'function' || typeof v?.pty === 'function')
-  ) {
-    return withRemoteSpawn(v, ctx)
+  if ((path === 'services.get' || path === 'services.optional') && v) {
+    const view = remoteService(ctx.kernel, ctx.caller, ctx.args[0], v)
+    return typeof view.spawn === 'function' || typeof view.pty === 'function'
+      ? withRemoteSpawn(view, ctx)
+      : view
   }
   return v
+}
+
+/**
+ * What an out-of-process plugin sees of a service (review finding G): only the methods the
+ * provider lists in its manifest under `serviceMethods.<name>`, each checking the session it is
+ * bound to against the caller's sessions (kernel.checkSession). Plain values and unlisted
+ * methods (`hostDir`, `destroy`, ...) stay in the kernel. In-process plugins get the service
+ * itself: they share the kernel's memory anyway.
+ *
+ * Provider manifest:
+ *   "serviceMethods": {"sandbox": {"capabilities": {}, "exec": {"session": "0.session"},
+ *                                  "readFile": {"session": 0}}}
+ *   `session`: where the call's session id is: an argument index, or "<index>.<field>" for a
+ *   field of an object argument. A missing value (an optional session) is not checked.
+ *
+ * @param {object} kernel
+ * @param {{id: string, manifest: object}} caller  the calling plugin
+ * @param {string} name  service name
+ * @param {object} impl  the service implementation
+ * @returns {object}  the listed methods, wrapped
+ * @throws {Error} when the provider lists no methods for out-of-process callers
+ */
+export function remoteService(kernel, caller, name, impl) {
+  const provider = kernel.services.get(name)?.plugin
+  const methods = kernel.plugins.get(provider)?.manifest?.serviceMethods?.[name]
+  if (!methods || typeof methods !== 'object') {
+    throw new Error(
+      `service "${name}" offers no methods to out-of-process plugins ` +
+        `(serviceMethods.${name} in the plugin.json of ${provider || 'its provider'})`,
+    )
+  }
+  const out = {}
+  for (const [method, rule] of Object.entries(methods)) {
+    if (typeof impl[method] !== 'function') {
+      continue
+    }
+    const at = rule?.session
+    const [index, field] = at === undefined || at === null ? [] : String(at).split('.')
+    out[method] = (...args) => {
+      if (index !== undefined) {
+        const a = args[Number(index)]
+        const session = field ? a?.[field] : a
+        if (session !== undefined && session !== null && session !== '') {
+          kernel.checkSession(caller.id, caller.manifest, String(session))
+        }
+      }
+      return impl[method](...args)
+    }
+  }
+  return out
 }
 
 /**
@@ -430,21 +480,25 @@ export function kernelMethods({ kernel, resolve }) {
       const owner = parts.slice(0, -1).reduce((o, key) => o[key], k)
       const fn = owner[parts.at(-1)]
       return Promise.resolve(fn(...adapt(p.path, p.args || [], peer, id))).then((v) =>
-        plain(p.path, v, { kernel, pluginId: id }),
+        plain(p.path, v, { kernel, pluginId: id, caller: resolve(p), args: p.args || [] }),
       )
     },
     /** Call a method of a service the plugin may use: `{name, method, args}`. */
     'service.call': async (p) => {
-      const { k } = resolve(p)
+      const r = resolve(p)
       need(p, 'name')
       need(p, 'method')
-      let impl = k.services.get(p.name)
-      if (typeof impl?.[p.method] !== 'function') {
-        throw new Error(`service "${p.name}" has no method "${p.method}"`)
+      // only the methods the provider offers out of process, session-checked (remoteService)
+      let impl = remoteService(kernel, r, p.name, r.k.services.get(p.name))
+      if (typeof impl[p.method] !== 'function') {
+        throw new Error(
+          `service "${p.name}" has no method "${p.method}" for out-of-process plugins ` +
+            `(serviceMethods in its provider's plugin.json)`,
+        )
       }
-      if (p.method === 'spawn') {
+      if (p.method === 'spawn' || p.method === 'pty') {
         // a process cannot cross the pipe: callbacks and a handle instead (withRemoteSpawn)
-        impl = withRemoteSpawn(impl, { kernel, pluginId: resolve(p).id })
+        impl = withRemoteSpawn(impl, { kernel, pluginId: r.id })
       }
       return impl[p.method](...(p.args || []))
     },
@@ -518,6 +572,7 @@ export async function llmComplete(kernel, r, p) {
   if (!p?.session || !Array.isArray(p.messages) || !p.messages.length) {
     throw new Error('llm.complete needs {session, messages:[...]}')
   }
+  kernel.checkSession(r.id, manifest, p.session) // the llm_call event goes into that session
   const llm = kernel.services.get('llm')?.impl
   if (!llm) {
     throw new Error('no plugin provides the "llm" service')

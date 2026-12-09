@@ -10,7 +10,8 @@
  *
  * Where a Node plugin runs is explicit (kernel config `plugins`):
  *   "trusted": ["plugins"]        folders whose Node plugins run in the kernel process by default
- *                                 (default: the harness's own plugins/ folder)
+ *                                 (default: the harness's own plugins/ folder); only plugins
+ *                                 directly in such a folder, not in folders nested deeper
  *   "runtime": {"train-ops": "inproc", "contrib-x": "host:untrusted"}
  *       inproc        imported into the kernel process (full privileges; capability checks only)
  *       host:<group>  run in plugin host <group> (kernel/hosts.js); plugins in a group share it
@@ -29,6 +30,7 @@ import { startProcessPlugin } from './procplugin.js'
 import { env } from './util.js'
 import { depGraph, serviceNames } from './deps.js'
 import { mergeCaps } from './caps.js'
+import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.js'
 import { describeError } from './errors.js'
 import { redact } from './logger.js'
 
@@ -171,7 +173,9 @@ export function runtimeOf(kernel, m) {
   const trusted = (cfg.trusted || [path.join(kernel.root, 'plugins')]).map((d) =>
     path.resolve(kernel.root, d),
   )
-  const inTrusted = trusted.some((d) => path.resolve(m.dir).startsWith(d + path.sep))
+  // exact parent: a repo copied into plugins/ does not bring its own plugins/ folder in with it
+  const parent = path.dirname(path.resolve(m.dir))
+  const inTrusted = trusted.some((d) => parent === d)
   return inTrusted ? 'inproc' : `host:${m.id}`
 }
 
@@ -184,6 +188,16 @@ export function runtimeOf(kernel, m) {
  */
 export async function loadPlugins(kernel) {
   const cfg = kernel.config.plugins || {}
+  const violations = requireViolations(kernel)
+  if (violations.length) {
+    // refuse to start rather than run with a weaker set-up than the operator asked for
+    throw new Error(
+      `refusing to start: the configuration breaks plugins.confine.require\n  ${violations.join('\n  ')}`,
+    )
+  }
+  if (requireLevel(kernel) !== 'off') {
+    kernel.log.info(`plugins.confine.require: "${requireLevel(kernel)}"`)
+  }
   const enabledEnv = env('HARNESS_PLUGINS')
   const enabledList = enabledEnv
     ? enabledEnv
@@ -246,13 +260,31 @@ export async function loadPlugins(kernel) {
       m.grants = grant
       log.info(`operator grant for "${m.id}" applied`, { grant })
     }
+    if (!m.capabilities && kernel.caps.undeclared === 'deny') {
+      m.mode = 'invalid'
+      m.modeError =
+        'declares no capabilities: add a "capabilities" block to plugin.json ({} for none; ' +
+        'docs/PLUGIN_CONTRACT.md) or grant them in plugins.grants (kernel config ' +
+        'capabilities.undeclared is "deny")'
+      continue
+    }
     try {
       m.mode = runtimeOf(kernel, m)
+      const why = pluginViolation(kernel, m)
+      if (why) {
+        throw new Error(why)
+      }
     } catch (e) {
       m.mode = 'invalid'
       m.modeError = e.message
       log.debug('invalid runtime', { id: m.id, error: e.message })
       continue
+    }
+    if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
+      log.warn(
+        `plugin "${m.id}" runs in-process with full kernel privileges but is not in the harness's ` +
+          `plugins/ folder (${m.dir}); set plugins.runtime.${m.id} to "host:${m.id}" to isolate it`,
+      )
     }
     log.debug('plugin runtime', { id: m.id, mode: m.mode, capabilities: m.capabilities })
     if (m.mode.startsWith('host:')) {

@@ -152,21 +152,22 @@
       import { openTerminal, loadXterm } from './term-client.js'
       const BASE = location.pathname.replace(/\/$/, '')
       const $ = (id) => document.getElementById(id)
-      let token = null
       let info = null
       const consoles = new Map() // term -> {kind, view, tab, ...}
 
-      /** Harness write token (GET /api/hello). */
-      async function getToken() {
-        if (!token) {
-          const j = await (await fetch('/api/hello')).json()
-          token = j.token || j.harnessToken || null
+      /**
+       * Signed in? The page uses the browser's sign-in cookie (GET /api/hello says whether it is
+       * there); it never holds the API token. Writes add `x-harness-request: 1` (kernel/auth.js).
+       */
+      async function signedIn() {
+        const j = await (await fetch('/api/hello')).json().catch(() => ({}))
+        if (j.authenticated === false) {
+          throw new Error(j.login || 'not signed in: open the login link printed at start')
         }
-        return token
       }
       /** JSON request to the plugin; throws the server's error. */
       async function api(route, body, method = body ? 'POST' : 'GET') {
-        const headers = { 'x-harness-token': await getToken() }
+        const headers = { 'x-harness-request': '1' }
         if (body) headers['content-type'] = 'application/json'
         const r = await fetch(BASE + route, {
           method,
@@ -404,13 +405,13 @@
 
       async function openExec(target) {
         if (info.method === 'tools') return openBox(`ws-${target}`, target, 'tools')
-        const r = await api('/open', { target, mode: 'exec' })
+        const r = await api(`/open?target=${encodeURIComponent(target)}`, { target, mode: 'exec' })
         if (!r.ok) throw new Error(r.error)
         openBox(r.result.term, target, 'exec').setCwd(r.result.cwd)
       }
 
       async function main() {
-        await getToken()
+        await signedIn()
         info = await api('/info')
         $('method').textContent = {
           pty: '(terminals)',

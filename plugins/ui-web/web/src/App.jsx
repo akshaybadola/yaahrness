@@ -13,7 +13,7 @@ import ConfigEditor from './config/ConfigEditor.jsx'
 import Requests from './Requests.jsx'
 import Toasts from './Toasts.jsx'
 import { setToastAlways, toastAlways } from './toasts.js'
-import { fold, usageStats } from './events.js'
+import { fold, usageStats, msgTime } from './events.js'
 import { useSession } from './session.js'
 
 /** Three bouncing dots: the model is working on a reply. */
@@ -653,6 +653,15 @@ const Message = memo(function Message({
           </>
         )}
       </div>
+      {m.ts && !m.draft && (
+        <time
+          className="msg-time"
+          dateTime={new Date(m.ts * 1000).toISOString()}
+          title={new Date(m.ts * 1000).toLocaleString()}
+        >
+          {msgTime(m.ts)}
+        </time>
+      )}
     </div>
   )
 })

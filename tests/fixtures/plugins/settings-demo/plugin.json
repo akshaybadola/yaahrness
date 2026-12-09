@@ -32,5 +32,6 @@
       { "key": "DEMO_API_KEY", "type": "secret", "group": "Demo" },
       { "key": "DEMO_MODEL", "type": "string", "group": "Demo" }
     ]
-  }
+  },
+  "capabilities": {"http": {"routes": true}}
 }

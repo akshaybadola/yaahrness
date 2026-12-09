@@ -304,9 +304,9 @@ export const BUILTINS = [
       if (!argv.length) {
         const rows = plugins.map(
           (p) =>
-            `| ${p.enabled ? 'on' : 'off'} | ${p.id} | ${cell(p.tools.join(', '))} | ${cell(p.context.join(', '))} |`,
+            `| ${p.enabled ? 'on' : 'off'} | ${p.id} | ${cell(p.tools.join(', '))} |`,
         )
-        return ui.show(['| | plugin | tools | context |', '|---|---|---|---|', ...rows].join('\n'))
+        return ui.show(['| enabled | plugin | tools |', '| :--- | :--- | :--- |', ...rows].join('\n'))
       }
       const [mode, pid] = argv
       if (!['on', 'off'].includes(mode) || !pid) {

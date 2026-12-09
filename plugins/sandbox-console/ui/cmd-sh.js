@@ -13,7 +13,7 @@ export async function run({ rest, api, ui }) {
   if (!api.session) {
     throw new Error("open a chat first: /sh runs in that chat's sandbox")
   }
-  const r = await api.fetch('/api/sandbox-console/sh', {
+  const r = await api.fetch(`/api/sandbox-console/sh?session=${encodeURIComponent(api.session)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ session: api.session, cmd: rest }),

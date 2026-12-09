@@ -7,6 +7,14 @@
   "provides": {
     "notify": "1.0.0"
   },
+  "serviceMethods": {
+    "notify": {
+      "send": { "session": "0.session" },
+      "answer": {},
+      "addSender": {},
+      "session": {}
+    }
+  },
   "default": false,
   "engines": {
     "harness": ">=0.1.0"
@@ -39,10 +47,7 @@
         "notify.answer"
       ]
     },
-    "sessions": [
-      "read",
-      "create"
-    ],
+    "sessions": ["read", "create", "all"],
     "tools": {
       "register": [
         "notify",
@@ -52,6 +57,7 @@
     "contribute": [
       "ui.renderer"
     ],
-    "assets": true
+    "assets": true,
+    "context": true
   }
 }
