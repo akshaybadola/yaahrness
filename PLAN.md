@@ -30,7 +30,7 @@ and try it.
       ported from the textarea; its autocomplete takes over the `/` popup (`commands.js`
       `complete`) and later `@path`.
 - [ ] `/attach <path>`: the composer side of `fs-attach` (blob attachments on a `user` event,
-      `ui.pickFiles`, `composer.attach({files})`). The backend and `web/attach.js` exist.
+      `ui.pickFiles`, `composer.attach({files})`). The backend and `web/attach.ts` exist.
 - [ ] `/pause` / `/resume`: a new `agent-loop.pause` event that stops after the current tool call
       and can continue later (unlike Stop).
 - [ ] `/undo` and `/redo`: undo forks the chat just before the last `user` event and switches to the
