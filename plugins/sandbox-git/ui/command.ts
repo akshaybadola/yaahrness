@@ -5,7 +5,9 @@
  *   /repos        opens the panel
  */
 
+import type { CommandCtx } from '../../../sdk/ui.ts'
+
 /** Open the panel. */
-export function run({ api }) {
+export function run({ api }: CommandCtx): void {
   api.openPanel('sandbox-git', {})
 }

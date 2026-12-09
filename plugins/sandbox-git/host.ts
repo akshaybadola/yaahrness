@@ -13,19 +13,19 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { NAME_RE, checkRelative, insideRoot, parseRoots, unknownRoot } from '../../sdk/roots.ts'
 
-const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/
+export { parseRoots }
 const BRANCH_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/
 
 /**
  * Run a command, resolving with stdout (Buffer). Rejects with stderr in the message.
- *
- * @param {string} cmd
- * @param {string[]} args
- * @param {{cwd?: string, maxBuffer?: number, env?: object}} [opts]
- * @returns {Promise<Buffer>}
  */
-export function run(cmd, args, opts = {}) {
+export function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; maxBuffer?: number; env?: Record<string, string> } = {},
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
       cmd,
@@ -54,65 +54,42 @@ export function run(cmd, args, opts = {}) {
 }
 
 /** `git -C dir ...` returning trimmed text. */
-export const git = async (dir, args, opts) =>
-  String(await run('git', ['-C', dir, ...args], opts)).trim()
-
-/**
- * The configured roots as a Map name -> absolute path (`~` expanded).
- *
- * @param {Array<{name: string, path: string}>|Object<string,string>|undefined} value
- * @returns {Map<string, string>}
- */
-export function parseRoots(value) {
-  const entries = Array.isArray(value)
-    ? value.map((r) => [r.name, r.path])
-    : Object.entries(value || {})
-  const roots = new Map()
-  for (const [name, p] of entries) {
-    if (!NAME_RE.test(String(name)) || typeof p !== 'string' || !p) {
-      throw new Error(`invalid root ${JSON.stringify({ name, path: p })}`)
-    }
-    roots.set(name, path.resolve(p.replace(/^~(?=$|\/)/, os.homedir())))
-  }
-  return roots
-}
+export const git = async (
+  dir: string,
+  args: string[],
+  opts?: { cwd?: string; maxBuffer?: number; env?: Record<string, string> },
+): Promise<string> => String(await run('git', ['-C', dir, ...args], opts)).trim()
 
 /**
  * Resolve `root:rel` to a real host path inside the root (realpath; `..` and symlink escapes are
  * refused). With `{create: true}` a missing last component is allowed (for applying a new repo).
- *
- * @param {Map<string, string>} roots
- * @param {string} root
- * @param {string} rel
- * @param {{create?: boolean}} [opts]
- * @returns {Promise<{host: string, root: string, path: string, exists: boolean}>}
  */
-export async function resolveUnder(roots, root, rel, { create = false } = {}) {
-  if (!roots.has(root)) {
-    throw new Error(
-      `unknown root ${JSON.stringify(root)} (configured: ${[...roots.keys()].join(', ') || 'none'})`,
-    )
+export async function resolveUnder(
+  roots: Map<string, string>,
+  root: unknown,
+  rel: unknown,
+  { create = false }: { create?: boolean } = {},
+): Promise<{ host: string; root: string; path: string; exists: boolean }> {
+  if (typeof root !== 'string' || !roots.has(root)) {
+    throw unknownRoot(roots, root)
   }
   const clean = String(rel ?? '').replace(/\/+$/, '')
-  if (clean.startsWith('/') || clean.includes('\0') || clean.split('/').includes('..')) {
-    throw new Error(`path must be relative to the root, without "..": ${clean}`)
-  }
-  const base = await fs.promises.realpath(roots.get(root))
-  const inside = (p) => p === base || p.startsWith(base + path.sep)
+  checkRelative(clean)
+  const base = await fs.promises.realpath(roots.get(root) as string)
   const want = path.join(base, clean)
   let host
   let exists = true
   try {
     host = await fs.promises.realpath(want)
   } catch (e) {
-    if (!create || e.code !== 'ENOENT') {
+    if (!create || (e as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw new Error(`${root}:${clean} does not exist`)
     }
     const parent = await fs.promises.realpath(path.dirname(want))
     host = path.join(parent, path.basename(want))
     exists = false
   }
-  if (!inside(host)) {
+  if (!insideRoot(base, host)) {
     throw new Error(`${root}:${clean} leaves its root (symlink?)`)
   }
   return { host, root, path: clean, exists }
@@ -120,13 +97,12 @@ export async function resolveUnder(roots, root, rel, { create = false } = {}) {
 
 /**
  * A git repository at `root:rel` (its top level must be that folder).
- *
- * @param {Map<string, string>} roots
- * @param {string} root
- * @param {string} rel
- * @returns {Promise<{host: string, root: string, path: string}>}
  */
-export async function resolveRepo(roots, root, rel) {
+export async function resolveRepo(
+  roots: Map<string, string>,
+  root: unknown,
+  rel: unknown,
+): Promise<{ host: string; root: string; path: string }> {
   const r = await resolveUnder(roots, root, rel)
   let top
   try {
@@ -137,44 +113,46 @@ export async function resolveRepo(roots, root, rel) {
   if (top !== r.host) {
     throw new Error(`${root}:${r.path} is inside the repository ${top}; give its top folder`)
   }
-  return { host: r.host, root, path: r.path }
+  return { host: r.host, root: r.root, path: r.path }
 }
 
 /** Check a sandbox repo folder name. */
-export function checkName(name) {
-  if (!NAME_RE.test(String(name)) || name === '.harness' || name === '.' || name === '..') {
-    throw new Error(`repo name must match ${NAME_RE}: ${name}`)
+export function checkName(name: unknown): string {
+  const n = String(name)
+  if (typeof name !== 'string' || !NAME_RE.test(n) || n === '.harness' || n === '.' || n === '..') {
+    throw new Error(`repo name must match ${NAME_RE}: ${n}`)
   }
-  return name
+  return n
 }
 
 /** Check a branch name (git check-ref-format subset). */
-export function checkBranch(b) {
-  if (!BRANCH_RE.test(String(b)) || b.endsWith('.lock') || b.endsWith('/')) {
-    throw new Error(`invalid branch name: ${b}`)
+export function checkBranch(b: unknown): string {
+  const s = String(b)
+  if (typeof b !== 'string' || !BRANCH_RE.test(s) || s.endsWith('.lock') || s.endsWith('/')) {
+    throw new Error(`invalid branch name: ${s}`)
   }
-  return b
+  return s
 }
 
 /**
  * Pack one branch of a host repo for the sandbox: a fresh `--single-branch` clone (optionally
  * shallow) with no remote and no hooks, as a tar of its `.git`. The sandbox gets history and
  * files of that branch only, never the host's config, hooks, other refs or path.
- *
- * @param {string} host  repo top folder
- * @param {{branch?: string, depth?: number}} opts  branch default: the checked-out one
- * @returns {Promise<{tar: Buffer, base: string, branch: string, shallow: boolean}>}
  */
-export async function packRepo(host, { branch, depth } = {}) {
-  let br = branch
-  if (!br) {
+export async function packRepo(
+  host: string,
+  { branch, depth }: { branch?: unknown; depth?: unknown } = {},
+): Promise<{ tar: Buffer; base: string; branch: string; shallow: boolean }> {
+  let raw: unknown = branch
+  if (!raw) {
     try {
-      br = await git(host, ['symbolic-ref', '--short', 'HEAD'])
+      raw = await git(host, ['symbolic-ref', '--short', 'HEAD'])
     } catch {
       throw new Error('the repository has a detached HEAD; give a branch')
     }
   }
-  checkBranch(br)
+  const br = checkBranch(raw)
+  const d = typeof depth === 'number' && depth > 0 ? Math.floor(depth) : 0
   const base = await git(host, ['rev-parse', '--verify', `refs/heads/${br}^{commit}`]).catch(() => {
     throw new Error(`no branch ${br}`)
   })
@@ -182,8 +160,8 @@ export async function packRepo(host, { branch, depth } = {}) {
   try {
     const dst = path.join(tmp, 'r')
     const args = ['clone', '-q', '--no-local', '--single-branch', '--no-checkout', '--branch', br]
-    if (depth > 0) {
-      args.push('--depth', String(Math.floor(depth)))
+    if (d > 0) {
+      args.push('--depth', String(d))
     }
     await run('git', [...args, '--template=', `file://${host}`, dst])
     await git(dst, ['remote', 'remove', 'origin'])
@@ -192,7 +170,7 @@ export async function packRepo(host, { branch, depth } = {}) {
     const tar = await run('tar', ['-C', path.join(dst, '.git'), '-cf', '-', '.'], {
       maxBuffer: 2 * 1024 * 1024 * 1024,
     })
-    return { tar, base, branch: br, shallow: depth > 0 }
+    return { tar, base, branch: br, shallow: d > 0 }
   } finally {
     await fs.promises.rm(tmp, { recursive: true, force: true })
   }
@@ -201,13 +179,12 @@ export async function packRepo(host, { branch, depth } = {}) {
 /**
  * Bundle of the commits of a branch since `since` (which the sandbox repo already has), for
  * updating an imported repo. Null when there is nothing new.
- *
- * @param {string} host
- * @param {string} branch
- * @param {string} since  commit sha
- * @returns {Promise<{bundle: Buffer, base: string}|null>}
  */
-export async function bundleSince(host, branch, since) {
+export async function bundleSince(
+  host: string,
+  branch: string,
+  since: string,
+): Promise<{ bundle: Buffer; base: string } | null> {
   checkBranch(branch)
   const base = await git(host, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`])
   if (base === since) {
@@ -226,14 +203,13 @@ export async function bundleSince(host, branch, since) {
 /**
  * Fetch an exported bundle into a host repo as a new branch, without touching the working tree
  * or any existing branch. A missing target folder becomes a new repo.
- *
- * @param {string} host  target folder
- * @param {Buffer} bundle  from repo_export (ref refs/harness/export)
- * @param {string} branch  new branch name (must not exist)
- * @param {{create?: boolean}} [opts]
- * @returns {Promise<{head: string, created: boolean}>}
  */
-export async function applyBundle(host, bundle, branch, { create = false } = {}) {
+export async function applyBundle(
+  host: string,
+  bundle: Buffer,
+  branch: string,
+  { create = false }: { create?: boolean } = {},
+): Promise<{ head: string; created: boolean }> {
   checkBranch(branch)
   let created = false
   if (create) {
@@ -245,7 +221,7 @@ export async function applyBundle(host, bundle, branch, { create = false } = {})
   try {
     const file = path.join(tmp, 'x.bundle')
     await fs.promises.writeFile(file, bundle)
-    await git(host, ['bundle', 'verify', '-q', file]).catch((e) => {
+    await git(host, ['bundle', 'verify', '-q', file]).catch((e: Error) => {
       throw new Error(
         `the bundle does not fit this repository (its base commit is missing here?): ${e.message}`,
       )

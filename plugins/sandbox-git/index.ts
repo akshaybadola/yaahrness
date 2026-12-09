@@ -16,6 +16,9 @@
  *   repo_export {"name": "lm_scorer"}   -> event sandbox-git.export {repo, base, head, commits, bundle, patch}
  *   POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}   -> branch agent/<s8>-42 in ~/src/lm_scorer
  */
+import type { ServerResponse } from 'node:http'
+import type { RootsSetting } from '../../sdk/roots.ts'
+import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
 import {
   applyBundle,
   bundleSince,
@@ -25,33 +28,60 @@ import {
   parseRoots,
   resolveRepo,
   resolveUnder,
-} from './host.js'
-import { EXPORT_SH, GIT_ENV, UNPACK_SH, UPDATE_SH, parseExport } from './sandbox.js'
+} from './host.ts'
+import { EXPORT_SH, GIT_ENV, UNPACK_SH, UPDATE_SH, parseExport } from './sandbox.ts'
+
+/** plugins.config["sandbox-git"] */
+interface Config {
+  roots?: RootsSetting
+  maxMB?: number
+  depth?: number
+}
+
+/** `sandbox-git.repo` payload: where a workspace repo came from. */
+interface RepoPayload {
+  name: string
+  root: string
+  path: string
+  branch: string
+  base: string
+  depth: number
+  update: boolean
+  tip?: string
+  unchanged?: boolean
+}
+
+/** Import arguments (tool or UI). */
+interface ImportArgs {
+  root?: unknown
+  path?: unknown
+  name?: unknown
+  branch?: unknown
+  depth?: unknown
+}
 
 /** Send a JSON response. */
-const sendJson = (res, body, status = 200) => {
+const sendJson = (res: ServerResponse, body: unknown, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify(body))
 }
 
 /** Folder name for an imported repo: the last path component. */
-const defaultName = (rel, root) =>
+const defaultName = (rel: string, root: string): string =>
   (rel.split('/').filter(Boolean).pop() || root).replace(/[^A-Za-z0-9._-]/g, '_')
 
 export default {
   /**
    * Plugin entry point: tools, routes, context block.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<Config>) {
     const sandbox = k.services.get('sandbox')
     const roots = parseRoots(k.config.roots)
     let maxBytes = (k.config.maxMB || 200) * 1024 * 1024
     let defaultDepth = k.config.depth || 0
     // depth and maxMB apply live (plugin.json apply: live); roots are baked into the tool
     // description, so changing them needs a restart
-    k.settings.onChange((config) => {
+    k.settings.onChange((config: Config) => {
       maxBytes = (config.maxMB || 200) * 1024 * 1024
       defaultDepth = config.depth || 0
     })
@@ -62,7 +92,12 @@ export default {
     }))
 
     /** Run a script in the sandbox; throws with its stderr unless the exit code is allowed. */
-    const sh = async (session, script, args, { ok = [0], signal } = {}) => {
+    const sh = async (
+      session: string,
+      script: string,
+      args: string[],
+      { ok = [0], signal }: { ok?: Array<number | null>; signal?: AbortSignal | undefined } = {},
+    ) => {
       const r = await sandbox.exec({
         session,
         argv: ['sh', '-c', script, 'sh', ...args],
@@ -81,22 +116,27 @@ export default {
       return r
     }
 
+    /**
+     * Events this plugin wrote (the kernel stamps `origin`; older events have none). Another
+     * plugin's `sandbox-git.*` events must not steer an import base or a host-side apply.
+     */
+    const own = (e: PluginEvent) => e.origin === undefined || e.origin === k.id
     /** Newest `sandbox-git.repo` event of a workspace repo in this session (along its branch). */
-    const repoEvent = (session, name) =>
+    const repoEvent = (session: string, name: string): PluginEvent<RepoPayload> | null =>
       k.log
         .readAll(session)
-        .filter((e) => e.kind === 'sandbox-git.repo' && e.payload.name === name)
+        .filter((e) => e.kind === 'sandbox-git.repo' && own(e) && e.payload.name === name)
         .at(-1) || null
 
     /**
      * Import (or update) a host repo branch into the session's workspace.
-     *
-     * @param {string} session
-     * @param {{root: string, path: string, name?: string, branch?: string, depth?: number}} a
-     * @param {string} actor  'user' (UI) or 'agent' (tool, approved)
-     * @returns {Promise<object>} the logged payload
      */
-    async function importRepo(session, a, actor, signal) {
+    async function importRepo(
+      session: string,
+      a: ImportArgs,
+      actor: string,
+      signal?: AbortSignal,
+    ): Promise<RepoPayload> {
       const repo = await resolveRepo(roots, a.root, a.path ?? '')
       const name = checkName(a.name || defaultName(repo.path, repo.root))
       const prev = repoEvent(session, name)
@@ -107,8 +147,8 @@ export default {
         )
       }
       const exists = (await sh(session, 'test -d "$1/.git"', [name], { ok: [0, 1] })).exitCode === 0
-      let payload
-      if (exists && sameOrigin) {
+      let payload: RepoPayload
+      if (exists && sameOrigin && prev) {
         const branch = checkBranch(a.branch || prev.payload.branch)
         const u = await bundleSince(repo.host, branch, prev.payload.base)
         if (!u) {
@@ -134,7 +174,7 @@ export default {
       } else if (exists) {
         throw new Error(`${name} already exists in the workspace; choose another name`)
       } else {
-        const depth = a.depth ?? defaultDepth
+        const depth = typeof a.depth === 'number' ? a.depth : defaultDepth
         const pack = await packRepo(repo.host, { branch: a.branch, depth })
         if (pack.tar.length > maxBytes) {
           throw new Error(
@@ -160,14 +200,17 @@ export default {
 
     /**
      * Export a workspace repo: commits since its base plus uncommitted changes.
-     *
-     * @returns {Promise<object|null>} the logged event, or null when there is nothing to export
      */
-    async function exportRepo(session, name, actor, signal) {
-      checkName(name)
-      const origin = repoEvent(session, name)?.payload
+    async function exportRepo(
+      session: string,
+      name: unknown,
+      actor: string,
+      signal?: AbortSignal,
+    ): Promise<PluginEvent | null> {
+      const repo = checkName(name)
+      const origin = repoEvent(session, repo)?.payload
       const base = origin?.base || ''
-      const r = await sh(session, EXPORT_SH, [name, base], { ok: [0, 4], signal })
+      const r = await sh(session, EXPORT_SH, [repo, base], { ok: [0, 4], signal })
       if (r.exitCode === 4) {
         return null
       }
@@ -176,7 +219,7 @@ export default {
         const bundle = (await sandbox.readFile(session, '.harness/out.bundle')).data
         const patch = (await sandbox.readFile(session, '.harness/out.patch')).data
         const payload = {
-          repo: name,
+          repo,
           origin: origin ? { root: origin.root, path: origin.path, branch: origin.branch } : null,
           base: base || null,
           ...info,
@@ -213,7 +256,7 @@ export default {
       tier: 'APPROVE',
       timeoutMs: 600_000,
       /** Import, then report what arrived. */
-      async run(args, ctx) {
+      async run(args: ImportArgs, ctx: ToolContext) {
         const p = await importRepo(ctx.session, args, 'agent', ctx.signal)
         if (p.unchanged) {
           return `${p.name}: no new commits on ${p.branch}.`
@@ -237,7 +280,7 @@ export default {
       tier: 'READ',
       timeoutMs: 300_000,
       /** Export and summarise. */
-      async run(args, ctx) {
+      async run(args: { name: string }, ctx: ToolContext) {
         const e = await exportRepo(ctx.session, args.name, 'agent', ctx.signal)
         if (!e) {
           return `${args.name}: nothing to export (no changes since it was imported).`
@@ -255,19 +298,19 @@ export default {
     // POST {root, path, name?, branch?, depth?} -> the sandbox-git.repo payload
     k.http.route('POST', '/sessions/:id/import', async (req, res, { params, json }) => {
       try {
-        sendJson(res, await importRepo(params.id, await json(), 'user'))
+        sendJson(res, await importRepo(params['id'] ?? '', (await json()) || {}, 'user'))
       } catch (e) {
-        sendJson(res, { error: e.message }, 400)
+        sendJson(res, { error: (e as Error).message }, 400)
       }
     })
 
     // POST {name} -> {seq} of the sandbox-git.export event, or {seq: null} when nothing changed
     k.http.route('POST', '/sessions/:id/export', async (req, res, { params, json }) => {
       try {
-        const e = await exportRepo(params.id, (await json()).name, 'user')
+        const e = await exportRepo(params['id'] ?? '', (await json())?.name, 'user')
         sendJson(res, { seq: e?.seq ?? null })
       } catch (e) {
-        sendJson(res, { error: e.message }, 400)
+        sendJson(res, { error: (e as Error).message }, 400)
       }
     })
 
@@ -275,10 +318,11 @@ export default {
     // Target default: where the repo was imported from. A new folder (under a root) becomes a new repo.
     k.http.route('POST', '/sessions/:id/apply', async (req, res, { params, json }) => {
       try {
-        const body = await json()
+        const id = params['id'] ?? ''
+        const body = (await json()) || {}
         const ev = k.log
-          .readAll(params.id)
-          .find((e) => e.seq === body.seq && e.kind === 'sandbox-git.export')
+          .readAll(id)
+          .find((e) => e.seq === body.seq && e.kind === 'sandbox-git.export' && own(e))
         if (!ev) {
           throw new Error(`no sandbox-git.export event #${body.seq} in this session`)
         }
@@ -300,7 +344,7 @@ export default {
         if (target.exists) {
           await resolveRepo(roots, root, target.path)
         }
-        const branch = checkBranch(body.branch || `agent/${params.id.slice(0, 8)}-${ev.seq}`)
+        const branch = checkBranch(body.branch || `agent/${id.slice(0, 8)}-${ev.seq}`)
         const r = await applyBundle(target.host, k.log.blobs.get(p.bundle), branch, {
           create: !target.exists,
         })
@@ -312,18 +356,18 @@ export default {
           head: r.head,
           created: r.created,
         }
-        k.log.append(params.id, 'sandbox-git.applied', out, { actor: 'user' })
+        k.log.append(id, 'sandbox-git.applied', out, { actor: 'user' })
         sendJson(res, out)
       } catch (e) {
-        sendJson(res, { error: e.message }, 400)
+        sendJson(res, { error: (e as Error).message }, 400)
       }
     })
 
     // GET -> {roots: [names], repos: [latest sandbox-git.repo payload per name]}
     k.http.route('GET', '/sessions/:id/repos', async (req, res, { params }) => {
-      const repos = new Map()
-      for (const e of k.log.readAll(params.id)) {
-        if (e.kind === 'sandbox-git.repo') {
+      const repos = new Map<string, RepoPayload>()
+      for (const e of k.log.readAll(params['id'] ?? '')) {
+        if (e.kind === 'sandbox-git.repo' && own(e)) {
           repos.set(e.payload.name, e.payload)
         }
       }
@@ -334,10 +378,10 @@ export default {
       id: 'sandbox-git',
       requiresTools: true,
       /** How changes get back to the user, and the repos imported in this session. */
-      system: (session) => {
-        const repos = new Map()
+      system: (session: string) => {
+        const repos = new Map<string, RepoPayload>()
         for (const e of k.log.readAll(session)) {
-          if (e.kind === 'sandbox-git.repo') {
+          if (e.kind === 'sandbox-git.repo' && own(e)) {
             repos.set(e.payload.name, e.payload)
           }
         }
@@ -355,21 +399,21 @@ export default {
     k.assets('ui')
     k.contribute('ui.renderer', {
       kind: 'sandbox-git.export',
-      module: 'export.js',
+      module: 'export.ts',
       also: ['sandbox-git.applied'],
     })
-    k.contribute('ui.renderer', { kind: 'sandbox-git.repo', module: 'repo.js' })
+    k.contribute('ui.renderer', { kind: 'sandbox-git.repo', module: 'repo.ts' })
     k.contribute('ui.panel', {
       id: 'sandbox-git',
       title: 'Data & repos',
       order: 60,
-      module: 'panel.js',
+      module: 'panel.ts',
       icon: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 6"/></svg>',
     })
     k.contribute('ui.command', {
       name: 'repos',
       help: 'open the Data & repos panel',
-      module: 'command.js',
+      module: 'command.ts',
     })
   },
 }

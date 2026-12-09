@@ -8,7 +8,7 @@
  */
 
 /** Identity for commits the harness makes in the sandbox (the agent's own commits use its config). */
-export const GIT_ENV = {
+export const GIT_ENV: Record<string, string> = {
   GIT_AUTHOR_NAME: 'agent',
   GIT_AUTHOR_EMAIL: 'agent@sandbox',
   GIT_COMMITTER_NAME: 'agent',
@@ -89,25 +89,31 @@ printf '%s\\n%s\\n%s\\n--files--\\n%s\\n--log--\\n%s\\n' "$tip" "$dirty" "$stat"
 
 /**
  * Parse .harness/out.txt written by EXPORT_SH.
- *
- * @param {string} text
- * @returns {{head: string, uncommitted: boolean, stat: string, files: {status: string, path: string}[], commits: {sha: string, subject: string}[]}}
  */
-export function parseExport(text) {
-  const [top, rest = ''] = text.split('\n--files--\n')
+/** What EXPORT_SH reports about an export. */
+export interface ExportInfo {
+  head: string
+  uncommitted: boolean
+  stat: string
+  files: Array<{ status: string; path: string }>
+  commits: Array<{ sha: string; subject: string }>
+}
+
+export function parseExport(text: string): ExportInfo {
+  const [top = '', rest = ''] = text.split('\n--files--\n')
   const [files = '', log = ''] = rest.split('\n--log--\n')
-  const [head, dirty, stat] = top.split('\n')
-  const lines = (s) => s.split('\n').filter(Boolean)
+  const [head = '', dirty, stat] = top.split('\n')
+  const lines = (s: string) => s.split('\n').filter(Boolean)
   return {
     head,
     uncommitted: dirty === '1',
     stat: (stat || '').trim(),
     files: lines(files).map((l) => {
-      const [status, ...p] = l.split('\t')
+      const [status = '', ...p] = l.split('\t')
       return { status, path: p.join(' → ') }
     }),
     commits: lines(log).map((l) => {
-      const [sha, ...s] = l.split('\t')
+      const [sha = '', ...s] = l.split('\t')
       return { sha, subject: s.join('\t') }
     }),
   }

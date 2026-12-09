@@ -183,6 +183,14 @@ test('sandbox-git: shallow import; a repo made in the sandbox applies only to a 
     const ex = await run(b, s, 'repo_export', { name: 'p1' })
     assert.ok(ex.ok, ex.content)
     const seq = events(b, s, 'sandbox-git.export').at(-1).seq
+    // the same export written by another plugin (origin stamped by the kernel) is not applied
+    const real = events(b, s, 'sandbox-git.export').at(-1)
+    const forged = b.kernel.store
+      .open(s)
+      .append('sandbox-git.export', real.payload, { actor: 'user', origin: 'other-plugin' })
+    const fa = await b.api('POST', `/sandbox-git/sessions/${s}/apply`, { seq: forged.seq })
+    assert.equal(fa.status, 400)
+    assert.match(fa.json.error, /no sandbox-git.export event/)
     const ap = await b.api('POST', `/sandbox-git/sessions/${s}/apply`, { seq })
     assert.equal(ap.status, 200, ap.text)
     assert.equal(git(repo, 'log', '-1', '--format=%s', ap.json.branch), 's1')

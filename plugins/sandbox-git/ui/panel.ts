@@ -10,15 +10,22 @@
  *   Repos                                 [src ▾] [folder] [branch] [depth] [Import]
  *     ./proj  src:proj main   [Export]
  */
-import { h, get, post, MONO } from './dom.js'
+import type { Mounted, PanelCtx } from '../../../sdk/ui.ts'
+import { h, get, post, MONO } from './dom.ts'
+
+/** GET /api/sandbox-podman/sessions/:id/mounts */
+interface Mounts {
+  dir: string
+  roots: string[]
+  mounts: Array<{ root: string; path: string; as: string; ok: boolean; error?: string }>
+}
+
+type Ctx = PanelCtx
 
 /**
  * Mount the panel.
- *
- * @param {HTMLElement} host
- * @param {{session: string, api: object}} ctx
  */
-export function mount(host, ctx) {
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const root = h('div', {
     style: 'padding:10px;font-size:13px;display:flex;flex-direction:column;gap:14px',
   })
@@ -28,13 +35,13 @@ export function mount(host, ctx) {
   let msg = ''
 
   /** Show a message under the panel. */
-  const say = (text) => {
+  const say = (text: string) => {
     msg = text
     draw()
   }
 
   /** Section heading with a "Roots…" button opening that plugin's settings. */
-  const head = (title, plugin, tip) =>
+  const head = (title: string, plugin: string, tip: string) =>
     h(
       'div',
       { style: 'display:flex;align-items:center;gap:8px;margin:0 0 6px' },
@@ -53,11 +60,13 @@ export function mount(host, ctx) {
         'Host folders that may be mounted (Settings → sandbox-podman → Data folder roots)',
       ),
     )
-    let m
+    let m: Mounts
     try {
-      m = await get(api, `/api/sandbox-podman/sessions/${session}/mounts`)
+      m = await get<Mounts>(api, `/api/sandbox-podman/sessions/${session}/mounts`)
     } catch (e) {
-      box.append(h('div', { style: 'color:var(--muted,#888)' }, `unavailable: ${e.message}`))
+      box.append(
+        h('div', { style: 'color:var(--muted,#888)' }, `unavailable: ${(e as Error).message}`),
+      )
       return box
     }
     if (!m.roots.length) {
@@ -72,14 +81,14 @@ export function mount(host, ctx) {
       )
       return box
     }
-    const save = async (mounts) => {
+    const save = async (mounts: Array<{ root: string; path: string; as?: string }>) => {
       try {
         await api.postEvent('sandbox-podman.mounts', { mounts })
         say(
           'Data folders changed: the sandbox restarts on its next use (files in the workspace stay).',
         )
       } catch (e) {
-        say(e.message)
+        say((e as Error).message)
       }
     }
     const current = m.mounts.map(({ root: r, path: p, as }) => ({ root: r, path: p, as }))
@@ -110,14 +119,16 @@ export function mount(host, ctx) {
     const browse = async () => {
       try {
         const parent = pathIn.value.includes('/') ? pathIn.value.replace(/\/[^/]*$/, '') : ''
-        const r = await get(
+        const r = await get<{ dirs: string[] }>(
           api,
           `/api/sandbox-podman/roots/${encodeURIComponent(rootSel.value)}?path=${encodeURIComponent(parent)}`,
         )
         dl.replaceChildren(
           ...r.dirs.map((d) => h('option', { value: parent ? `${parent}/${d}` : d })),
         )
-      } catch {}
+      } catch {
+        // ignore: no suggestions; the folder can still be typed
+      }
     }
     pathIn.addEventListener('focus', browse)
     pathIn.addEventListener('input', () => pathIn.value.endsWith('/') && browse())
@@ -157,7 +168,9 @@ export function mount(host, ctx) {
     try {
       r = await get(api, `/api/sandbox-git/sessions/${session}/repos`)
     } catch (e) {
-      box.append(h('div', { style: 'color:var(--muted,#888)' }, `unavailable: ${e.message}`))
+      box.append(
+        h('div', { style: 'color:var(--muted,#888)' }, `unavailable: ${(e as Error).message}`),
+      )
       return box
     }
     for (const x of r.repos) {
@@ -180,7 +193,7 @@ export function mount(host, ctx) {
                   })
                   say(u.unchanged ? 'No new commits.' : `Fetched: ${u.tip}`)
                 } catch (e) {
-                  say(e.message)
+                  say((e as Error).message)
                 }
               },
             },
@@ -200,7 +213,7 @@ export function mount(host, ctx) {
                       : 'Exported: see the chat to review and apply.',
                   )
                 } catch (e) {
-                  say(e.message)
+                  say((e as Error).message)
                 }
               },
             },
@@ -221,7 +234,7 @@ export function mount(host, ctx) {
       )
       return box
     }
-    const rootSel = h('select', {}, ...r.roots.map((x) => h('option', { value: x }, x)))
+    const rootSel = h('select', {}, ...r.roots.map((x: string) => h('option', { value: x }, x)))
     const pathIn = h('input', { size: 16, placeholder: 'repo folder' })
     const branchIn = h('input', { size: 10, placeholder: 'branch' })
     const depthIn = h('input', { size: 4, type: 'number', min: 0, placeholder: 'depth' })
@@ -239,7 +252,7 @@ export function mount(host, ctx) {
             })
             say(`Imported as ./${p.name}`)
           } catch (e) {
-            say(e.message)
+            say((e as Error).message)
           }
           go.disabled = false
         },
@@ -283,10 +296,10 @@ export function mount(host, ctx) {
     )
   }
 
-  draw()
+  void draw()
   return {
     /** Props or chat changed. */
-    update(c) {
+    update(c: Ctx) {
       session = c.session
       api = c.api
       draw()

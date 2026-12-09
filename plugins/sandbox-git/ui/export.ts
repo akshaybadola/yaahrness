@@ -8,20 +8,45 @@
  *   [Show patch] [⬇ .patch] [⬇ .bundle]   Apply to: src:proj  as branch [agent/mx2o-42] [Apply]
  *   ✓ applied to src:proj as agent/mx2o-42 (3f2a1c9)
  */
-import { h, post, MONO } from './dom.js'
+import type { Mounted, RendererCtx, UiEvent } from '../../../sdk/ui.ts'
+import { h, post, MONO } from './dom.ts'
+
+/** `sandbox-git.export` payload. */
+interface Export {
+  repo: string
+  origin: { root: string; path: string; branch: string } | null
+  base: string | null
+  head: string
+  uncommitted: boolean
+  stat: string
+  files: Array<{ status: string; path: string }>
+  commits: Array<{ sha: string; subject: string }>
+  bundle: string
+  patch: string
+}
+
+/** `sandbox-git.applied` payload. */
+interface Applied {
+  seq: number
+  root: string
+  path: string
+  branch: string
+  head: string
+  created: boolean
+}
+
+type Ctx = RendererCtx<Export>
 
 /** Group applied events with their export. */
-export const foldKey = (e) => (e.kind === 'sandbox-git.export' ? e.seq : e.payload?.seq)
+export const foldKey = (e: UiEvent): unknown =>
+  e.kind === 'sandbox-git.export' ? e.seq : e.payload?.seq
 
 const MAX_LINES = 3000
 
 /**
  * Colour a unified diff (format-patch output) line by line.
- *
- * @param {string} text
- * @returns {HTMLElement}
  */
-function patchView(text) {
+function patchView(text: string) {
   const pre = h('pre', {
     style: `${MONO};max-height:420px;overflow:auto;margin:6px 0;padding:6px;background:var(--code-bg,rgba(127,127,127,.08));border-radius:6px`,
   })
@@ -51,17 +76,14 @@ function patchView(text) {
 
 /**
  * Mount the block.
- *
- * @param {HTMLElement} host
- * @param {{event: object, related: object[], session: string, api: object}} ctx
  */
-export function mount(host, ctx) {
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const root = h('div', {
     style:
       'border:1px solid var(--border,#ddd);border-radius:8px;padding:8px 10px;margin:4px 0;font-size:13px',
   })
   host.append(root)
-  let patchText = null
+  let patchText: string | null = null
   let showPatch = false
   let busy = false
   let error = ''
@@ -71,7 +93,7 @@ export function mount(host, ctx) {
   function render() {
     const { event, related = [], api, session } = cur
     const p = event.payload
-    const applied = related.filter((e) => e.kind === 'sandbox-git.applied')
+    const applied = related.filter((e): e is UiEvent<Applied> => e.kind === 'sandbox-git.applied')
     root.replaceChildren()
     const what = `${p.commits.length} commit${p.commits.length === 1 ? '' : 's'}${p.uncommitted ? ' + uncommitted' : ''}`
     root.append(
@@ -150,7 +172,10 @@ export function mount(host, ctx) {
     })
     const rootIn = h('input', { size: 8, placeholder: 'root', value: p.origin?.root ?? '' })
     const pathIn = h('input', { size: 18, placeholder: 'folder', value: p.origin?.path ?? '' })
-    const branchIn = h('input', { size: 18, value: `agent/${session.slice(0, 8)}-${event.seq}` })
+    const branchIn = h('input', {
+      size: 18,
+      value: `agent/${(session || '').slice(0, 8)}-${event.seq}`,
+    })
     form.append(
       'Apply to my machine:',
       rootIn,
@@ -173,7 +198,7 @@ export function mount(host, ctx) {
           branch: branchIn.value.trim(),
         })
       } catch (e) {
-        error = e.message
+        error = (e as Error).message
       }
       busy = false
       render()
@@ -196,7 +221,7 @@ export function mount(host, ctx) {
   render()
   return {
     /** New related events (applied). */
-    update(c) {
+    update(c: Ctx) {
       cur = c
       render()
     },

@@ -4,30 +4,36 @@
  * Example:
  *   h('button', { class: 'x', onclick: go }, 'Apply')
  */
+import type { UiApi } from '../../../sdk/ui.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON from the plugin's own routes */
+
+/** Attributes: `on*` keys are listeners, `style` a cssText string; null/undefined/false are skipped. */
+type Attrs = Record<string, unknown>
+type Kid = Node | string | null | undefined | false
 
 /**
  * Create an element with attributes / event handlers and children.
- *
- * @param {string} tag
- * @param {object} [attrs]  `on*` keys become listeners, `style` a cssText string
- * @param {...(Node|string|null|false)} kids
- * @returns {HTMLElement}
  */
-export function h(tag, attrs = {}, ...kids) {
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Attrs | null = {},
+  ...kids: Array<Kid | Kid[]>
+): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag)
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === undefined || v === null || v === false) {
       continue
     }
     if (k.startsWith('on')) {
-      el.addEventListener(k.slice(2), v)
+      el.addEventListener(k.slice(2), v as EventListener)
     } else if (k === 'style') {
-      el.style.cssText = v
+      el.style.cssText = String(v)
     } else {
-      el.setAttribute(k, v === true ? '' : v)
+      el.setAttribute(k, v === true ? '' : String(v))
     }
   }
-  for (const kid of kids.flat()) {
+  for (const kid of kids.flat() as Kid[]) {
     if (kid !== null && kid !== undefined && kid !== false) {
       el.append(kid)
     }
@@ -36,7 +42,7 @@ export function h(tag, attrs = {}, ...kids) {
 }
 
 /** POST JSON to a route with the API token; resolves the parsed body, throws its `error`. */
-export async function post(api, path, body) {
+export async function post<T = any>(api: UiApi, path: string, body: unknown): Promise<T> {
   const r = await api.fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -50,7 +56,7 @@ export async function post(api, path, body) {
 }
 
 /** GET JSON with the API token. */
-export async function get(api, path) {
+export async function get<T = any>(api: UiApi, path: string): Promise<T> {
   const r = await api.fetch(path)
   const j = await r.json().catch(() => ({}))
   if (!r.ok || j.error) {
