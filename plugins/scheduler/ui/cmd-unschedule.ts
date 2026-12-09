@@ -5,10 +5,11 @@
  *   /unschedule j-1a2b3c4d
  *   /unschedule all
  */
-import { call } from './common.js'
+import type { CommandCtx, Completion } from '../../../sdk/ui.ts'
+import { call } from './common.ts'
 
 /** Cancel the job(s). */
-export async function run({ argv, api, ui }) {
+export async function run({ argv, api, ui }: CommandCtx): Promise<void> {
   const id = argv[0]
   if (!id) {
     throw new Error('give a job id (Tab lists them) or all')
@@ -17,7 +18,7 @@ export async function run({ argv, api, ui }) {
   const ids =
     id === 'all'
       ? (await call(api, 'GET', `/jobs?session=${encodeURIComponent(session || '')}`)).jobs.map(
-          (j) => j.id,
+          (j: any) => j.id,
         )
       : [id]
   for (const x of ids) {
@@ -27,14 +28,14 @@ export async function run({ argv, api, ui }) {
 }
 
 /** Complete this chat's job ids. */
-export async function complete({ argv, api, ui }) {
+export async function complete({ argv, api, ui }: CommandCtx): Promise<Completion[]> {
   if (argv.length > 1 || !ui.session()) {
     return []
   }
-  const { jobs } = await call(api, 'GET', `/jobs?session=${encodeURIComponent(ui.session())}`)
+  const { jobs } = await call(api, 'GET', `/jobs?session=${encodeURIComponent(ui.session() ?? '')}`)
   const typed = argv[0] || ''
   return [
-    ...jobs.map((j) => ({
+    ...jobs.map((j: any) => ({
       value: j.id,
       help: `${j.schedule}: ${j.action.text?.slice(0, 50) || j.action.name || j.action.type}`,
     })),

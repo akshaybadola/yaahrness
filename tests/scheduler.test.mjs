@@ -19,8 +19,8 @@ import {
   parseDuration,
   parseWhen,
   upcoming,
-} from '../plugins/scheduler/schedule.js'
-import { parseArgs } from '../plugins/scheduler/ui/common.js'
+} from '../plugins/scheduler/schedule.ts'
+import { parseArgs } from '../plugins/scheduler/ui/common.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals', 'scheduler']
 const H = 3600e3

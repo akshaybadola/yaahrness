@@ -15,23 +15,36 @@
  */
 import { Cron } from 'croner'
 
-const UNIT = { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3, w: 7 * 86400e3 }
+/** A parsed schedule. */
+export type When =
+  | { type: 'once'; at: number }
+  | { type: 'every'; everyMs: number; anchor: number }
+  | { type: 'cron'; cron: string; tz: string | null }
+
+/** What decide() needs of a job. */
+export interface DueJob {
+  when: When
+  next: number
+  missed: 'once' | 'skip'
+  maxLateMs?: number | null
+  until?: number | null
+}
+
+const UNIT: Record<string, number> = { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3, w: 7 * 86400e3 }
 
 /**
  * Parse a duration like `90s`, `10m`, `1h30m`, `2d`, `1w`.
  *
- * @param {string} text
- * @returns {number} milliseconds
  * @throws {Error} when it is not a duration
  */
-export function parseDuration(text) {
+export function parseDuration(text: unknown): number {
   const t = String(text).trim().toLowerCase()
   if (!/^(\d+(\.\d+)?[smhdw])+$/.test(t)) {
     throw new Error(`not a duration: "${text}" (use e.g. 90s, 10m, 1h30m, 2d)`)
   }
   let ms = 0
   for (const [, n, u] of t.matchAll(/(\d+(?:\.\d+)?)([smhdw])/g)) {
-    ms += Number(n) * UNIT[u]
+    ms += Number(n) * (UNIT[u as string] as number)
   }
   if (!(ms > 0)) {
     throw new Error(`duration must be positive: "${text}"`)
@@ -40,7 +53,8 @@ export function parseDuration(text) {
 }
 
 /** A croner instance that never starts a timer of its own. */
-const cron = (pattern, tz) => new Cron(pattern, { timezone: tz || undefined, paused: true })
+const cron = (pattern: string, tz: string | null | undefined) =>
+  new Cron(pattern, { ...(tz ? { timezone: tz } : {}), paused: true })
 
 /**
  * Parse a schedule.
@@ -54,43 +68,49 @@ const cron = (pattern, tz) => new Cron(pattern, { timezone: tz || undefined, pau
  * | `daily 09:00`, `weekdays 09:00` | repeating, shorthand for cron |
  * | `cron 0 9 * * 1-5` | repeating, cron in `tz` |
  *
- * @param {string} text
- * @param {{now: number, tz?: string}} opts
- * @returns {{type: string} & object}
  * @throws {Error} with a message that says what is accepted
  */
-export function parseWhen(text, { now, tz }) {
+export function parseWhen(
+  text: unknown,
+  { now, tz }: { now: number; tz?: string | null | undefined },
+): When {
   const t = String(text || '')
     .trim()
     .replace(/\s+/g, ' ')
-  let m
+  // each pattern's groups are fixed: g(i) is set whenever the pattern matched
+  let m: RegExpExecArray | null
+  const g = (i: number) => (m as RegExpExecArray)[i] as string
   if ((m = /^in (\S+)$/i.exec(t))) {
-    return { type: 'once', at: now + parseDuration(m[1]) }
+    return { type: 'once', at: now + parseDuration(g(1)) }
   }
   if ((m = /^every (\S+)$/i.exec(t))) {
-    const everyMs = parseDuration(m[1])
+    const everyMs = parseDuration(g(1))
     return { type: 'every', everyMs, anchor: now }
   }
   if ((m = /^(daily|weekdays)(?: at)? (\d{1,2}):(\d{2})$/i.exec(t))) {
-    const days = m[1].toLowerCase() === 'daily' ? '*' : '1-5'
-    return checkCron(`${Number(m[3])} ${Number(m[2])} * * ${days}`, tz)
+    const days = g(1).toLowerCase() === 'daily' ? '*' : '1-5'
+    return checkCron(`${Number(g(3))} ${Number(g(2))} * * ${days}`, tz)
   }
   if ((m = /^cron (.+)$/i.exec(t))) {
-    return checkCron(m[1].replace(/^["']|["']$/g, ''), tz)
+    return checkCron(g(1).replace(/^["']|["']$/g, ''), tz)
   }
   if ((m = /^at (\d{1,2}):(\d{2})$/i.exec(t))) {
-    const at = cron(`${Number(m[2])} ${Number(m[1])} * * *`, tz).nextRun(new Date(now))
+    const at = cron(`${Number(g(2))} ${Number(g(1))} * * *`, tz).nextRun(new Date(now))
+    if (!at) {
+      throw new Error(`no next ${g(1)}:${g(2)}`)
+    }
     return { type: 'once', at: at.getTime() }
   }
   if (
     (m = /^at (\d{4}-\d{2}-\d{2})[ T](\d{1,2}:\d{2}(?::\d{2})?)(Z|[+-]\d{2}:?\d{2})?$/i.exec(t))
   ) {
-    const [hh, mm, ss = '00'] = m[2].split(':')
-    const iso = `${m[1]}T${hh.padStart(2, '0')}:${mm}:${ss}${m[3] || ''}`
+    const [hh = '', mm = '', ss = '00'] = g(2).split(':')
+    const zone = m[3]
+    const iso = `${g(1)}T${hh.padStart(2, '0')}:${mm}:${ss}${zone || ''}`
     let at
     try {
       // croner reads a local ISO time in `tz`; it has no next run once the time has passed
-      at = m[3] ? new Date(iso) : cron(iso, tz).nextRun(new Date(now - 1))
+      at = zone ? new Date(iso) : cron(iso, tz).nextRun(new Date(now - 1))
     } catch {
       throw new Error(`not a date: "${t.slice(3)}"`)
     }
@@ -109,25 +129,20 @@ export function parseWhen(text, { now, tz }) {
 }
 
 /** A validated cron `when`. */
-function checkCron(pattern, tz) {
+function checkCron(pattern: string, tz: string | null | undefined): When {
   try {
     cron(pattern, tz)
   } catch (e) {
-    throw new Error(`bad cron "${pattern}": ${e.message}`)
+    throw new Error(`bad cron "${pattern}": ${(e as Error).message}`)
   }
   return { type: 'cron', cron: pattern, tz: tz || null }
 }
 
 /**
  * The first run strictly after `t`, or null (a one-off that has passed, or past `until`).
- *
- * @param {object} when
- * @param {number} t  epoch ms
- * @param {number} [until]  epoch ms: no run after it
- * @returns {number|null}
  */
-export function nextAfter(when, t, until) {
-  let next = null
+export function nextAfter(when: When, t: number, until?: number | null): number | null {
+  let next: number | null = null
   if (when.type === 'once') {
     next = when.at > t ? when.at : null
   } else if (when.type === 'every') {
@@ -141,15 +156,9 @@ export function nextAfter(when, t, until) {
 
 /**
  * The next `n` runs after `t`.
- *
- * @param {object} when
- * @param {number} t
- * @param {number} [n]
- * @param {number} [until]
- * @returns {number[]}
  */
-export function upcoming(when, t, n = 3, until) {
-  const out = []
+export function upcoming(when: When, t: number, n = 3, until?: number | null): number[] {
+  const out: number[] = []
   let cur = t
   while (out.length < n) {
     const next = nextAfter(when, cur, until)
@@ -164,13 +173,8 @@ export function upcoming(when, t, n = 3, until) {
 
 /**
  * How many runs fall in [from, to] (both included). Capped at 10 000.
- *
- * @param {object} when
- * @param {number} from
- * @param {number} to
- * @returns {number}
  */
-export function countBetween(when, from, to) {
+export function countBetween(when: When, from: number, to: number): number {
   if (to < from) {
     return 0
   }
@@ -178,7 +182,7 @@ export function countBetween(when, from, to) {
     return when.at >= from && when.at <= to ? 1 : 0
   }
   if (when.type === 'every') {
-    const first = nextAfter(when, from - 1)
+    const first = nextAfter(when, from - 1) as number // "every" always has a next run
     return first > to ? 0 : Math.floor((to - first) / when.everyMs) + 1
   }
   let n = 0
@@ -202,30 +206,31 @@ export function countBetween(when, from, to) {
  *   - `once`: one `catchup` run now (never more than one), unless `job.maxLateMs` is set and passed
  *   - `skip`: no run, the missed runs are logged
  * Either way `next` is the first run after now, so a job never fires several times in a row.
- *
- * @param {{when: object, next: number, missed: 'once'|'skip', maxLateMs?: number, until?: number}} job
- * @param {number} now
- * @param {{graceMs: number}} opts
- * @returns {{action: 'run'|'catchup'|'skip', lateMs: number, missed: number, next: number|null}}
  */
-export function decide(job, now, { graceMs }) {
+export function decide(
+  job: DueJob,
+  now: number,
+  { graceMs }: { graceMs: number },
+): { action: 'run' | 'catchup' | 'skip'; lateMs: number; missed: number; next: number | null } {
   const lateMs = Math.max(0, now - job.next)
   const missed = Math.max(1, countBetween(job.when, job.next, now))
   const next = nextAfter(job.when, now, job.until ?? undefined)
   if (lateMs <= graceMs) {
-    return { action: 'run', lateMs, missed, next }
+    return { action: 'run' as const, lateMs, missed, next }
   }
   const tooLate = job.maxLateMs != null && lateMs > job.maxLateMs
-  return { action: job.missed === 'once' && !tooLate ? 'catchup' : 'skip', lateMs, missed, next }
+  return {
+    action: job.missed === 'once' && !tooLate ? ('catchup' as const) : ('skip' as const),
+    lateMs,
+    missed,
+    next,
+  }
 }
 
 /**
  * A short human duration: 45s, 12m, 3h 5m, 2d 4h.
- *
- * @param {number} ms
- * @returns {string}
  */
-export function fmtDuration(ms) {
+export function fmtDuration(ms: number): string {
   const s = Math.round(ms / 1000)
   if (s < 60) {
     return `${s}s`
@@ -243,15 +248,11 @@ export function fmtDuration(ms) {
 
 /**
  * A time in a zone, e.g. "2026-12-05 09:00 (Asia/Calcutta)".
- *
- * @param {number} t
- * @param {string} [tz]
- * @returns {string}
  */
-export function fmtTime(t, tz) {
+export function fmtTime(t: number, tz?: string | null): string {
   const d = new Date(t)
   try {
-    const s = d.toLocaleString('sv-SE', { timeZone: tz || undefined, hour12: false })
+    const s = d.toLocaleString('sv-SE', { ...(tz ? { timeZone: tz } : {}), hour12: false })
     return `${s.slice(0, 16)}${tz ? ` (${tz})` : ''}`
   } catch {
     return d.toISOString()
@@ -259,7 +260,7 @@ export function fmtTime(t, tz) {
 }
 
 /** Describe a `when` in words, for lists and approval cards. */
-export function describeWhen(when) {
+export function describeWhen(when: When): string {
   if (when.type === 'once') {
     return 'once'
   }

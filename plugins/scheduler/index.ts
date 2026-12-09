@@ -23,8 +23,59 @@ import {
   parseDuration,
   parseWhen,
   upcoming,
-} from './schedule.js'
-import { USAGE } from './ui/usage.js'
+} from './schedule.ts'
+import type { When } from './schedule.ts'
+import { USAGE } from './ui/usage.ts'
+import type { ServerResponse } from 'node:http'
+import type { SchedulerAction, SchedulerService } from '../../sdk/services.ts'
+import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- job requests and actions come as JSON from
+   routes, tools and jobs.json; build() and buildAction() check them */
+
+/** plugins.config.scheduler */
+interface SchedulerConfig {
+  graceSeconds?: number
+  maxJobsPerSession?: number
+  minIntervalSeconds?: number
+  maxChain?: number
+  startupDelaySeconds?: number
+  keepRemoved?: number
+  timezone?: string
+}
+
+/** A stored job (jobs.json). */
+interface Job {
+  id: string
+  session: string
+  spec: string
+  when: When
+  tz: string
+  /** {type: 'prompt'|'wake'|'tool'|'plugin', ...} (buildAction) */
+  action: any
+  createdBy: 'user' | 'agent'
+  createdAt: number
+  next: number | null
+  runs: number
+  maxRuns: number | null
+  until: number | null
+  ifBusy: 'queue' | 'skip'
+  missed: 'once' | 'skip'
+  maxLateMs: number | null
+  /** `wait` | `deny` | `{timeout: seconds}` */
+  onApproval: OnApproval
+  /** why it is paused ('user', 'unavailable', …) */
+  paused: string | null
+  /** when it last ran (epoch ms) */
+  last: number | null
+  depth: number
+  [k: string]: unknown
+}
+
+type OnApproval = 'wait' | 'deny' | { timeout: number }
+
+/** A run of a job: its number (1, 2, …). */
+type Run = number
 
 const MAX_TIMER = 2 ** 31 - 1 // setTimeout fires at once for longer delays
 const ACTIONS = ['prompt', 'wake', 'tool', 'plugin']
@@ -33,12 +84,8 @@ const TOOLS_MODES = ['chat', 'ask', 'off']
 /**
  * Send a JSON response. Own helper, no harness import: the plugin also runs from a folder outside
  * the harness and in a plugin host, whose response object has writeHead and end.
- *
- * @param {object} res
- * @param {number} status
- * @param {any} body
  */
-function sendJson(res, status, body) {
+function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify(body))
 }
@@ -48,10 +95,8 @@ export default {
    * Plugin entry point. Async-safe: every `k` call and service method is awaited, so the same code
    * runs in-process and in a plugin host (where they return Promises and `log.open` and
    * `events.onEphemeral` do not exist).
-   *
-   * @param {object} k  kernel API object
    */
-  async setup(k) {
+  async setup(k: PluginApi<SchedulerConfig>) {
     const cfg = {
       graceSeconds: 300,
       maxJobsPerSession: 20,
@@ -67,22 +112,22 @@ export default {
     const notify = await k.services.optional('notify')
     const file = path.join(k.dataDir, 'jobs.json')
     const state = load()
-    const actions = new Map() // plugin actions: name -> {describe, run}
-    const active = new Map() // session -> {job, run}: a scheduled prompt/wake run in progress
-    const toolCalls = new Map() // call id -> {job, run, ctl}: a scheduled tool call in progress
-    const waiting = new Map() // call id -> timeout handle (onApproval: {timeout})
-    let timer = null
+    const actions = new Map<string, Required<SchedulerAction>>() // plugin actions: name -> {describe, run}
+    const active = new Map<string, { job: Job; run: Run }>() // session -> a scheduled prompt/wake run in progress
+    const toolCalls = new Map<string, { job: Job; run: Run; ctl?: AbortController }>() // call id -> a scheduled tool call
+    const waiting = new Map<string, ReturnType<typeof setTimeout>>() // call id -> timeout (onApproval: {timeout})
+    let timer: ReturnType<typeof setTimeout> | null = null
     let started = false
 
     // ---------------------------------------------------------------- persistence
 
     /** Read jobs.json ({jobs, removed}); a broken file is kept aside, not overwritten. */
-    function load() {
+    function load(): { jobs: Job[]; removed: Array<Record<string, unknown>> } {
       try {
         const s = JSON.parse(fs.readFileSync(file, 'utf8'))
         return { jobs: s.jobs || [], removed: s.removed || [] }
       } catch (e) {
-        if (e.code !== 'ENOENT') {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
           const aside = `${file}.broken-${Date.now()}`
           fs.renameSync(file, aside)
           k.logger.error(`scheduler: jobs.json unreadable, moved to ${aside}; starting empty`, e)
@@ -99,7 +144,7 @@ export default {
     }
 
     /** Append a scheduler event to a chat (never rejects; a chat that is gone is only logged). */
-    async function log(session, kind, payload) {
+    async function log(session: string, kind: string, payload: object) {
       try {
         await k.log.append(session, `scheduler.${kind}`, payload)
       } catch (e) {
@@ -108,10 +153,11 @@ export default {
     }
 
     /** Is the chat live? (`log.latest` works in every runtime; `log.open` not in a host.) */
-    const exists = async (session) => !!session && !!(await k.log.latest(session, 'session'))
+    const exists = async (session: string) =>
+      !!session && !!(await k.log.latest(session, 'session'))
 
     /** What a list or an event shows of a job. */
-    function summary(j) {
+    function summary(j: Job) {
       return {
         id: j.id,
         session: j.session,
@@ -141,13 +187,9 @@ export default {
     /**
      * Remove a job and keep a record of why (jobs.json `removed`, the chat's log when it still
      * exists, and the kernel log, which is the only record for a deleted chat).
-     *
-     * @param {object} j
-     * @param {string} reason  cancelled | completed | expired | expired while archived | session deleted
-     * @param {string} [by]  who: user, agent, scheduler
      */
-    function remove(j, reason, by = 'scheduler') {
-      state.jobs = state.jobs.filter((x) => x !== j)
+    function remove(j: Job, reason: string, by = 'scheduler') {
+      state.jobs = state.jobs.filter((x: any) => x !== j)
       state.removed.push({ ...summary(j), reason, by, at: Date.now() })
       state.removed = state.removed.slice(-cfg.keepRemoved)
       if (reason !== 'session deleted') {
@@ -163,13 +205,11 @@ export default {
 
     /**
      * Validate a request and build a job (not stored yet).
-     *
-     * @param {object} req  {session, when, prompt?, action?, max_runs?, until?, if_busy?, missed?,
-     *   max_late?, on_approval?, tz?, tools?}
-     * @param {{by: 'user'|'agent', depth?: number}} who
-     * @returns {{job: object, warnings: string[]}}
      */
-    async function build(req, { by, depth = 0 }) {
+    async function build(
+      req: any,
+      { by, depth = 0 }: { by: 'user' | 'agent'; depth?: number },
+    ): Promise<{ job: Job; warnings: string[] }> {
       const now = Date.now()
       if (!(await exists(req.session))) {
         throw bad(`no such chat: ${req.session}`)
@@ -178,11 +218,11 @@ export default {
         throw bad(`this chat already has ${cfg.maxJobsPerSession} jobs (maxJobsPerSession)`)
       }
       const tz = req.tz || cfg.timezone
-      let when
+      let when: When
       try {
         when = parseWhen(req.when, { now, tz })
       } catch (e) {
-        throw bad(e.message)
+        throw bad((e as Error).message)
       }
       if (when.type === 'every' && when.everyMs < cfg.minIntervalSeconds * 1000) {
         throw bad(`repeating jobs run at most every ${cfg.minIntervalSeconds}s`)
@@ -198,7 +238,7 @@ export default {
       if (maxRuns != null && !(Number.isInteger(maxRuns) && maxRuns > 0)) {
         throw bad('max_runs must be a positive whole number')
       }
-      let until = null
+      let until: number | null = null
       if (req.until) {
         until = /^\d+(\.\d+)?[smhdw]/.test(req.until)
           ? now + parseDuration(req.until)
@@ -224,11 +264,11 @@ export default {
       if (next == null) {
         throw bad('this schedule never runs (until is before the first run)')
       }
-      const warnings = []
+      const warnings: string[] = []
       if (action.type === 'tool') {
         warnings.push(...(await checkTool(req.session, action)))
       }
-      const job = {
+      const job: Job = {
         id: `j-${crypto.randomBytes(4).toString('hex')}`,
         session: req.session,
         spec: String(req.when).trim(),
@@ -253,10 +293,10 @@ export default {
     }
 
     /** An Error that becomes a 400 response. */
-    const bad = (message) => Object.assign(new Error(message), { status: 400 })
+    const bad = (message: string) => Object.assign(new Error(message), { status: 400 })
 
     /** Build and check the job's action. Plugin actions are for the user only. */
-    function buildAction(req, by) {
+    function buildAction(req: any, by: 'user' | 'agent'): any {
       const a = req.action || (req.prompt != null ? { type: 'prompt', text: req.prompt } : null)
       if (!a || !ACTIONS.includes(a.type)) {
         throw bad(`give a prompt, or an action of type ${ACTIONS.join(', ')}`)
@@ -294,14 +334,17 @@ export default {
     }
 
     /** `wait` | `deny` | `{timeout: seconds}`; default wait, deny for repeating tool jobs. */
-    function parseOnApproval(v, action, repeating) {
+    function parseOnApproval(v: unknown, action: any, repeating: boolean): OnApproval {
       if (v == null || v === '') {
         return action.type === 'tool' && repeating ? 'deny' : 'wait'
       }
       if (v === 'wait' || v === 'deny') {
         return v
       }
-      const s = typeof v === 'object' ? v.timeout : String(v).replace(/^timeout[ :=]?/, '')
+      const s =
+        typeof v === 'object'
+          ? (v as { timeout?: unknown }).timeout
+          : String(v).replace(/^timeout[ :=]?/, '')
       const sec = typeof s === 'number' ? s : parseDuration(String(s)) / 1000
       if (!(sec > 0)) {
         throw bad('on_approval must be wait, deny or timeout <duration>')
@@ -310,8 +353,8 @@ export default {
     }
 
     /** Check a tool job when it is created: the tool exists, its plugin is on, arguments fit. */
-    async function checkTool(session, action) {
-      const spec = (await k.tools.list()).find((t) => t.name === action.name)
+    async function checkTool(session: string, action: any): Promise<string[]> {
+      const spec = (await k.tools.list()).find((t: any) => t.name === action.name)
       if (!spec) {
         throw bad(`no tool "${action.name}"`)
       }
@@ -319,7 +362,11 @@ export default {
       if ((await disabledIn(session)).has(spec.owner)) {
         warnings.push(`${spec.owner} is switched off in this chat: the job fails until it is on`)
       }
-      const schema = spec.parameters || {}
+      const schema = (spec.parameters || {}) as {
+        required?: string[]
+        properties?: Record<string, unknown>
+        additionalProperties?: boolean
+      }
       for (const key of schema.required || []) {
         if (!(key in action.args)) {
           throw bad(`${action.name} needs argument "${key}"`)
@@ -341,16 +388,14 @@ export default {
     }
 
     /** Plugins switched off in a chat (agent-loop.plugins). */
-    async function disabledIn(session) {
+    async function disabledIn(session: string) {
       return new Set((await k.log.latest(session, 'agent-loop.plugins'))?.payload?.disabled || [])
     }
 
     /**
      * Create and store a job.
-     *
-     * @returns {{job: object, warnings: string[]}} the job's summary
      */
-    async function create(req, who) {
+    async function create(req: any, who: { by: 'user' | 'agent'; depth?: number }) {
       const { job, warnings } = await build(req, who)
       state.jobs.push(job)
       save()
@@ -367,14 +412,16 @@ export default {
 
     /** Set one timer for the earliest due job. */
     function arm() {
-      clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+      }
       timer = null
       if (!started) {
         return
       }
       const next = state.jobs
-        .filter((j) => !j.paused)
-        .reduce((m, j) => Math.min(m, j.next), Infinity)
+        .filter((j: any) => !j.paused)
+        .reduce((m: any, j: any) => Math.min(m, j.next), Infinity)
       if (next !== Infinity) {
         timer = setTimeout(tick, Math.min(Math.max(next - Date.now(), 0), MAX_TIMER))
         timer.unref?.()
@@ -390,12 +437,12 @@ export default {
       ticking = true
       try {
         const now = Date.now()
-        for (const j of state.jobs.filter((x) => !x.paused && x.next <= now)) {
+        for (const j of state.jobs.filter((x: any) => !x.paused && x.next <= now)) {
           try {
             await step(j, now)
           } catch (e) {
             k.logger.error(`scheduler: job ${j.id} failed to run`, e)
-            await log(j.session, 'failed', { id: j.id, run: j.runs, reason: e.message })
+            await log(j.session, 'failed', { id: j.id, run: j.runs, reason: (e as Error).message })
           }
         }
         save()
@@ -406,14 +453,14 @@ export default {
     }
 
     /** Handle one due job. */
-    async function step(j, now) {
+    async function step(j: Job, now: number) {
       if (!(await exists(j.session))) {
         // archived while this plugin was off, or deleted: keep it paused (restore resumes it)
         j.paused = 'unavailable'
         k.logger.warn(`scheduler: job ${j.id} paused: session ${j.session} is not live`)
         return
       }
-      const d = decide(j, now, { graceMs: cfg.graceSeconds * 1000 })
+      const d = decide(j as Job & { next: number }, now, { graceMs: cfg.graceSeconds * 1000 })
       const due = j.next
       if ((await disabledIn(j.session)).has(k.id)) {
         await log(j.session, 'skipped', {
@@ -450,7 +497,7 @@ export default {
       // failing action cannot make it fire twice; the removal is logged after the run
       const done = finished(j, d.next)
       if (done) {
-        state.jobs = state.jobs.filter((x) => x !== j)
+        state.jobs = state.jobs.filter((x: any) => x !== j)
       } else {
         j.next = d.next
       }
@@ -466,7 +513,7 @@ export default {
     }
 
     /** Why a job is done after this run (`completed`, `expired`), or null if it runs again. */
-    function finished(j, next) {
+    function finished(j: Job, next: number | null) {
       if (j.maxRuns != null && j.runs >= j.maxRuns) {
         return 'completed'
       }
@@ -477,7 +524,7 @@ export default {
     }
 
     /** Move a job to its next run, or remove it when it is done. */
-    function advance(j, next) {
+    function advance(j: Job, next: number | null) {
       const done = finished(j, next)
       if (done) {
         return remove(j, done)
@@ -489,26 +536,32 @@ export default {
 
     /**
      * Run a job's action now.
-     *
-     * @param {object} j
-     * @param {number} run  run number (1-based)
-     * @param {{due: number, lateMs: number, catchup: boolean, missed?: number, manual?: boolean}} info
      */
-    async function fire(j, run, info) {
+    async function fire(
+      j: Job,
+      run: Run,
+      info: {
+        due: number | null
+        lateMs?: number
+        catchup?: boolean
+        missed?: number
+        manual?: boolean
+      },
+    ) {
       const base = {
         id: j.id,
         run,
         action: j.action.type,
         due: info.due,
         ...(info.catchup ? { catchup: true, late_ms: info.lateMs } : {}),
-        ...(info.missed > 1 ? { missed: info.missed - 1 } : {}),
+        ...((info.missed ?? 0) > 1 ? { missed: (info.missed ?? 0) - 1 } : {}),
         ...(info.manual ? { manual: true } : {}),
       }
       await log(j.session, 'fired', base)
       const a = j.action
       if (a.type === 'prompt') {
         const late = info.catchup
-          ? `(Scheduled for ${fmtTime(info.due, j.tz)}; running ${fmtDuration(info.lateMs)} late ` +
+          ? `(Scheduled for ${fmtTime(info.due ?? Date.now(), j.tz)}; running ${fmtDuration(info.lateMs ?? 0)} late ` +
             `because the harness was not running.) `
           : ''
         const settings =
@@ -536,10 +589,10 @@ export default {
     }
 
     /** Dispatch a tool job through the kernel (logged, validated, policies, approvals). */
-    async function runTool(j, run) {
+    async function runTool(j: Job, run: Run) {
       const a = j.action
       const id = `sched-${j.id}-${run}`
-      const spec = (await k.tools.list()).find((t) => t.name === a.name)
+      const spec = (await k.tools.list()).find((t: any) => t.name === a.name)
       const off = spec && (await disabledIn(j.session)).has(spec.owner)
       const ctl = new AbortController()
       toolCalls.set(id, { job: j, run, ctl })
@@ -566,7 +619,7 @@ export default {
     }
 
     /** Run a plugin action (inside the plugin that registered it). */
-    function runPlugin(j, run) {
+    function runPlugin(j: Job, run: Run) {
       const act = actions.get(j.action.name)
       if (!act) {
         return failed(
@@ -581,24 +634,24 @@ export default {
     }
 
     /** Log a failed run. */
-    function failed(j, run, reason) {
+    function failed(j: Job, run: Run, reason: string) {
       log(j.session, 'failed', { id: j.id, run, reason }) // never rejects
       k.logger.warn(`scheduler: job ${j.id} run ${run} failed: ${reason}`)
     }
 
     // a scheduled prompt run is "ours" from its inject until the run finishes: approvals during it
     // follow the job's on_approval, and its tools mode is enforced by the policy below
-    k.events.on('inject', async (ev) => {
+    k.events.on('inject', async (ev: any) => {
       const p = ev.payload
       if (p?.source !== 'scheduler' || !(await agent.running(ev.session))) {
         return
       }
-      const j = state.jobs.find((x) => x.id === p.data?.job) || {
-        id: p.data?.job,
+      const j: Partial<Job> & { id: string } = state.jobs.find((x) => x.id === p.data?.job) || {
+        id: String(p.data?.job),
         onApproval: 'wait',
       }
       active.set(ev.session, {
-        job: { ...j, action: { ...j.action, tools: p.data?.tools } },
+        job: { ...j, action: { ...j.action, tools: p.data?.tools } } as Job,
         run: p.data?.run,
       })
       watchRun(ev.session)
@@ -607,7 +660,7 @@ export default {
      * Forget a scheduled run once the agent is idle again. Polled: the ephemeral `run` event is not
      * available in a plugin host.
      */
-    function watchRun(session) {
+    function watchRun(session: string) {
       const t = setInterval(async () => {
         if (!active.has(session)) {
           return clearInterval(t)
@@ -620,7 +673,7 @@ export default {
       t.unref?.()
     }
 
-    k.events.on('approval_request', async (ev) => {
+    k.events.on('approval_request', async (ev: any) => {
       const callId = ev.payload?.call_id
       const tool = toolCalls.get(callId)
       const owner = tool || active.get(ev.session)
@@ -629,9 +682,9 @@ export default {
       }
       const { job, run } = owner
       /** Give up on this call: abort the tool job, or stop the scheduled run. */
-      const giveUp = async (reason) => {
+      const giveUp = async (reason: string) => {
         if (tool) {
-          tool.ctl.abort(reason)
+          tool.ctl?.abort(reason)
         } else {
           await agent.stop(ev.session)
         }
@@ -641,11 +694,12 @@ export default {
       if (job.onApproval === 'deny') {
         return giveUp(`${what}; nobody is asked for scheduled runs (on_approval: deny)`)
       }
-      if (job.onApproval?.timeout) {
+      const timeoutS = typeof job.onApproval === 'object' ? job.onApproval.timeout : 0
+      if (timeoutS) {
         const t = setTimeout(() => {
           waiting.delete(callId)
-          giveUp(`${what}; no answer within ${fmtDuration(job.onApproval.timeout * 1000)}`)
-        }, job.onApproval.timeout * 1000)
+          giveUp(`${what}; no answer within ${fmtDuration(timeoutS * 1000)}`)
+        }, timeoutS * 1000)
         t.unref?.()
         waiting.set(callId, t)
       }
@@ -656,7 +710,7 @@ export default {
         session: ev.session,
       })
     })
-    k.events.on('approval', (ev) => {
+    k.events.on('approval', (ev: any) => {
       const id = ev.payload?.call_id
       clearTimeout(waiting.get(id))
       waiting.delete(id)
@@ -684,8 +738,8 @@ export default {
 
     // ---------------------------------------------------------------- chats archived, restored, deleted
 
-    k.lifecycle.on('session.archived', async (session) => {
-      for (const j of state.jobs.filter((x) => x.session === session && !x.paused)) {
+    k.lifecycle.on('session.archived', async (session: string) => {
+      for (const j of state.jobs.filter((x: any) => x.session === session && !x.paused)) {
         j.paused = 'archived'
         await log(session, 'paused', { id: j.id, reason: 'chat archived' }) // before the log moves
         k.logger.info(`scheduler: job ${j.id} paused (session ${session} archived)`)
@@ -693,15 +747,15 @@ export default {
       save()
       arm()
     })
-    k.lifecycle.on('session.restored', async (session) => {
+    k.lifecycle.on('session.restored', async (session: string) => {
       const now = Date.now()
-      for (const j of state.jobs.filter((x) => x.session === session && x.paused !== 'user')) {
+      for (const j of state.jobs.filter((x: any) => x.session === session && x.paused !== 'user')) {
         if (!j.paused) {
           continue
         }
         const was = j.paused
         j.paused = null
-        if (j.next > now) {
+        if ((j.next ?? 0) > now) {
           await log(session, 'resumed', {
             id: j.id,
             reason: `chat restored (was ${was})`,
@@ -723,9 +777,9 @@ export default {
       arm()
     })
     /** Runs a job missed between its due time and now. */
-    const countRuns = (j, now) => upcoming(j.when, j.next - 1, 10000, now).length
-    k.lifecycle.on('session.deleted', (session) => {
-      for (const j of state.jobs.filter((x) => x.session === session)) {
+    const countRuns = (j: any, now: any) => upcoming(j.when, j.next - 1, 10000, now).length
+    k.lifecycle.on('session.deleted', (session: string) => {
+      for (const j of state.jobs.filter((x: any) => x.session === session)) {
         remove(j, 'session deleted')
       }
       save()
@@ -735,10 +789,11 @@ export default {
     // ---------------------------------------------------------------- HTTP
 
     /** Send an error with its status (400 for bad requests). */
-    const fail = (res, e) => sendJson(res, e.status || 500, { error: { message: e.message } })
+    const fail = (res: any, e: any) =>
+      sendJson(res, e.status || 500, { error: { message: e.message } })
     /** A job by id or a 404. */
-    const find = (id) => {
-      const j = state.jobs.find((x) => x.id === id)
+    const find = (id: string) => {
+      const j = state.jobs.find((x: any) => x.id === id)
       if (!j) {
         throw Object.assign(new Error(`no job ${id}`), { status: 404 })
       }
@@ -747,10 +802,11 @@ export default {
 
     k.http.route('GET', '/jobs', (req, res, { query: q }) => {
       // URLSearchParams in-process, a plain object in a plugin host
-      const query = typeof q?.get === 'function' ? Object.fromEntries(q) : q || {}
-      const jobs = state.jobs.filter((j) => !query.session || j.session === query.session)
+      const query: Record<string, string> =
+        q instanceof URLSearchParams ? Object.fromEntries(q) : (q as Record<string, string>) || {}
+      const jobs = state.jobs.filter((j: any) => !query.session || j.session === query.session)
       const removed = query.removed
-        ? state.removed.filter((r) => !query.session || r.session === query.session)
+        ? state.removed.filter((r: any) => !query.session || r.session === query.session)
         : undefined
       sendJson(res, 200, { jobs: jobs.map(summary), ...(removed ? { removed } : {}) })
     })
@@ -808,7 +864,7 @@ export default {
         }
         j.paused = null
         const now = Date.now()
-        const skipped = j.next <= now ? countRuns(j, now) : 0
+        const skipped = (j.next ?? Infinity) <= now ? countRuns(j, now) : 0
         if (skipped) {
           const next = nextAfter(j.when, now, j.until ?? undefined)
           if (next == null) {
@@ -830,8 +886,8 @@ export default {
     // ---------------------------------------------------------------- agent tools
 
     /** How deep a chain of jobs is if `session` schedules one now (a scheduled run scheduling more). */
-    const depthOf = (session) =>
-      active.has(session) ? (active.get(session).job.depth || 0) + 1 : 0
+    const depthOf = (session: string) =>
+      active.has(session) ? (active.get(session)?.job.depth || 0) + 1 : 0
 
     k.tools.register({
       name: 'schedule_create',
@@ -865,7 +921,7 @@ export default {
         },
       },
       /** Create a job in the calling chat. */
-      async run(args, ctx) {
+      async run(args: any, ctx: any) {
         const depth = depthOf(ctx.session)
         if (depth > cfg.maxChain) {
           return {
@@ -885,7 +941,7 @@ export default {
             data: job,
           }
         } catch (e) {
-          return { content: `Not scheduled: ${e.message}`, isError: true }
+          return { content: `Not scheduled: ${(e as Error).message}`, isError: true }
         }
       },
     })
@@ -895,13 +951,13 @@ export default {
       tier: 'READ',
       parameters: { type: 'object', properties: {} },
       /** List this chat's jobs. */
-      run(args, ctx) {
-        const jobs = state.jobs.filter((j) => j.session === ctx.session).map(summary)
+      run(args: any, ctx: any) {
+        const jobs = state.jobs.filter((j: any) => j.session === ctx.session).map(summary)
         return {
           content: jobs.length
             ? jobs
                 .map(
-                  (j) =>
+                  (j: any) =>
                     `${j.id}: ${j.schedule}${j.paused ? ` (paused: ${j.paused})` : `, next ${j.next_text}`}, ` +
                     `${j.action.type}${j.action.text ? ` "${j.action.text.slice(0, 80)}"` : ''}${j.action.name ? ` ${j.action.name}` : ''}, runs ${j.runs}`,
                 )
@@ -917,7 +973,7 @@ export default {
       tier: 'ACT',
       parameters: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
       /** Cancel one of this chat's jobs. */
-      run({ id }, ctx) {
+      run({ id }: { id: string }, ctx: ToolContext) {
         const j = state.jobs.find((x) => x.id === id && x.session === ctx.session)
         if (!j) {
           return { content: `No job ${id} in this chat.`, isError: true }
@@ -938,12 +994,12 @@ export default {
         }
         try {
           const now = Date.now()
-          const tz = call.args?.tz || cfg.timezone
-          const w = parseWhen(call.args?.when, { now, tz })
+          const tz = String(call.args?.['tz'] || cfg.timezone)
+          const w = parseWhen(call.args?.['when'], { now, tz })
           const next = upcoming(w, now - 1, 3).map((t) => fmtTime(t, tz))
           return { approve: `schedule ${describeWhen(w)}; next: ${next.join(', ')}` }
         } catch (e) {
-          return { approve: `schedule (cannot read "${call.args?.when}": ${e.message})` }
+          return { approve: `schedule (cannot read "${call.args?.when}": ${(e as Error).message})` }
         }
       },
     })
@@ -957,7 +1013,7 @@ export default {
        * schedule plugin actions; they run without the approval flow, so register only what is
        * safe to run unattended.
        */
-      action(name, { describe = '', run }) {
+      action(name: string, { describe = '', run }: SchedulerAction) {
         if (!/^[a-z][\w-]*\.[\w.-]+$/.test(name) || typeof run !== 'function') {
           throw new Error('scheduler.action(name "plugin.thing", {describe?, run(args, ctx)})')
         }
@@ -970,11 +1026,12 @@ export default {
       /** Plugin actions that are registered: [{name, describe}]. */
       actions: () => [...actions].map(([name, a]) => ({ name, describe: a.describe })),
       /** Create a job as the user would (same checks) → Promise<{job, warnings}>. */
-      create: (req) => create(req, { by: 'user' }),
+      create: (req: any) => create(req, { by: 'user' }),
       /** Jobs, optionally of one chat. */
-      list: (session) => state.jobs.filter((j) => !session || j.session === session).map(summary),
+      list: (session: string) =>
+        state.jobs.filter((j: any) => !session || j.session === session).map(summary),
       /** Cancel a job. */
-      cancel(id) {
+      cancel(id: string) {
         remove(find(id), 'cancelled', 'user')
         save()
         arm()
@@ -988,7 +1045,7 @@ export default {
 
     k.assets('ui')
     for (const kind of ['created', 'fired', 'failed', 'skipped', 'removed', 'paused', 'resumed']) {
-      k.contribute('ui.renderer', { kind: `scheduler.${kind}`, module: 'event.js' })
+      k.contribute('ui.renderer', { kind: `scheduler.${kind}`, module: 'event.ts' })
     }
     k.contribute('ui.command', {
       name: 'schedule',
@@ -996,14 +1053,14 @@ export default {
       help: 'run a prompt in this chat later or repeatedly',
       usage: USAGE.schedule,
       requiresArgs: true,
-      module: 'cmd-schedule.js',
+      module: 'cmd-schedule.ts',
     })
     k.contribute('ui.command', {
       name: 'schedules',
       args: '[all|removed]',
       help: "list this chat's scheduled jobs",
       usage: USAGE.schedules,
-      module: 'cmd-schedules.js',
+      module: 'cmd-schedules.ts',
     })
     k.contribute('ui.command', {
       name: 'unschedule',
@@ -1011,20 +1068,22 @@ export default {
       help: 'cancel a scheduled job',
       usage: USAGE.unschedule,
       requiresArgs: true,
-      module: 'cmd-unschedule.js',
+      module: 'cmd-unschedule.ts',
     })
 
     // first check after other plugins loaded (their actions, the agent): missed runs are handled here
     const boot = setTimeout(() => {
       started = true
-      const due = state.jobs.filter((j) => !j.paused && j.next <= Date.now()).length
+      const due = state.jobs.filter((j: any) => !j.paused && j.next <= Date.now()).length
       k.logger.info(`scheduler: ${state.jobs.length} job(s), ${due} due at start-up`)
       tick()
     }, cfg.startupDelaySeconds * 1000)
     boot.unref?.()
     k.onStop(() => {
       clearTimeout(boot)
-      clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+      }
       for (const t of waiting.values()) {
         clearTimeout(t)
       }

@@ -8,8 +8,9 @@
  *   /schedule cron "0,30 9-18 * * 1-5" --skip-busy check the egress log
  *   /schedule every 10m --tool trainer_status --args '{"run":"r1"}' --max 30
  */
-import { call, parseArgs } from './common.js'
-import { USAGE } from './usage.js'
+import type { CommandCtx, Completion } from '../../../sdk/ui.ts'
+import { call, parseArgs } from './common.ts'
+import { USAGE } from './usage.ts'
 
 const KINDS = [
   { value: 'in', help: 'once, after a delay: in 20m', keepOpen: true },
@@ -19,7 +20,7 @@ const KINDS = [
   { value: 'weekdays', help: 'repeating: weekdays 09:00', keepOpen: true },
   { value: 'cron', help: 'repeating: cron "0 9 * * 1-5"', keepOpen: true },
 ]
-const OPTS = [
+const OPTS: Array<[string, string]> = [
   ['--max', 'stop after N runs'],
   ['--until', 'stop at a time or after a duration (8h)'],
   ['--tools', 'ask or off: stricter tool use than the chat'],
@@ -33,7 +34,7 @@ const OPTS = [
 ]
 
 /** Create the job. */
-export async function run({ argv, api, ui }) {
+export async function run({ argv, api, ui }: CommandCtx): Promise<void> {
   if (!argv.length || argv[0] === 'help') {
     // bare /schedule and /schedule help (--help: the dispatcher)
     return ui.show(USAGE.schedule, { title: 'Help: /schedule' })
@@ -49,7 +50,7 @@ export async function run({ argv, api, ui }) {
 }
 
 /** Complete the schedule kind, then options. */
-export function complete({ argv }) {
+export function complete({ argv }: CommandCtx): Completion[] {
   const last = argv[argv.length - 1] || ''
   if (argv.length <= 1) {
     return [...KINDS, { value: 'help', help: 'examples and options' }].filter((k) =>

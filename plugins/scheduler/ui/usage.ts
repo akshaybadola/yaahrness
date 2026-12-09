@@ -4,7 +4,7 @@
  * bare `/schedule`.
  *
  * Example:
- *   import { USAGE } from './usage.js'
+ *   import { USAGE } from './usage.ts'
  *   ui.show(USAGE.schedule)
  */
 export const USAGE = {

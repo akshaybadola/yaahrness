@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Scheduled jobs: run a prompt, a wake, a tool call or a plugin action in a chat at a set time, after a delay, or repeatedly (every N, cron). Handles missed runs, archived and deleted chats; jobs never carry permissions of their own.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "requires": {
     "agent": "^1.1.0"
   },

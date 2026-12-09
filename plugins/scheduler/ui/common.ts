@@ -7,23 +7,20 @@
  *   parseArgs(['every', '1h', '--max', '12', 'check', 'the', 'loss'])
  *   // {when: 'every 1h', max_runs: 12, prompt: 'check the loss'}
  */
+import type { UiApi } from '../../../sdk/ui.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON of the scheduler's own routes */
 
 /**
  * Call a scheduler route and return its JSON (throws with the server's message).
- *
- * @param {object} api  ctx.api
- * @param {string} method
- * @param {string} path  after /api/scheduler
- * @param {object} [body]
- * @returns {Promise<any>}
  */
-export async function call(api, method, path, body) {
+export async function call(api: UiApi, method: string, path: string, body?: unknown): Promise<any> {
   const r = await api.fetch(`/api/scheduler${path}`, {
     method,
     headers: { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
   })
-  const j = await r.json().catch(() => ({}))
+  const j: any = await r.json().catch(() => ({}))
   if (!r.ok) {
     throw new Error(j.error?.message || `${r.status} ${r.statusText}`)
   }
@@ -31,7 +28,7 @@ export async function call(api, method, path, body) {
 }
 
 /** How many argv items the schedule takes, from argv[0]. */
-function whenLength(argv) {
+function whenLength(argv: string[]): number {
   const [kind, a, b] = argv
   switch ((kind || '').toLowerCase()) {
     case 'in':
@@ -51,7 +48,7 @@ function whenLength(argv) {
   }
 }
 
-const FLAGS = {
+const FLAGS: Record<string, string> = {
   '--max': 'max_runs',
   '--until': 'until',
   '--tools': 'tools',
@@ -65,31 +62,28 @@ const FLAGS = {
 
 /**
  * Read `/schedule` arguments: the schedule, then flags, then the prompt.
- *
- * @param {string[]} argv
- * @returns {object} the POST /jobs body (without session and tz)
  */
-export function parseArgs(argv) {
+export function parseArgs(argv: string[]): Record<string, any> {
   const n = whenLength(argv)
   if (argv.length < n) {
     throw new Error(`incomplete schedule: ${argv.join(' ')}`)
   }
-  const body = { when: argv.slice(0, n).join(' ') }
+  const body: Record<string, any> = { when: argv.slice(0, n).join(' ') }
   let i = n
-  const opt = {}
-  while (i < argv.length && argv[i].startsWith('--')) {
-    const f = argv[i]
+  const opt: Record<string, any> = {}
+  while (i < argv.length && (argv[i] as string).startsWith('--')) {
+    const f = argv[i] as string
     if (f === '--skip-busy') {
       body.if_busy = 'skip'
       i++
     } else if (f === '--wake') {
       opt.wake = true
       i++
-    } else if (FLAGS[f]) {
+    } else if (Object.hasOwn(FLAGS, f)) {
       if (i + 1 >= argv.length) {
         throw new Error(`${f} needs a value`)
       }
-      opt[FLAGS[f]] = argv[i + 1]
+      opt[FLAGS[f] as string] = argv[i + 1]
       i += 2
     } else {
       throw new Error(`unknown option ${f}`)
@@ -120,7 +114,7 @@ export function parseArgs(argv) {
 }
 
 /** One markdown table row of a job summary. */
-export function row(j) {
+export function row(j: any): string {
   const a = j.action
   const what =
     a.type === 'prompt'

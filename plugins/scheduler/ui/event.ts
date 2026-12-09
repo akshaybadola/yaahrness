@@ -3,18 +3,19 @@
  * (created, fired, failed, skipped, removed, paused, resumed).
  *
  * Example:
- *   k.contribute('ui.renderer', { kind: 'scheduler.fired', module: 'event.js' })
+ *   k.contribute('ui.renderer', { kind: 'scheduler.fired', module: 'event.ts' })
  *   // ⏰ j-1a2b3c4d run 3 (2h 5m late, catching up)
  */
+import type { Mounted, RendererCtx, UiEvent } from '../../../sdk/ui.ts'
 
 /** Seconds or ms as a short duration. */
-const dur = (ms) => {
+const dur = (ms: number) => {
   const m = Math.round(ms / 60000)
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`
 }
 
 /** The line for one event. */
-export function text(kind, p) {
+export function text(kind: string, p: any) {
   const id = p.id
   switch (kind) {
     case 'scheduler.created':
@@ -37,11 +38,11 @@ export function text(kind, p) {
 }
 
 /** Draw the line. */
-export function mount(host, { event }) {
+export function mount(host: HTMLElement, { event }: RendererCtx): Mounted<RendererCtx> {
   const div = document.createElement('div')
   div.style.cssText = 'font-size:12px;opacity:.75;padding:2px 0'
   /** Fill in the text. */
-  const draw = (ev) => {
+  const draw = (ev: UiEvent) => {
     div.textContent = `⏰ ${text(ev.kind, ev.payload || {})}`
     div.title = JSON.stringify(ev.payload, null, 1)
   }

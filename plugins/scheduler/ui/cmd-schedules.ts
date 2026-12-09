@@ -6,10 +6,11 @@
  *   /schedules
  *   /schedules removed
  */
-import { HEAD, call, row } from './common.js'
+import type { CommandCtx, Completion } from '../../../sdk/ui.ts'
+import { HEAD, call, row } from './common.ts'
 
 /** Show the jobs as a table. */
-export async function run({ argv, api, ui }) {
+export async function run({ argv, api, ui }: CommandCtx): Promise<void> {
   const mode = argv[0] || ''
   const session = mode === 'all' ? '' : ui.session() || ''
   if (!session && mode !== 'all') {
@@ -25,7 +26,14 @@ export async function run({ argv, api, ui }) {
       .slice(-30)
       .reverse()
       .map(
-        (x) =>
+        (x: {
+          id: string
+          schedule: string
+          at: number
+          reason: string
+          by: string
+          runs: number
+        }) =>
           `| \`${x.id}\` | ${x.schedule} | ${new Date(x.at).toLocaleString()} | ${x.reason} | ${x.by} | ${x.runs} |`,
       )
     return ui.show(
@@ -47,7 +55,7 @@ export async function run({ argv, api, ui }) {
 }
 
 /** Complete the mode. */
-export function complete({ argv }) {
+export function complete({ argv }: CommandCtx): Completion[] {
   return argv.length > 1
     ? []
     : [
