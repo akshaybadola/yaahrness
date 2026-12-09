@@ -18,12 +18,14 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
 import { discover, runtimeOf } from '../kernel/plugins.ts'
+import { readConfig } from '../kernel/configfile.ts'
+import { resolveLocations } from '../kernel/settings.ts'
 
 const root = process.cwd()
 const args = new Set(process.argv.slice(2))
-const config = fs.existsSync(path.join(root, 'harness.config.json'))
-  ? JSON.parse(fs.readFileSync(path.join(root, 'harness.config.json'), 'utf8'))
-  : {}
+// the config file the server would read (YAML, or the deprecated JSON; HARNESS_CONFIG wins)
+const home = path.resolve(process.env.HARNESS_HOME || path.join(root, 'harness-data'))
+const config = readConfig(resolveLocations(root, home).config.path, {})
 const dirs = [
   path.join(root, 'plugins'),
   ...(config.pluginDirs || []).map((d) => path.resolve(root, d)),
