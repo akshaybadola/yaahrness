@@ -8,12 +8,16 @@
  *   [Attach to message]  2 lines selected
  */
 
+import type { MountFn, PanelCtx } from '../../../../sdk/ui.ts'
+
 /**
- * @param {HTMLElement} host
- * @param {{session: string|null, props: object, api: object}} ctx
- * @returns {{update: Function, destroy: Function}}
+ * Mount the panel.
+ *
+ * @param host  the panel's element
+ * @param first  the open chat and the host API
  */
-export function mount(host, ctx) {
+export const mount: MountFn<PanelCtx> = (host, first) => {
+  let ctx = first
   const root = document.createElement('div')
   root.style.cssText =
     'display:flex;flex-direction:column;gap:8px;padding:10px;height:100%;box-sizing:border-box'
@@ -33,9 +37,9 @@ export function mount(host, ctx) {
   host.appendChild(root)
 
   /** Storage key of the open chat's notes. */
-  const key = (c) => `scratchpad.${c.session || 'none'}`
+  const key = (c: PanelCtx) => `scratchpad.${c.session || 'none'}`
   /** Load the open chat's notes. */
-  const load = (c) => {
+  const load = (c: PanelCtx) => {
     try {
       area.value = localStorage.getItem(key(c)) || ''
     } catch {

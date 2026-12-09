@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Example of the UI extension API: a side-pane panel (ui.panel) opened from a composer button (ui.toolbar). Notes typed there are attached to the next message with provenance (composer.attach + meta).",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "default": false,
   "engines": {
     "harness": ">=0.1.0"

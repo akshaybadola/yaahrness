@@ -22,6 +22,6 @@
     "useUnknownInCatchVariables": true,
     "skipLibCheck": true
   },
-  "include": ["sdk/**/*.ts", "kernel/**/*.ts", "plugins/**/*.ts"],
-  "exclude": ["node_modules", "plugins/ui-web/web/**", "plugins/*/ui/**", "sdk/ui.ts"]
+  "include": ["sdk/**/*.ts", "kernel/**/*.ts", "plugins/**/*.ts", "examples/plugins/**/*.ts"],
+  "exclude": ["node_modules", "plugins/ui-web/web/**", "plugins/*/ui/**", "examples/plugins/*/ui/**", "sdk/ui.ts"]
 }

@@ -1,11 +1,11 @@
 {
-  // Plugin browser modules (plugins/*/ui/*.ts), served type-stripped by the kernel's assets route
+  // Plugin browser modules (plugins/*/ui/*.ts, examples/plugins/*/ui/*.ts), served type-stripped by the kernel's assets route
   // (kernel/routes.ts serveStripped). DOM lib, no Node types. Part of `npm run typecheck`.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": []
   },
-  "include": ["sdk/ui.ts", "plugins/*/ui/**/*.ts"],
+  "include": ["sdk/ui.ts", "plugins/*/ui/**/*.ts", "examples/plugins/*/ui/**/*.ts"],
   "exclude": ["node_modules"]
 }
