@@ -1,5 +1,5 @@
 /**
- * Gemini adapter (plugins/llm/provider.js): request translation, SSE translation, and thought
+ * Gemini adapter (plugins/llm/provider.ts): request translation, SSE translation, and thought
  * signatures round-tripping through `thinking_blocks`.
  *
  * Example:
@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { apiFor, geminiToOpenAI, status, upstream } from '../plugins/llm/provider.js'
+import { apiFor, geminiToOpenAI, status, upstream } from '../plugins/llm/provider.ts'
 
 Object.assign(process.env, {
   GEMINI_API_KEY: 'gk',

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, Claude on Azure Foundry and Google Gemini. Credentials come from env vars.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "provides": {
     "llm": "1.0.0"
   },

@@ -174,7 +174,7 @@ test('llm: a reset connection is retried before the first byte; HTTP errors name
 })
 
 test('llm: backoff — server hints (retry-after-ms, Retry-After, reset headers) and jittered exponential waits', async () => {
-  const { serverWait, retryDelay, parseDuration } = await import('../plugins/llm/index.js')
+  const { serverWait, retryDelay, parseDuration } = await import('../plugins/llm/index.ts')
   const H = (o) => ({ get: (k) => o[k] ?? null })
   assert.equal(parseDuration('6m0s'), 360_000)
   assert.equal(parseDuration('1.5s'), 1500)

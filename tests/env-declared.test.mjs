@@ -31,7 +31,7 @@ const INTERNAL = new Set([
   'EGRESS_TEST_ALLOW_PRIVATE',
 ])
 
-/** Names built from a provider prefix in plugins/llm/provider.js (`${P}_…`). */
+/** Names built from a provider prefix in plugins/llm/provider.ts (`${P}_…`). */
 const PROVIDERS = ['AZURE', 'OPENAI']
 
 /** Source files under the given folders (no tests, web bundles or dependencies). */

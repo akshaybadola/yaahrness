@@ -20,25 +20,53 @@ import {
   REQUIRED,
   status,
   upstream,
-} from './provider.js'
-// import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
+} from './provider.ts'
+// import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.ts'
 import { env, sendJson } from '../../kernel/util.ts'
 import { describeError, wrapError } from '../../kernel/errors.ts'
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
+import type { Dispatcher, Response as UndiciResponse } from 'undici'
+import type { Logger, PluginApi } from '../../sdk/types.ts'
+import type { LlmDelta, LlmStreamArgs } from '../../sdk/services.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- SSE payloads and JSON replies of the
+   upstream APIs are loose JSON */
+
+/** plugins.config.llm: network settings and context windows. */
+export interface LlmConfig {
+  connectTimeoutMs?: number
+  headersTimeoutMs?: number
+  bodyTimeoutMs?: number
+  retries?: number
+  retries429?: number
+  retryBaseMs?: number
+  retryMaxMs?: number
+  /** {model: tokens}, "*" for any */
+  contextWindows?: Record<string, number>
+  /** probe llama.cpp's GET /props for n_ctx (OpenAI-compatible provider) */
+  probeProps?: boolean
+}
+
+/** Retry progress for the UI. */
+export interface RetryInfo {
+  status?: number
+  code?: string
+  waitMs: number
+  retry: number
+  of: number
+  hinted: boolean
+}
 
 /**
  * OpenAI-style SSE (after translating Claude's if needed) -> async iterator of parsed `data:` JSON.
- *
- * @param {AsyncIterable<Buffer>} readable
- * @yields {object} each parsed `data:` payload (stops at `[DONE]`)
  */
-async function* sseData(readable) {
+async function* sseData(readable: AsyncIterable<Buffer | string>): AsyncGenerator<any> {
   const dec = new StringDecoder('utf8')
   let buf = ''
   for await (const chunk of readable) {
     buf += dec.write(chunk)
     const lines = buf.split('\n')
-    buf = lines.pop()
+    buf = lines.pop() ?? ''
     for (const raw of lines) {
       const line = raw.trim()
       if (!line.startsWith('data:')) {
@@ -51,26 +79,25 @@ async function* sseData(readable) {
       try {
         yield JSON.parse(data)
       } catch {
-        /* partial / keep-alive */
+        // ignore: a partial line or keep-alive
       }
     }
   }
 }
 
-const windows = new Map() // `${provider}:${model}` -> number|null (probe results)
+const windows = new Map<string, number | null>() // `${provider}:${model}` -> number|null (probe results)
 
 /**
  * Context window size for a model: the `contextWindows` setting ({model: tokens}, "*" for any)
  * wins; for the OpenAI-compatible provider, llama.cpp's GET /props (`n_ctx`) is probed once.
  *
  * Example: await contextWindow({ contextWindows: { 'gpt-4.1': 1047576 } }, 'openai', 'gpt-4.1')
- *
- * @param {object} cfg  plugin config
- * @param {string} provider
- * @param {string} model
- * @returns {Promise<number|null>}
  */
-export async function contextWindow(cfg, provider, model) {
+export async function contextWindow(
+  cfg: LlmConfig | undefined,
+  provider: string,
+  model: string,
+): Promise<number | null> {
   const set = cfg?.contextWindows || {}
   const n = Number(set[model] ?? set['*'])
   if (n > 0) {
@@ -78,19 +105,19 @@ export async function contextWindow(cfg, provider, model) {
   }
   const key = `${provider}:${model}`
   if (windows.has(key)) {
-    return windows.get(key)
+    return windows.get(key) ?? null
   }
-  let found = null
+  let found: number | null = null
   if (provider === 'openai' && cfg?.probeProps !== false) {
     const base = env('OPENAI_API_ENDPOINT').replace(/\/+$/, '').replace(/\/v1$/, '')
     try {
       const res = await fetch(`${base}/props`, { signal: AbortSignal.timeout(2000) })
       if (res.ok) {
-        const j = await res.json()
+        const j: any = await res.json()
         found = Number(j.default_generation_settings?.n_ctx || j.n_ctx) || null
       }
     } catch {
-      /* not llama.cpp, or unreachable: no window */
+      // ignore: not llama.cpp, or unreachable: no window
     }
   }
   windows.set(key, found)
@@ -107,7 +134,7 @@ export async function contextWindow(cfg, provider, model) {
  *   Assistant messages may carry `thinking_blocks` (Claude); tool results are {role:'tool', tool_call_id, content}.
  *   Throws on upstream errors. Aborting `signal` cancels the upstream request.
  */
-async function* stream(args) {
+async function* stream(args: LlmStreamArgs): AsyncGenerator<LlmDelta> {
   const window = await contextWindow(cfg, args.provider, args.model || '')
   const t0 = Date.now()
   let first = 0
@@ -141,7 +168,7 @@ async function* stream(args) {
       log.info(`request cancelled after ${Date.now() - t0} ms`, { provider: args.provider })
       throw e
     }
-    if (e.cause || e.status) {
+    if ((e as Error).cause || (e as { status?: number }).status) {
       throw e // already described (postWithRetry / HTTP status)
     }
     const err = wrapError(
@@ -153,7 +180,7 @@ async function* stream(args) {
   }
 }
 
-let cfg = {}
+let cfg: LlmConfig = {}
 
 /** Streams raw provider chunks for one LLM call (no retries, no logging). */
 async function* rawStream({
@@ -165,8 +192,9 @@ async function* rawStream({
   tools,
   signal,
   onRetry,
-}) {
-  if (!REQUIRED[provider]) {
+}: LlmStreamArgs): AsyncGenerator<LlmDelta> {
+  // own keys only: "constructor" or "toString" are not providers
+  if (typeof provider !== 'string' || !Object.hasOwn(REQUIRED, provider)) {
     throw new Error(`Unknown provider "${provider}"`)
   }
   const m = missing(provider)
@@ -175,7 +203,7 @@ async function* rawStream({
       `Missing environment variable${m.length > 1 ? 's' : ''}: ${m.join(', ')}. Set ${m.length > 1 ? 'them' : 'it'} in the shell that starts the server and restart.`,
     )
   }
-  const input = { messages, stream: true }
+  const input: Record<string, unknown> = { messages, stream: true }
   if (model) {
     input.model = model
   }
@@ -185,7 +213,7 @@ async function* rawStream({
   if (tools?.length) {
     input.tools = tools
   }
-  if (temperature !== '' && temperature != null && !isNaN(Number(temperature))) {
+  if ((temperature as unknown) !== '' && temperature != null && !isNaN(Number(temperature))) {
     input.temperature = Number(temperature)
   }
   const {
@@ -204,14 +232,16 @@ async function* rawStream({
     body: JSON.stringify(body),
     signal,
     what,
-    onRetry: typeof onRetry === 'function' ? onRetry : undefined,
+    onRetry: typeof onRetry === 'function' ? (onRetry as (i: RetryInfo) => void) : undefined,
   })
   if (!res.ok) {
     let detail = await res.text().catch(() => '')
     try {
       const j = JSON.parse(detail)
       detail = j.error?.message || j.message || detail
-    } catch {}
+    } catch {
+      // ignore: not JSON, the text is the detail
+    }
     const msg = `${provider} returned HTTP ${res.status} ${res.statusText}${detail ? `: ${detail}` : ''} (${new URL(url).host}${model ? `, model ${model}` : ''})`
     log.error(msg)
     throw Object.assign(new Error(msg), { status: res.status })
@@ -219,14 +249,14 @@ async function* rawStream({
   log.debug(`streaming reply (${what})`, { contentType: res.headers.get('content-type') })
   if ((res.headers.get('content-type') || '').includes('application/json')) {
     // upstream ignored stream:true
-    const j = await res.json()
+    const j: any = await res.json()
     const msg = j.choices?.[0]?.message
     const reasoning = msg?.reasoning_content || msg?.reasoning
     if (reasoning || msg?.content) {
       yield { content: msg?.content || '', reasoning: reasoning || '' }
     }
     yield {
-      toolCalls: (msg?.tool_calls || []).map((t) => ({
+      toolCalls: (msg?.tool_calls || []).map((t: any) => ({
         id: t.id,
         name: t.function?.name,
         arguments: t.function?.arguments || '{}',
@@ -237,7 +267,10 @@ async function* rawStream({
     }
     return
   }
-  let readable = Readable.fromWeb(res.body)
+  if (!res.body) {
+    throw new Error(`${provider} sent no body (${what})`)
+  }
+  let readable: Readable = Readable.fromWeb(res.body as import('node:stream/web').ReadableStream)
   if (anthropic) {
     readable = readable.pipe(anthropicToOpenAI())
   } else if (responses) {
@@ -245,13 +278,10 @@ async function* rawStream({
   } else if (gemini) {
     readable = readable.pipe(geminiToOpenAI(used))
   }
-  // if (anthropic) {
-  //   readable = readable.pipe(anthropicToOpenAI())
-  // }
-  const calls = []
-  const thinkingBlocks = []
-  let usage
-  let timings
+  const calls: Array<{ id: string; name: string; arguments: string }> = []
+  const thinkingBlocks: unknown[] = []
+  let usage: Record<string, unknown> | undefined
+  let timings: Record<string, unknown> | undefined
   for await (const j of sseData(readable)) {
     if (j.error) {
       throw new Error(j.error.message || 'Stream error')
@@ -293,27 +323,35 @@ async function* rawStream({
 }
 
 /** The plugin's logger (set in setup). */
-let log = Object.assign(() => {}, { debug() {}, info() {}, warn() {}, error() {} })
-let agent = null
+let log: Logger = Object.assign(() => {}, { debug() {}, info() {}, warn() {}, error() {} })
+let agent: Dispatcher | null = null
+
+/** Network timeouts and retries in effect. */
+export interface NetSettings {
+  connectTimeoutMs: number
+  headersTimeoutMs: number
+  bodyTimeoutMs: number
+  retries: number
+  retries429: number
+  retryBaseMs: number
+  retryMaxMs: number
+}
 
 /** Network timeouts and retries in effect (config keys, with defaults). */
-export const netSettings = () => ({
+export const netSettings = (): NetSettings => ({
   connectTimeoutMs: Number(cfg.connectTimeoutMs) || 30_000,
   headersTimeoutMs: Number(cfg.headersTimeoutMs) || 300_000,
   bodyTimeoutMs: Number(cfg.bodyTimeoutMs) || 300_000,
-  retries: Number.isInteger(cfg.retries) ? cfg.retries : 2,
-  retries429: Number.isInteger(cfg.retries429) ? cfg.retries429 : 6,
+  retries: Number.isInteger(cfg.retries) ? (cfg.retries as number) : 2,
+  retries429: Number.isInteger(cfg.retries429) ? (cfg.retries429 as number) : 6,
   retryBaseMs: Number(cfg.retryBaseMs) || 1000,
   retryMaxMs: Number(cfg.retryMaxMs) || 60_000,
 })
 
 /**
  * Parse a duration header value: plain seconds ("12", "0.5"), Go-style ("1m30s", "6m0s", "250ms").
- *
- * @param {string|null} v
- * @returns {number|null} milliseconds
  */
-export function parseDuration(v) {
+export function parseDuration(v: string | null | undefined): number | null {
   if (v === null || v === undefined || v === '') {
     return null
   }
@@ -327,19 +365,18 @@ export function parseDuration(v) {
   if (!m || !m.slice(1).some(Boolean)) {
     return null
   }
-  const [h, min, sec, ms] = m.slice(1).map((x) => Number(x || 0))
+  const [h = 0, min = 0, sec = 0, ms = 0] = m.slice(1).map((x) => Number(x || 0))
   return ((h * 60 + min) * 60 + sec) * 1000 + ms
 }
 
 /**
  * How long the server asks us to wait, from `retry-after-ms`, `Retry-After` (seconds or an HTTP
  * date) or, failing those, the `x-ratelimit-reset-requests/-tokens` headers (Azure, OpenAI).
- *
- * @param {{get: Function}} headers
- * @param {number} [now]
- * @returns {number|null} milliseconds (null when the server gave no hint)
  */
-export function serverWait(headers, now = Date.now()) {
+export function serverWait(
+  headers: { get(name: string): string | null },
+  now = Date.now(),
+): number | null {
   const ms = Number(headers.get('retry-after-ms'))
   if (ms > 0) {
     return ms
@@ -357,7 +394,7 @@ export function serverWait(headers, now = Date.now()) {
   }
   const resets = ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens']
     .map((h) => parseDuration(headers.get(h)))
-    .filter((x) => x > 0)
+    .filter((x): x is number => x !== null && x > 0)
   return resets.length ? Math.max(...resets) : null
 }
 
@@ -365,14 +402,13 @@ export function serverWait(headers, now = Date.now()) {
  * Delay before retry number `attempt` (1-based): the server's hint plus a little jitter when it gave
  * one, else "equal jitter" exponential backoff (half of min(max, base·3^(attempt-1)) plus a random
  * part up to the other half), so parallel calls hitting the same limit spread out. Never above max.
- *
- * @param {number} attempt
- * @param {{retryBaseMs: number, retryMaxMs: number}} n
- * @param {number|null} hint  server wait (ms)
- * @param {() => number} [random]
- * @returns {number} milliseconds
  */
-export function retryDelay(attempt, n, hint, random = Math.random) {
+export function retryDelay(
+  attempt: number,
+  n: Pick<NetSettings, 'retryBaseMs' | 'retryMaxMs'>,
+  hint: number | null | undefined,
+  random: () => number = Math.random,
+): number {
   if (hint !== null && hint !== undefined && hint > 0) {
     return Math.round(Math.min(hint + random() * Math.min(1000, 250 + hint * 0.1), n.retryMaxMs))
   }
@@ -381,7 +417,7 @@ export function retryDelay(attempt, n, hint, random = Math.random) {
 }
 
 /** The HTTP dispatcher: timeouts from config; honours HTTPS_PROXY / NO_PROXY when set. */
-function dispatcher() {
+function dispatcher(): Dispatcher {
   if (!agent) {
     const n = netSettings()
     const opts = {
@@ -412,12 +448,12 @@ const RETRY_CODES = new Set([
 const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504])
 
 /** Wait, unless aborted. */
-const sleep = (ms, signal) =>
+const sleep = (ms: number, signal: AbortSignal | undefined) =>
   new Promise((resolve, reject) => {
     const t = setTimeout(resolve, ms)
     signal?.addEventListener('abort', () => {
       clearTimeout(t)
-      reject(signal.reason || new Error('aborted'))
+      reject(signal?.reason || new Error('aborted'))
     })
   })
 
@@ -425,24 +461,37 @@ const sleep = (ms, signal) =>
  * POST with timeouts, logging and retries. Retries happen only before a response body is read, so
  * nothing is ever streamed twice.
  *
- * @param {string} url
- * @param {{headers: object, body: string, signal?: AbortSignal, what: string}} o  `what` names the
- *   call in logs and errors (provider, model, message count)
- * @returns {Promise<Response>}
  * @throws {Error} with the cause chain, the attempts and a hint
  */
-export async function postWithRetry(url, { headers, body, signal, what, onRetry }) {
+export async function postWithRetry(
+  url: string,
+  {
+    headers,
+    body,
+    signal,
+    what,
+    onRetry,
+  }: {
+    headers: Record<string, string>
+    body: string
+    signal?: AbortSignal | undefined
+    what: string
+    onRetry?: ((info: RetryInfo) => void) | undefined
+  },
+): Promise<UndiciResponse> {
   const n = netSettings()
   const u = new URL(url)
   const where = `${u.origin}${u.pathname}` // never log query strings (keys can live there)
-  let lastErr
+  let lastErr: unknown
   let tries429 = 0 // 429s have their own, larger budget
   let triesOther = 0
   /** Tell the caller (UI) we are waiting; never let its errors break the call. */
-  const notify = (info) => {
+  const notify = (info: RetryInfo) => {
     try {
       onRetry?.(info)
-    } catch {}
+    } catch {
+      // ignore: a failing UI callback must not break the call
+    }
   }
   for (let attempt = 1; ; attempt++) {
     const t0 = Date.now()
@@ -455,7 +504,7 @@ export async function postWithRetry(url, { headers, body, signal, what, onRetry 
         method: 'POST',
         headers,
         body,
-        signal,
+        ...(signal ? { signal } : {}),
         dispatcher: dispatcher(),
       })
       log[res.ok ? 'debug' : 'warn'](
@@ -487,7 +536,7 @@ export async function postWithRetry(url, { headers, body, signal, what, onRetry 
       }
       lastErr = e
       log.warn(`attempt ${attempt} of ${what} failed after ${Date.now() - t0} ms`, e)
-      const code = describeError(e).code
+      const code = describeError(e).code ?? ''
       if (!RETRY_CODES.has(code) || triesOther >= n.retries) {
         break
       }
@@ -505,10 +554,8 @@ export async function postWithRetry(url, { headers, body, signal, what, onRetry 
 export default {
   /**
    * Plugin entry point: provides the "llm" service and GET /config.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<LlmConfig>) {
     cfg = k.config || {}
     log = k.logger
     agent = null

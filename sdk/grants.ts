@@ -40,7 +40,10 @@ export function addGrant(g: GrantSet, e: unknown): void {
 }
 
 /** Why a remembered grant covers this tool, or null. */
-export function grantReason(g: GrantSet, spec: { name: string; owner?: string | undefined }): string | null {
+export function grantReason(
+  g: GrantSet,
+  spec: { name: string; owner?: string | undefined },
+): string | null {
   if (spec.owner && g.plugins.has(spec.owner)) {
     return `all "${spec.owner}" tools are allowed in this session`
   }

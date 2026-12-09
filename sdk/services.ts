@@ -168,13 +168,13 @@ export interface LlmStreamArgs {
 
 /** Text deltas `{content, reasoning}`, then one final item with `toolCalls`. */
 export interface LlmDelta {
-  content?: string
-  reasoning?: string
-  toolCalls?: Array<{ id: string; name: string; arguments: string }>
-  thinkingBlocks?: unknown[]
-  usage?: Record<string, unknown>
-  timings?: Record<string, unknown>
-  contextWindow?: number | null
+  content?: string | undefined
+  reasoning?: string | undefined
+  toolCalls?: Array<{ id: string; name: string; arguments: string }> | undefined
+  thinkingBlocks?: unknown[] | undefined
+  usage?: Record<string, unknown> | undefined
+  timings?: Record<string, unknown> | undefined
+  contextWindow?: number | null | undefined
   [k: string]: unknown
 }
 
@@ -184,7 +184,6 @@ export interface ProviderStatus {
   endpoint: string
   model: string
   models: string[]
-  [k: string]: unknown
 }
 
 export interface LlmService {

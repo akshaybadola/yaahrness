@@ -222,12 +222,16 @@ export type Gate = { ok: true } | { ok: false; reason: string }
 
 // ---------------------------------------------------------------- the plugin API (`k`)
 
+/**
+ * The plugin's logger (`k.logger`): call it for info, or use the level methods. Arguments after the
+ * message are key=value fields (a plain object) or an error, which is described in full.
+ */
 export interface Logger {
-  (msg: string): void
-  debug(msg: string, fields?: Record<string, unknown>): void
-  info(msg: string, fields?: Record<string, unknown>): void
-  warn(msg: string, fields?: Record<string, unknown>): void
-  error(msg: string, fields?: Record<string, unknown>): void
+  (msg: string, ...a: unknown[]): void
+  debug(msg: string, ...a: unknown[]): void
+  info(msg: string, ...a: unknown[]): void
+  warn(msg: string, ...a: unknown[]): void
+  error(msg: string, ...a: unknown[]): void
 }
 
 export type Awaitable<T> = T | Promise<T>

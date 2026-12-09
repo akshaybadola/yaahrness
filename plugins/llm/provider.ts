@@ -25,28 +25,34 @@ import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { env } from '../../kernel/util.ts'
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- this module translates JSON wire formats
+   (OpenAI, Anthropic, Responses, Gemini requests and SSE events): their objects stay loose */
+
+/** A JSON object of an upstream wire format. */
+type Wire = Record<string, any>
+
 /**
  * Connection details come from the shell environment that launches the server. They are used only
  * here (server side); the browser never sees the key.
  */
 // TODO: Should not be required but configurable
-export const REQUIRED = {
+export const REQUIRED: Record<string, string[]> = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],
   gemini: ['GEMINI_API_KEY', 'GEMINI_API_MODEL'], // GEMINI_API_ENDPOINT is optional
 }
 
 /** Endpoints used when <P>_API_ENDPOINT is unset. */
-const DEFAULT_ENDPOINT = {
+const DEFAULT_ENDPOINT: Record<string, string> = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
 }
 
 /** Base URL of a provider (env, else its default), without a trailing slash. */
-const endpointFor = (p) =>
+const endpointFor = (p: string): string =>
   (env(`${p.toUpperCase()}_API_ENDPOINT`) || DEFAULT_ENDPOINT[p] || '').replace(/\/+$/, '')
 
 /** Comma-separated environment variable as a trimmed, non-empty list. */
-const list = (name) =>
+const list = (name: string) =>
   env(name)
     .split(',')
     .map((x) => x.trim())
@@ -54,17 +60,14 @@ const list = (name) =>
 
 /**
  * Names of required environment variables that are not set.
- *
- * @param {string} p  provider id ("azure", "openai" or "gemini")
- * @returns {string[]}
  */
-export const missing = (p) => (REQUIRED[p] || []).filter((n) => !env(n))
+export const missing = (p: string): string[] => (REQUIRED[p] || []).filter((n) => !env(n))
 
 /**
  * Models the UI may pick: <P>_API_MODEL (default, first) plus optional comma-separated
  * <P>_API_MODELS. For Azure these are deployment names.
  */
-const modelsFor = (p) => {
+const modelsFor = (p: string): string[] => {
   const P = p.toUpperCase()
   return [...new Set([env(`${P}_API_MODEL`), ...list(`${P}_API_MODELS`)].filter(Boolean))]
 }
@@ -75,11 +78,18 @@ export const EFFORTS = ['minimal', 'low', 'medium', 'high']
 
 /**
  * Per-provider configuration status for the UI (never includes keys).
- *
- * @returns {Object<string, {ok: boolean, missing: string[], endpoint: string, model: string, models: string[]}>}
  */
-export function status() {
-  const out = {}
+/** Configuration status of one provider (never includes keys). */
+export interface ProviderInfo {
+  ok: boolean
+  missing: string[]
+  endpoint: string
+  model: string
+  models: string[]
+}
+
+export function status(): Record<string, ProviderInfo> {
+  const out: Wire = {}
   for (const p of Object.keys(REQUIRED)) {
     const m = missing(p)
     out[p] = {
@@ -96,17 +106,16 @@ export function status() {
 // ---- API selection ------------------------------------------------------------------------
 
 /** Is this model a Claude deployment (served through the Messages API)? */
-const isAnthropicModel = (model) =>
+const isAnthropicModel = (model: string): boolean =>
   /^claude/i.test(model) || list('AZURE_ANTHROPIC_MODELS').includes(model)
 
 /**
  * Which upstream API serves this provider/model.
- *
- * @param {string} provider
- * @param {string} model
- * @returns {'anthropic-messages'|'openai-responses'|'openai-chat'|'gemini-generate'}
  */
-export function apiFor(provider, model) {
+/** The upstream APIs. */
+export type Api = 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'gemini-generate'
+
+export function apiFor(provider: string, model: string): Api {
   const P = provider.toUpperCase()
   if (provider === 'gemini') {
     return 'gemini-generate'
@@ -123,7 +132,7 @@ export function apiFor(provider, model) {
 // ---- shared helpers -----------------------------------------------------------------------
 
 /** JSON.parse that returns {} instead of throwing. */
-const safeJson = (x) => {
+const safeJson = (x: any) => {
   try {
     return JSON.parse(x || '{}')
   } catch {
@@ -132,37 +141,38 @@ const safeJson = (x) => {
 }
 
 /** Plain text of an OpenAI message content (string or parts). */
-const textOf = (content) =>
+const textOf = (content: any) =>
   typeof content === 'string'
     ? content
-    : (content || []).map((p) => (p?.type === 'text' ? p.text || '' : '')).join('')
+    : (content || []).map((p: any) => (p?.type === 'text' ? p.text || '' : '')).join('')
 
 /** Tool result content as a string. */
-const toolOutput = (c) => (typeof c === 'string' ? c : JSON.stringify(c ?? ''))
+const toolOutput = (c: any) => (typeof c === 'string' ? c : JSON.stringify(c ?? ''))
 
 /** This adapter's own reasoning blocks from an assistant message (foreign ones are dropped). */
-const ownBlocks = (m, types) =>
-  (Array.isArray(m.thinking_blocks) ? m.thinking_blocks : []).filter((b) => types.includes(b?.type))
+const ownBlocks = (m: any, types: any) =>
+  (Array.isArray(m.thinking_blocks) ? m.thinking_blocks : []).filter((b: any) =>
+    types.includes(b?.type),
+  )
 
 /** Wrap a delta as one OpenAI-style SSE data frame. */
-const frame = (delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
-const usageFrame = (usage) => `data: ${JSON.stringify({ choices: [], usage })}\n\n`
-const errorFrame = (message) =>
+const frame = (delta: any) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
+const usageFrame = (usage: any) => `data: ${JSON.stringify({ choices: [], usage })}\n\n`
+const errorFrame = (message: string) =>
   `data: ${JSON.stringify({ error: { message: message || 'Upstream error' } })}\n\n`
 
 /**
  * Line-splitting SSE transform: each complete `data:` JSON line goes to `handle`, whose string
  * result is emitted. The tail is flushed at end of stream, so a final unterminated line is not lost;
  * then `end()` (optional) may emit closing frames.
- *
- * @param {(event: object) => string} handle
- * @param {() => string} [end]
- * @returns {Transform}
  */
-function sseTransform(handle, end) {
+function sseTransform(
+  handle: (event: any) => string | null | undefined | void,
+  end?: () => string,
+): Transform {
   const dec = new StringDecoder('utf8')
   let buf = ''
-  const run = (raw) => {
+  const run = (raw: any) => {
     const line = raw.trim()
     if (!line.startsWith('data:')) {
       return ''
@@ -179,7 +189,7 @@ function sseTransform(handle, end) {
     transform(chunk, _enc, cb) {
       buf += dec.write(chunk)
       const lines = buf.split('\n')
-      buf = lines.pop()
+      buf = lines.pop() ?? ''
       cb(null, lines.map(run).join(''))
     },
     flush(cb) {
@@ -195,7 +205,7 @@ function sseTransform(handle, end) {
 // Messages API at {resource}.services.ai.azure.com/anthropic/v1/messages.
 
 /** Older models only support manual thinking budgets; newer ones (4.6+, 5.x) use adaptive + effort. */
-const isLegacyThinking = (model) =>
+const isLegacyThinking = (model: string): boolean =>
   /^claude-(?:opus|sonnet|haiku)-4(?:-[015])?(?:-\d{8})?$|^claude-3/i.test(model)
 
 /**
@@ -215,7 +225,7 @@ function anthropicBase() {
 }
 
 /** Convert one OpenAI message part (text / image_url) to an Anthropic content block. */
-function convertPart(p) {
+function convertPart(p: any) {
   if (p?.type === 'text') {
     return p.text ? { type: 'text', text: p.text } : null
   }
@@ -234,16 +244,12 @@ function convertPart(p) {
 
 /**
  * Translate an OpenAI-style request into an Anthropic Messages API body.
- *
- * @param {object} input  `{messages, tools, reasoning_effort, temperature}`
- * @param {string} model
- * @returns {object} request body
  */
-function toAnthropic(input, model) {
+function toAnthropic(input: any, model: any) {
   const system = []
-  const messages = []
+  const messages: any[] = []
   /** Append content blocks, merging into the previous message when the role repeats. */
-  const push = (role, parts) => {
+  const push = (role: any, parts: any) => {
     const last = messages.at(-1)
     if (last && last.role === role) {
       const all = [...last.content, ...parts]
@@ -258,12 +264,15 @@ function toAnthropic(input, model) {
   }
 
   let maxTokens = Number(env('AZURE_ANTHROPIC_MAX_TOKENS')) || 16000
-  const body = { model, stream: true }
+  const body: Wire = { model, stream: true }
   let thinkingOn = false
   if (EFFORTS.includes(input.reasoning_effort)) {
     const effort = input.reasoning_effort
     if (isLegacyThinking(model)) {
-      const budget = { minimal: 1024, low: 2048, medium: 8192, high: 16384 }[effort]
+      const budget =
+        ({ minimal: 1024, low: 2048, medium: 8192, high: 16384 } as Record<string, number>)[
+          effort
+        ] ?? 8192
       body.thinking = { type: 'enabled', budget_tokens: budget }
       maxTokens = Math.max(maxTokens, budget + 4096) // max_tokens must exceed the budget
       thinkingOn = true
@@ -302,13 +311,13 @@ function toAnthropic(input, model) {
           : []
         : (m.content || []).map(convertPart).filter(Boolean)
     if (m.role === 'system' || m.role === 'developer') {
-      system.push(parts.map((p) => p.text || '').join('\n'))
+      system.push(parts.map((p: any) => p.text || '').join('\n'))
       continue
     }
     if (m.role === 'assistant') {
       if (m.tool_calls?.length) {
         parts.push(
-          ...m.tool_calls.map((tc) => ({
+          ...m.tool_calls.map((tc: any) => ({
             type: 'tool_use',
             id: tc.id,
             name: tc.function.name,
@@ -336,7 +345,7 @@ function toAnthropic(input, model) {
     body.system = system.join('\n\n')
   }
   if (Array.isArray(input.tools) && input.tools.length) {
-    body.tools = input.tools.map((t) => ({
+    body.tools = input.tools.map((t: any) => ({
       name: t.function.name,
       description: t.function.description || '',
       input_schema: t.function.parameters || { type: 'object', properties: {} },
@@ -356,10 +365,8 @@ function toAnthropic(input, model) {
  *
  * AZURE_ANTHROPIC_CACHE=off disables it; AZURE_ANTHROPIC_CACHE_TTL=1h asks for the 1-hour cache
  * (writes cost 2x instead of 1.25x; worth it for agent runs with long tool waits).
- *
- * @param {object} body  Messages API request body (modified in place)
  */
-function addCacheBreakpoints(body) {
+function addCacheBreakpoints(body: any) {
   if (/^(off|0|false|no)$/i.test(env('AZURE_ANTHROPIC_CACHE'))) {
     return
   }
@@ -374,7 +381,8 @@ function addCacheBreakpoints(body) {
   // last block that may carry cache_control (thinking blocks may not)
   const last = body.messages.at(-1)
   const block = last?.content.findLast(
-    (b) => b.type !== 'thinking' && b.type !== 'redacted_thinking' && (b.type !== 'text' || b.text),
+    (b: any) =>
+      b.type !== 'thinking' && b.type !== 'redacted_thinking' && (b.type !== 'text' || b.text),
   )
   if (block) {
     block.cache_control = mark()
@@ -384,16 +392,14 @@ function addCacheBreakpoints(body) {
 /**
  * Stream transform: Anthropic SSE in, OpenAI-style chunks out
  * (`{choices:[{delta:{content|reasoning_content|tool_calls|thinking_block}}]}`).
- *
- * @returns {Transform}
  */
 export function anthropicToOpenAI() {
-  const blocks = {} // block index -> thinking block being accumulated
-  const toolIdx = {} // block index -> OpenAI tool_calls index
-  const toolHasArgs = {} // block index -> saw any argument JSON
+  const blocks: Wire = {} // block index -> thinking block being accumulated
+  const toolIdx: Wire = {} // block index -> OpenAI tool_calls index
+  const toolHasArgs: Wire = {} // block index -> saw any argument JSON
   let nTools = 0
-  const usage = { prompt_tokens: 0, completion_tokens: 0 }
-  return sseTransform((j) => {
+  const usage: Wire = { prompt_tokens: 0, completion_tokens: 0 }
+  return sseTransform((j: any) => {
     switch (j.type) {
       case 'message_start': {
         // input is split into uncached + cache reads + cache writes; the window sees all three
@@ -499,12 +505,12 @@ export function anthropicToOpenAI() {
 // thinking_blocks of type "reasoning", which keeps chain-of-thought across tool calls.
 
 /** OpenAI message content -> Responses input content (string, or input_text / input_image parts). */
-function toResponsesContent(content) {
+function toResponsesContent(content: any) {
   if (typeof content === 'string') {
     return content
   }
   return (content || [])
-    .map((p) => {
+    .map((p: any) => {
       if (p?.type === 'text') {
         return p.text ? { type: 'input_text', text: p.text } : null
       }
@@ -522,13 +528,8 @@ function toResponsesContent(content) {
 
 /**
  * Translate an OpenAI Chat-style request into a Responses API body.
- *
- * @param {object} input
- * @param {string} model  model id (Azure: deployment name)
- * @param {string} P  provider prefix for env lookups ("AZURE" / "OPENAI")
- * @returns {object}
  */
-function toResponses(input, model, P) {
+function toResponses(input: any, model: any, P: any) {
   const instructions = []
   const items = []
   const reasoning = EFFORTS.includes(input.reasoning_effort)
@@ -568,7 +569,7 @@ function toResponses(input, model, P) {
     }
   }
 
-  const body = { model, input: items, stream: true, store: false }
+  const body: Wire = { model, input: items, stream: true, store: false }
   if (instructions.length) {
     body.instructions = instructions.join('\n\n')
   }
@@ -585,7 +586,7 @@ function toResponses(input, model, P) {
     body.temperature = input.temperature
   }
   if (Array.isArray(input.tools) && input.tools.length) {
-    body.tools = input.tools.map((t) => ({
+    body.tools = input.tools.map((t: any) => ({
       type: 'function',
       name: t.function.name,
       description: t.function.description || '',
@@ -603,14 +604,12 @@ function toResponses(input, model, P) {
 /**
  * Stream transform: Responses API SSE in, OpenAI Chat-style chunks out. Reasoning items arrive as
  * `thinking_block` deltas, usage as a final usage frame.
- *
- * @returns {Transform}
  */
 export function responsesToOpenAI() {
-  const toolIdx = {} // output_index -> OpenAI tool_calls index
-  const toolHasArgs = {}
+  const toolIdx: Wire = {} // output_index -> OpenAI tool_calls index
+  const toolHasArgs: Wire = {}
   let nTools = 0
-  return sseTransform((j) => {
+  return sseTransform((j: any) => {
     switch (j.type) {
       case 'response.output_text.delta':
         return j.delta ? frame({ content: j.delta }) : ''
@@ -668,7 +667,7 @@ export function responsesToOpenAI() {
       case 'response.completed':
       case 'response.incomplete': {
         const u = j.response?.usage || {}
-        const usage = {
+        const usage: Wire = {
           prompt_tokens: u.input_tokens || 0,
           completion_tokens: u.output_tokens || 0,
           total_tokens: u.total_tokens || (u.input_tokens || 0) + (u.output_tokens || 0),
@@ -703,18 +702,18 @@ export function responsesToOpenAI() {
 const SKIP_SIGNATURE = 'skip_thought_signature_validator'
 
 /** Gemini 2.x models take a token budget; 3+ take thinkingLevel. 1.x / 2.0 do not think. */
-const geminiGen = (model) => {
+const geminiGen = (model: any) => {
   const m = /gemini-(\d+(?:\.\d+)?)/i.exec(model)
   return m ? Number(m[1]) : 99 // unknown names (aliases, tunes): assume a current model
 }
 
 /** generationConfig.thinkingConfig for an effort ('' = model default, thoughts still shown). */
-function geminiThinking(model, effort) {
+function geminiThinking(model: any, effort: any) {
   const gen = geminiGen(model)
   if (gen < 2.5) {
     return undefined
   }
-  const out = {}
+  const out: Wire = {}
   if (!/^(off|0|false|no)$/i.test(env('GEMINI_INCLUDE_THOUGHTS'))) {
     out.includeThoughts = true
   }
@@ -722,7 +721,9 @@ function geminiThinking(model, effort) {
     const pro = /pro/i.test(model)
     if (gen < 3) {
       // 2.5 Pro cannot switch thinking off (minimum 128); Flash can (0)
-      out.thinkingBudget = { minimal: pro ? 128 : 0, low: 1024, medium: 8192, high: 24576 }[effort]
+      out.thinkingBudget = (
+        { minimal: pro ? 128 : 0, low: 1024, medium: 8192, high: 24576 } as Record<string, number>
+      )[effort]
       if (out.thinkingBudget === 0) {
         delete out.includeThoughts
       }
@@ -735,7 +736,7 @@ function geminiThinking(model, effort) {
 }
 
 /** OpenAI message part -> Gemini part (text / inline image). Remote image URLs are dropped. */
-function toGeminiPart(p) {
+function toGeminiPart(p: any) {
   if (p?.type === 'text') {
     return p.text ? { text: p.text } : null
   }
@@ -749,7 +750,7 @@ function toGeminiPart(p) {
 }
 
 /** Tool output as a functionResponse.response object (must be a JSON object). */
-function toolResponse(content, isError) {
+function toolResponse(content: any, isError: any) {
   const text = toolOutput(content)
   if (isError) {
     return { error: text }
@@ -762,16 +763,12 @@ function toolResponse(content, isError) {
 
 /**
  * Translate an OpenAI-style request into a Gemini generateContent body.
- *
- * @param {object} input  `{messages, tools, reasoning_effort, temperature}`
- * @param {string} model
- * @returns {object} request body
  */
-function toGemini(input, model) {
+function toGemini(input: any, model: any) {
   const system = []
-  const contents = []
-  const names = {} // tool_call_id -> function name (functionResponse needs the name)
-  const push = (role, parts) => {
+  const contents: any[] = []
+  const names: Wire = {} // tool_call_id -> function name (functionResponse needs the name)
+  const push = (role: any, parts: any) => {
     const last = contents.at(-1)
     if (last && last.role === role) {
       last.parts.push(...parts) // parallel function responses go in one content
@@ -804,7 +801,7 @@ function toGemini(input, model) {
     }
     if (m.role === 'assistant') {
       // signatures only replay into the model that made them
-      const sig = ownBlocks(m, ['gemini_signatures']).find((b) => b.model === model) || {}
+      const sig = ownBlocks(m, ['gemini_signatures']).find((b: any) => b.model === model) || {}
       const calls = sig.calls || {}
       const parts = []
       const text = textOf(m.content)
@@ -813,7 +810,7 @@ function toGemini(input, model) {
       } else if (sig.text && !m.tool_calls?.length) {
         parts.push({ text: '', thoughtSignature: sig.text })
       }
-      ;(m.tool_calls || []).forEach((tc, i) => {
+      ;(m.tool_calls || []).forEach((tc: any, i: number) => {
         names[tc.id] = tc.function.name
         const s = calls[tc.id] || (strict && i === 0 ? SKIP_SIGNATURE : '')
         parts.push({
@@ -844,14 +841,14 @@ function toGemini(input, model) {
     contents.shift()
   }
 
-  const body = { contents }
+  const body: Wire = { contents }
   if (system.join('').trim()) {
     body.systemInstruction = { parts: [{ text: system.join('\n\n') }] }
   }
   if (Array.isArray(input.tools) && input.tools.length) {
     body.tools = [
       {
-        functionDeclarations: input.tools.map((t) => ({
+        functionDeclarations: input.tools.map((t: any) => ({
           name: t.function.name,
           description: t.function.description || '',
           // full JSON Schema (the older `parameters` field rejects additionalProperties, $ref, ...)
@@ -860,7 +857,7 @@ function toGemini(input, model) {
       },
     ]
   }
-  const gc = {}
+  const gc: Wire = {}
   const thinking = geminiThinking(model, input.reasoning_effort)
   if (thinking) {
     gc.thinkingConfig = thinking
@@ -894,17 +891,14 @@ const GEMINI_BAD_FINISH = new Set([
 /**
  * Stream transform: Gemini SSE (`alt=sse`, one GenerateContentResponse per event) in, OpenAI-style
  * chunks out. Each functionCall arrives whole, so it becomes one complete tool_calls delta.
- *
- * @param {string} model  model id, stored with the signatures
- * @returns {Transform}
  */
-export function geminiToOpenAI(model) {
-  const sig = { type: 'gemini_signatures', model, calls: {}, text: '' }
+export function geminiToOpenAI(model = ''): Transform {
+  const sig: Wire = { type: 'gemini_signatures', model, calls: {}, text: '' }
   let nTools = 0
   let produced = false
-  let usage = null
+  let usage: any = null
   let failed = ''
-  const handle = (j) => {
+  const handle = (j: any) => {
     if (j.error) {
       failed = j.error.message || 'Gemini error'
       return errorFrame(failed)
@@ -987,14 +981,21 @@ export function geminiToOpenAI(model) {
 /**
  * Build the upstream HTTP request for a provider.
  *
- * @param {string} provider  "azure", "openai" or "gemini"
- * @param {object} input  OpenAI-style request (`model`, `messages`, `tools`, ...)
- * @returns {{url: string, headers: object, body: object, anthropic?: boolean, responses?: boolean,
- *   gemini?: boolean}}  `anthropic` / `responses` / `gemini`: pipe the stream through
- *   anthropicToOpenAI() / responsesToOpenAI() / geminiToOpenAI(model)
  * @throws {Error} (status 400) when the model is not in the allowed list
  */
-export function upstream(provider, input) {
+/** The HTTP request for one upstream call (and which stream adapter its reply needs). */
+export interface Upstream {
+  url: string
+  headers: Record<string, string>
+  body: Wire
+  /** the model actually used (Gemini) */
+  model?: string
+  anthropic?: boolean
+  responses?: boolean
+  gemini?: boolean
+}
+
+export function upstream(provider: string, input: Wire): Upstream {
   const P = provider.toUpperCase()
   const base = env(`${P}_API_ENDPOINT`).replace(/\/+$/, '')
   const key = env(`${P}_API_KEY`)
@@ -1048,13 +1049,13 @@ export function upstream(provider, input) {
   }
 
   // openai-chat
-  const body = { ...input }
+  const body: Wire = { ...input }
   delete body.model
   if (body.stream) {
     body.stream_options = { include_usage: true } // otherwise streamed replies carry no usage
   }
   // client-only fields (thinking blocks, error flag) are not part of the OpenAI schema
-  body.messages = (body.messages || []).map(({ thinking_blocks, is_error, ...m }) => m)
+  body.messages = (body.messages || []).map(({ thinking_blocks, is_error, ...m }: Wire) => m)
   // Reasoning models reject temperature, so effort wins when both are present.
   if (EFFORTS.includes(body.reasoning_effort)) {
     delete body.temperature
