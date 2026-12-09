@@ -184,7 +184,12 @@ test('assets + contributions: plugin browser modules are served, traversal is no
     const c = (await b.api('GET', '/contributions?point=ui.renderer')).json
     const item = (c.items || c.contributions || c).find?.((x) => (x.data || x).kind === 'x.egress')
     assert.ok(item, JSON.stringify(c))
-    assert.equal((await b.api('GET', '/assets/sandbox-egress/egress-event.js')).status, 200)
+    assert.equal((item.data || item).module, 'egress-event.ts')
+    const mod = await b.api('GET', '/assets/sandbox-egress/egress-event.ts')
+    assert.equal(mod.status, 200)
+    assert.match(mod.headers.get('content-type'), /^text\/javascript/)
+    assert.doesNotMatch(mod.text, /import type|: HTMLElement/) // served type-stripped
+    assert.equal((await b.api('GET', '/assets/sandbox-egress/..%2findex.ts')).status >= 400, true)
     assert.equal((await b.api('GET', '/assets/sandbox-egress/..%2findex.js')).status >= 400, true)
     assert.equal(
       (await b.api('GET', '/assets/sandbox-egress/forwarder%2fforward.py')).status >= 400,

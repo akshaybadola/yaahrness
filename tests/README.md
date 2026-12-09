@@ -16,8 +16,8 @@ Not covered anywhere: real Podman (unix-socket bind mounts, userns), the real im
 
 ## Real Podman
 `REAL_PODMAN=1 npm run test:podman` (needs the image: `npm run sandbox:build` or `SANDBOX_IMAGE=localhost/...`). Checks hardening flags took effect (read-only root, CapEff 0, NoNewPrivs, no direct network/DNS),
-timeout/Stop, and the egress path (`--network=none`, forwarder bridges to the in-process proxy, 403 for non-allowlisted hosts, `x.egress` events). Add `REAL_PODMAN_NET=1` for one real HTTPS HEAD to pypi.org via CONNECT.
-It creates only the per-session `chatsbx-<session>` container and a socket directory under `$TMPDIR`.
+timeout/Stop, and the egress path (pasta + the nftables lockdown: no direct connections, only the host proxy `egress_proxy.py`, 403 for non-allowlisted hosts). Add `REAL_PODMAN_NET=1` for one real HTTPS HEAD to pypi.org via CONNECT.
+It creates only the per-session `chatsbx-<session>` container.
 
 ## Example
 ```bash

@@ -40,11 +40,11 @@ const keepUrl = {
   name: 'keep-import-meta-url',
   /** Register the loader. */
   setup(b) {
-    b.onLoad({ filter: /\/plugins\/.*\.(m?js|jsx)$/ }, (a) => ({
+    b.onLoad({ filter: /\/plugins\/.*\.(m?js|jsx|ts)$/ }, (a) => ({
       contents: fs
         .readFileSync(a.path, 'utf8')
         .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(a.path).href)),
-      loader: a.path.endsWith('x') ? 'jsx' : 'js',
+      loader: a.path.endsWith('.ts') ? 'ts' : a.path.endsWith('x') ? 'jsx' : 'js',
     }))
   },
 }

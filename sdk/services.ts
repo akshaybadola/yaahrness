@@ -130,8 +130,8 @@ export interface EgressProxy {
 
 export interface EgressService {
   list(): Awaitable<string[]>
-  /** add a domain (the proxy reloads); false when it was already there */
-  add(domain: string): Awaitable<boolean>
+  /** add a domain (normalized: lower-case host or `*.host`; the proxy reloads); returns the entry */
+  add(domain: string): Awaitable<string>
   isAllowed(host: string): Awaitable<boolean>
   health(): Awaitable<Health>
   /** start the proxy if needed and describe it for a sandbox backend */

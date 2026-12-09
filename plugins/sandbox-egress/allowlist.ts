@@ -9,7 +9,7 @@
  *   allow.add('10.0.0.1')              // throws: IP addresses are not allowed
  */
 import fs from 'node:fs'
-import { matches, parseAllow } from './filter.js'
+import { matches, parseAllow } from './filter.ts'
 
 /** What a valid allowlist entry looks like: a host name, optionally with a leading "*." wildcard. */
 export const DOMAIN_RE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/
@@ -17,11 +17,9 @@ export const DOMAIN_RE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 /**
  * Turn user or model input into a clean allowlist entry.
  *
- * @param {string} input  "https://Example.com/path", "example.com:443", "*.example.com" ...
- * @returns {string}  lower-case host (or "*.host")
  * @throws {Error} for IP addresses, junk and wildcards on a bare TLD ("*.com")
  */
-export function normalizeDomain(input) {
+export function normalizeDomain(input: unknown): string {
   const domain = String(input || '')
     .trim()
     .toLowerCase()
@@ -41,12 +39,15 @@ export function normalizeDomain(input) {
 
 /**
  * Open (and create if needed) an allowlist file.
- *
- * @param {string} file  path of the allowlist text file
- * @param {string[]} defaults  entries written when the file does not exist yet
- * @returns {{list: () => string[], add: (domain: string) => string, isAllowed: (host: string) => boolean}}
  */
-export function createAllowlist(file, defaults) {
+/** The allowlist file's operations. */
+export interface Allowlist {
+  list(): string[]
+  add(domain: unknown): string
+  isAllowed(host: string): boolean
+}
+
+export function createAllowlist(file: string, defaults: string[]): Allowlist {
   if (!fs.existsSync(file)) {
     const header = '# one host per line; "*.example.com" matches subdomains only\n'
     fs.writeFileSync(file, `${header}${defaults.join('\n')}\n`, { mode: 0o600 })
@@ -64,7 +65,7 @@ export function createAllowlist(file, defaults) {
   }
 
   /** All entries in file order, comments removed. */
-  function list() {
+  function list(): string[] {
     return fs
       .readFileSync(file, 'utf8')
       .split('\n')
@@ -73,7 +74,7 @@ export function createAllowlist(file, defaults) {
   }
 
   /** Add one entry (idempotent). The file is replaced atomically so readers never see a partial write. */
-  function add(domain) {
+  function add(domain: unknown): string {
     const entry = normalizeDomain(domain)
     if (!list().includes(entry)) {
       const tmp = `${file}.tmp`
@@ -85,7 +86,7 @@ export function createAllowlist(file, defaults) {
   }
 
   /** True when the host matches an entry exactly or through a "*." wildcard. */
-  function isAllowed(host) {
+  function isAllowed(host: string): boolean {
     return matches(current(), host)
   }
 

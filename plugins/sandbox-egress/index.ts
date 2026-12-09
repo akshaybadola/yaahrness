@@ -17,8 +17,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import type { ChildProcess } from 'node:child_process'
 import { num } from '../../kernel/util.ts'
-import { createAllowlist } from './allowlist.js'
+import type { EgressService } from '../../sdk/services.ts'
+import type { PluginApi } from '../../sdk/types.ts'
+import { createAllowlist } from './allowlist.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
@@ -27,12 +30,26 @@ const READY_TIMEOUT_MS = 5_000
 
 /**
  * Read the plugin configuration (environment, overridden by plugins.config["sandbox-egress"]).
- *
- * @param {object} env  process.env
- * @param {object} over  per-plugin config from harness.config.json
- * @returns {object} config
  */
-export function configFrom(env, over = {}) {
+/** Plugin configuration (plugin.json settings over SANDBOX_EGRESS_* variables). */
+export interface EgressConfig {
+  allow: string[]
+  /** host address the proxy binds */
+  listen: string
+  port: number
+  /** name used in HTTP_PROXY */
+  proxyHost: string
+  /** proxy IP as seen from the sandbox; '' = the backend resolves proxyHost */
+  proxyAddr: string
+  python: string
+  /** tests only */
+  allowPrivate: boolean
+}
+
+export function configFrom(
+  env: Record<string, string | undefined>,
+  over: Partial<EgressConfig> = {},
+): EgressConfig {
   return {
     allow: DEFAULT_ALLOW,
     listen: env.SANDBOX_EGRESS_LISTEN || '127.0.0.1', // host address the proxy binds
@@ -47,11 +64,10 @@ export function configFrom(env, over = {}) {
 
 /**
  * The environment a sandbox needs to use the proxy.
- *
- * @param {object} cfg  from configFrom()
- * @returns {object} HTTP(S)_PROXY / NO_PROXY in both cases
  */
-export function proxyEnv(cfg) {
+export function proxyEnv(
+  cfg: Pick<EgressConfig, 'proxyAddr' | 'proxyHost' | 'port'>,
+): Record<string, string> {
   const url = `http://${cfg.proxyAddr || cfg.proxyHost}:${cfg.port}`
   const noProxy = 'localhost,127.0.0.1'
   return {
@@ -66,11 +82,8 @@ export function proxyEnv(cfg) {
 
 /**
  * Does a command exist and run? (`<cmd> --version` exits 0)
- *
- * @param {string} cmd
- * @returns {boolean}
  */
-function runs(cmd) {
+function runs(cmd: string): boolean {
   const r = spawnSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 })
   return r.status === 0
 }
@@ -78,15 +91,13 @@ function runs(cmd) {
 export default {
   /**
    * Plugin entry point called by the kernel.
-   *
-   * @param {object} k  the kernel API object (docs/PLUGIN_CONTRACT.md)
    */
-  setup(k) {
+  setup(k: PluginApi<Partial<EgressConfig>>) {
     const cfg = configFrom(process.env, k.config)
     k.settings.effective(() => ({ ...cfg }))
     const allowFile = path.join(k.dataDir, 'allow.txt')
     const allowlist = createAllowlist(allowFile, cfg.allow)
-    let proxy = null // { child, ready: Promise }
+    let proxy: { child: ChildProcess; ready: Promise<void> } | null = null
 
     /** Ask the running proxy to re-read the allowlist file. */
     function reload() {
@@ -97,8 +108,6 @@ export default {
 
     /**
      * Start the host proxy once (again if it died) and wait until it listens.
-     *
-     * @returns {Promise<void>}
      */
     function ensureProxy() {
       if (proxy && proxy.child.exitCode === null && proxy.child.signalCode === null) {
@@ -116,7 +125,7 @@ export default {
       ]
       const child = spawn(cfg.python, args, { stdio: ['ignore', 'ignore', 'pipe'] })
       let tail = ''
-      const ready = new Promise((resolve, reject) => {
+      const ready = new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           reject(new Error(`egress proxy did not start in time: ${tail.trim()}`))
         }, READY_TIMEOUT_MS)
@@ -154,7 +163,7 @@ export default {
     k.services.provide('egress', {
       list: allowlist.list,
       /** Add a domain and make the proxy pick it up immediately. */
-      add(domain) {
+      add(domain: string) {
         const added = allowlist.add(domain)
         reload()
         return added
@@ -172,8 +181,6 @@ export default {
 
       /**
        * Start the proxy if needed and describe it for a sandbox backend.
-       *
-       * @returns {Promise<{host: string, addr: string|null, port: number, env: object}>}
        */
       async proxy() {
         await ensureProxy()
@@ -205,7 +212,7 @@ export default {
         },
       },
       /** Add the domain after the human approved this call. */
-      run: async ({ domain }) => {
+      run: async ({ domain }: { domain?: unknown }) => {
         const added = allowlist.add(domain)
         reload()
         return {
@@ -225,7 +232,7 @@ export default {
     })
 
     // older sessions contain x.egress events from the previous per-session proxy
-    k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.js' })
+    k.contribute('ui.renderer', { kind: 'x.egress', module: 'egress-event.ts' })
     k.assets('ui')
   },
 }

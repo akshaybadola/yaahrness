@@ -9,31 +9,30 @@
  *   matches(allow, 'pypi.org')           // false (wildcards never match the apex)
  */
 
+/** A parsed allowlist: exact host names and `.suffix`es (from `*.suffix` entries). */
+export interface Allow {
+  exact: Set<string>
+  suffix: string[]
+}
+
 /**
  * Check a host name against a parsed allowlist.
  * "example.com" matches only that host, "*.example.com" matches subdomains but not the apex.
- *
- * @param {{exact: Set<string>, suffix: string[]}} allow  result of parseAllow()
- * @param {string} host  host name as sent by the client
- * @returns {boolean}
  */
-export function matches({ exact, suffix }, host) {
+export function matches({ exact, suffix }: Allow, host: string): boolean {
   const name = String(host).toLowerCase().replace(/\.$/, '')
   if (exact.has(name)) {
     return true
   }
-  return suffix.some((s) => name.endsWith(s) && name.length > s.length)
+  return suffix.some((s: string) => name.endsWith(s) && name.length > s.length)
 }
 
 /**
  * Parse allowlist file text: one host per line, "#" starts a comment, "*.x.com" is a subdomain wildcard.
- *
- * @param {string} text
- * @returns {{exact: Set<string>, suffix: string[]}}  suffixes keep their leading dot (".x.com")
  */
-export function parseAllow(text) {
-  const exact = new Set()
-  const suffix = []
+export function parseAllow(text: string): Allow {
+  const exact = new Set<string>()
+  const suffix: string[] = []
   for (const raw of text.split('\n')) {
     const line = raw.replace(/#.*/, '').trim().toLowerCase()
     if (!line) {

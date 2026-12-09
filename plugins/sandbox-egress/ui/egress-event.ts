@@ -6,21 +6,28 @@
  *   🌐 allowed pypi.org:443
  *   ⛔ blocked example.org:443 (not on the allowlist)
  */
+import type { Mounted, RendererCtx } from '../../../sdk/ui.ts'
+
+/** Payload of an `x.egress` event (one proxy decision). */
+interface Decision {
+  verdict: string
+  host: string
+  port: number
+  reason?: string
+}
+
+type Ctx = RendererCtx<Decision>
 
 /**
  * Create the DOM for one event.
- *
- * @param {HTMLElement} host  element to render into
- * @param {{event: {payload: {verdict: string, host: string, port: number, reason?: string}}}} ctx
- * @returns {{update: Function, destroy: Function}}
  */
-export function mount(host, ctx) {
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const line = document.createElement('div')
   line.style.cssText = 'font:12px/1.4 ui-monospace,monospace;color:var(--muted,#888);padding:2px 0'
   host.appendChild(line)
 
   /** Show the decision text for the given context. */
-  const render = (c) => {
+  const render = (c: Ctx) => {
     const p = c.event.payload
     const verdict = p.verdict === 'allow' ? '🌐 allowed' : '⛔ blocked'
     const reason = p.reason ? ` (${p.reason})` : ''
