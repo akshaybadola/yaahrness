@@ -9,7 +9,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
-import { createHost } from './kernel/host.js'
+import { createHost } from './kernel/host.ts'
 
 /**
  * Vite plugin that starts the kernel (through the host, so it can restart) and mounts its API at /api.

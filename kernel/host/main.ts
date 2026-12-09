@@ -1,5 +1,5 @@
 /**
- * Entry point of a plugin host process (started by kernel/hosts.js with Node's permission model).
+ * Entry point of a plugin host process (started by kernel/hosts.ts with Node's permission model).
  * It loads Node plugins on request, gives each a remote `k` (remote-k.js) and relays tool
  * cancellation and shutdown. Talks to the kernel over the Node IPC channel; stdout/stderr go to the
  * kernel log.
@@ -10,7 +10,7 @@
  */
 import { pathToFileURL } from 'node:url'
 import { Peer } from '../rpc.ts'
-import { remoteK } from './remote-k.js'
+import { remoteK } from './remote-k.ts'
 import { describeError } from '../errors.ts'
 
 /** Per-plugin host bookkeeping: running tool calls and stop callbacks. */
@@ -19,11 +19,17 @@ const plugins = new Map()
 const peer = new Peer({
   name: `host:${process.env.HARNESS_HOST_GROUP || '?'}`,
   /** Send one message to the kernel. */
-  send: (o) => process.connected && process.send(o),
+  send: (o) => {
+    if (process.connected) process.send?.(o)
+  },
   methods: {
     /** Import a plugin and run its setup with a remote `k`. */
     'plugin.load': async ({ plugin, entry, init }) => {
-      const state = { pending: [], stoppers: [], tools: new Map() }
+      const state: { pending: Promise<unknown>[]; stoppers: Array<() => unknown>; tools: Map<string, any> } = {
+        pending: [],
+        stoppers: [],
+        tools: new Map(),
+      }
       plugins.set(plugin, state)
       const mod = await import(pathToFileURL(entry).href)
       const def = mod.default

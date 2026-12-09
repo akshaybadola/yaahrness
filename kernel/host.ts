@@ -1,6 +1,6 @@
 /**
  * Kernel host: owns the running kernel so it can be restarted in-process after configuration
- * changes (harness.config.json or the env file). serve.js and the Vite middleware talk to the host;
+ * changes (harness.config.json or the env file). serve.ts and the Vite middleware talk to the host;
  * requests that arrive during a restart wait for the new kernel.
  *
  * Example:
@@ -11,6 +11,8 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.ts'
+import type { Kernel } from './index.ts'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { applyEnvFile, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
 import { readConfig } from './configfile.ts'
@@ -18,21 +20,37 @@ import { createAuth } from './auth.ts'
 
 /**
  * Create the host and start the first kernel.
- *
- * @param {{root?: string, home?: string}} [options]
- * @returns {Promise<object>}  `{kernel, handler, rootHandlers, restart(), stop(), restartNeeded}`
  */
-export async function createHost({ root = process.cwd(), home } = {}) {
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export interface Host {
+  auth: ReturnType<typeof createAuth>
+  ports: Set<number>
+  kernel: Kernel | null
+  restartNeeded: boolean
+  restarting: boolean
+  root: string
+  home: string
+  configPath: string | null
+  envPath: string | null
+  start(): Promise<Kernel>
+  restart(): Promise<Kernel>
+  stop(): Promise<void>
+  handler(req: IncomingMessage, res: ServerResponse, next?: () => void): Promise<unknown>
+  readonly rootHandlers: any[]
+  [k: string]: any
+}
+
+export async function createHost({ root = process.cwd(), home }: { root?: string; home?: string } = {}): Promise<Host> {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
-  let ready = null
+  let ready: Promise<Kernel> | null = null
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
 
-  const host = {
+  const host: Host = {
     /** Sign-in state (token file in the home); kept across in-process restarts. */
     auth: createAuth({ home, warn: (line) => console.warn(`harness: ${line}`) }),
-    /** Ports the server listens on (registered by serve.js / the Vite plugin; never proxied to). */
-    ports: new Set(),
+    /** Ports the server listens on (registered by serve.ts / the Vite plugin; never proxied to). */
+    ports: new Set<number>(),
     kernel: null,
     restartNeeded: false,
     restarting: false,
@@ -63,8 +81,6 @@ export async function createHost({ root = process.cwd(), home } = {}) {
 
     /**
      * Stop every plugin and start a fresh kernel (same API token: signed-in browsers stay signed in).
-     *
-     * @returns {Promise<object>}  the new kernel
      */
     async restart() {
       if (ready && host.restarting) {
@@ -88,11 +104,8 @@ export async function createHost({ root = process.cwd(), home } = {}) {
 
     /**
      * Register the port the server listens on and return the one-time login URL to print.
-     *
-     * @param {string} base  e.g. "http://127.0.0.1:8787"
-     * @returns {string}
      */
-    listening(base) {
+    listening(base: any) {
       const port = Number(new URL(base).port) || 80
       host.ports.add(port)
       return host.auth.loginUrl(base)
@@ -104,11 +117,15 @@ export async function createHost({ root = process.cwd(), home } = {}) {
     },
 
     /** Connect-style handler that always reaches the current kernel. */
-    handler: async (req, res, next) => {
+    handler: async (req: any, res: any, next: any) => {
       if (host.restarting) {
         await ready
       }
       try {
+        if (!host.kernel) {
+          res.writeHead(503, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ error: { message: 'the kernel is starting' } }))
+        }
         return await host.kernel.handler(req, res, next)
       } catch (e) {
         // last resort: an error that escaped the kernel's handler answers 500 instead of ending

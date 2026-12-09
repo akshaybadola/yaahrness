@@ -1,6 +1,6 @@
 /**
  * Configuration editing: typed settings from manifests, validation, plugins.enabled, the env file,
- * and an in-process restart through the kernel host (kernel/host.js).
+ * and an in-process restart through the kernel host (kernel/host.ts).
  *
  * Example:
  *   REPO=$PWD node --test tests/config.test.mjs
@@ -11,7 +11,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createHost } from '../kernel/host.js'
+import { createHost } from '../kernel/host.ts'
 import {
   applyValues,
   checkSchema,

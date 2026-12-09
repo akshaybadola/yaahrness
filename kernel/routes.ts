@@ -854,7 +854,7 @@ export function coreRoutes(k: Kernel): Route[] {
           return fail(
             res,
             501,
-            'This kernel was not started by the host (kernel/host.js); restart the process instead.',
+            'This kernel was not started by the host (kernel/host.ts); restart the process instead.',
           )
         }
         await k.host.restart()

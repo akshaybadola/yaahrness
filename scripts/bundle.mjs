@@ -128,7 +128,7 @@ if (!args.has('--lint-only')) {
         (m, i) => `import * as p${i} from ${JSON.stringify(path.join(m.dir, m.entry))}`,
       ),
       `globalThis.__HARNESS_BUNDLED__ = {${inproc.map((m, i) => `${JSON.stringify(`${m.id}/${m.entry}`)}: p${i}`).join(', ')}}`,
-      `await import(${JSON.stringify(path.join(root, 'kernel', 'serve.js'))})`,
+      `await import(${JSON.stringify(path.join(root, 'kernel', 'serve.ts'))})`,
     ].join('\n') + '\n',
   )
   await esbuild.build({

@@ -1,7 +1,7 @@
 /**
  * sandbox.spawn and the blob store from a plugin host: the kernel keeps the spawned process and
  * forwards its output (kernel/remote.js withRemoteSpawn); the host rebuilds the stream form
- * (kernel/host/remote-k.js localSpawn), so the same plugin code runs in-process and in a host.
+ * (kernel/host/remote-k.ts localSpawn), so the same plugin code runs in-process and in a host.
  *
  * Example:
  *   REPO=$PWD node --test tests/remote-spawn.test.mjs

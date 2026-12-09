@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process'
 import { boot, newSession, tmp, REPO } from './helpers.mjs'
 import { bwrapCommand, commandRoots } from '../kernel/confine.ts'
 import { kernelMethods } from '../kernel/remote.ts'
-import { createHost } from '../kernel/host.js'
+import { createHost } from '../kernel/host.ts'
 import http from 'node:http'
 import { requestedMounts, covers } from '../kernel/confine.ts'
 

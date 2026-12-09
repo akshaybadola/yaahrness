@@ -27,7 +27,7 @@ import { SessionGrants } from './session-grants.ts'
 import { createLogger, redact } from './logger.ts'
 import { describeError } from './errors.ts'
 import { startNetProxy } from './netproxy.ts'
-import { PluginHosts } from './hosts.js'
+import { PluginHosts } from './hosts.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Auth } from './auth.ts'
 import type { StoredEvent } from './log.ts'
@@ -979,7 +979,7 @@ export class Kernel {
   }
 
   /**
-   * Ports the API is reachable on: those the server registered with the host (serve.js, Vite)
+   * Ports the API is reachable on: those the server registered with the host (serve.ts, Vite)
    * plus every local port a request arrived on.
    */
   listenPorts() {
@@ -988,7 +988,7 @@ export class Kernel {
 
   /**
    * Connect-style request handler for the HTTP API. Mount it at /api (Vite middleware or
-   * kernel/serve.js).
+   * kernel/serve.ts).
    */
   get handler() {
     /** Check the request, match a route, verify the token and run the handler. */

@@ -14,7 +14,7 @@
  *                                 directly in such a folder, not in folders nested deeper
  *   "runtime": {"train-ops": "inproc", "contrib-x": "host:untrusted"}
  *       inproc        imported into the kernel process (full privileges; capability checks only)
- *       host:<group>  run in plugin host <group> (kernel/hosts.js); plugins in a group share it
+ *       host:<group>  run in plugin host <group> (kernel/hosts.ts); plugins in a group share it
  * Node plugins outside the trusted folders and not listed run in their own host `host:<id>`.
  *
  * Example:
@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { newRecord } from './router.ts'
-import { startProcessPlugin } from './procplugin.js'
+import { startProcessPlugin } from './procplugin.ts'
 import { env } from './util.ts'
 import { depGraph, serviceNames } from './deps.ts'
 import { mergeCaps } from './caps.ts'

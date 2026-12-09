@@ -22,6 +22,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.ts'
+import type { ChildProcess } from 'node:child_process'
 import { kernelMethods } from './remote.ts'
 import { declared } from './caps.ts'
 import { readableSecrets } from './secrets.ts'
@@ -29,36 +30,41 @@ import { pluginEnv } from './sandboxenv.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 /** Entry script of a plugin host process. */
-const HOST_MAIN = path.join(HERE, 'host', 'main.js')
+const HOST_MAIN = path.join(HERE, 'host', 'main.ts')
 
 /** All plugin host processes of a kernel. */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+interface HostGroup {
+  child: ChildProcess
+  peer: Peer
+  members: Map<string, { id: string; k: any; manifest: any; config: any }>
+}
+
 export class PluginHosts {
-  /** @param {object} kernel */
-  constructor(kernel) {
+  readonly kernel: any
+  /** group -> manifests planned for it */
+  planned = new Map<string, any[]>()
+  readonly groups = new Map<string, HostGroup>()
+
+  constructor(kernel: any) {
     this.kernel = kernel
-    /** @type {Map<string, object[]>} group -> manifests planned for it */
-    this.planned = new Map()
-    /** @type {Map<string, {child: object, peer: Peer, members: Map<string, object>}>} */
-    this.groups = new Map()
   }
 
   /**
    * Record which manifests will share each host (the environment and permissions of a host are
    * fixed when it starts, so they are computed from the whole plan).
-   *
-   * @param {Map<string, object[]>} plan
    */
-  plan(plan) {
+  plan(plan: Map<string, any[]>) {
     this.planned = plan
   }
 
   /** Plugin ids running (or planned) in a group. */
-  members(group) {
-    return (this.planned.get(group) || []).map((m) => m.id)
+  members(group: string) {
+    return (this.planned.get(group) || []).map((m: any) => m.id)
   }
 
   /** Data folder of a plugin (same path as `k.dataDir`). */
-  dataDir(id) {
+  dataDir(id: string) {
     const d = path.join(this.kernel.home, 'plugins', id)
     fs.mkdirSync(d, { recursive: true, mode: 0o700 })
     return d
@@ -66,15 +72,12 @@ export class PluginHosts {
 
   /**
    * Start the host process of a group.
-   *
-   * @param {string} group
-   * @returns {{child: object, peer: Peer, members: Map<string, object>}}
    */
-  spawn(group) {
+  spawn(group: string): HostGroup {
     const kernel = this.kernel
     const manifests = this.planned.get(group) || []
     const reads = new Set([HERE, path.join(kernel.root, 'node_modules')])
-    const writes = new Set()
+    const writes = new Set<string>()
     for (const m of manifests) {
       reads.add(m.dir)
       reads.add(this.dataDir(m.id))
@@ -98,13 +101,13 @@ export class PluginHosts {
           '--permission',
           ...[...reads].map((p) => `--allow-fs-read=${p}`),
           ...[...writes].map((p) => `--allow-fs-write=${p}`),
-          ...(manifests.some((m) => m.capabilities?.exec)
+          ...(manifests.some((m: any) => m.capabilities?.exec)
             ? ['--allow-child-process', '--allow-worker']
             : []),
         ]
     const env = pluginEnv(kernel, manifests, { HARNESS_HOST_GROUP: group })
     kernel.log.debug(`starting plugin host "${group}"`, {
-      members: manifests.map((m) => m.id).join(','),
+      members: manifests.map((m: any) => m.id).join(','),
       permissions: noPermissions ? 'off' : 'on',
       secrets:
         Object.keys(env)
@@ -153,12 +156,12 @@ export class PluginHosts {
     const hostLog = kernel.logger.scope(`host:${group}`)
     hostLog.debug('host process started', { pid: child.pid })
     lines(
-      child.stdout,
+      child.stdout!,
       () => {},
       (line) => hostLog.info(line),
     )
     lines(
-      child.stderr,
+      child.stderr!,
       () => {},
       (line) => hostLog.warn(line),
     )
@@ -174,21 +177,16 @@ export class PluginHosts {
   /**
    * Load one Node plugin into its group's host and run its setup there.
    *
-   * @param {string} group
-   * @param {object} m  manifest
-   * @param {object} k  the plugin's kernel-side `k` (every remote call runs on it)
-   * @param {object} config  plugin config
-   * @returns {Promise<void>}
    * @throws {Error} when the host cannot start or the plugin's setup fails
    */
-  async load(group, m, k, config) {
+  async load(group: string, m: any, k: any, config: any) {
     const g = this.groups.get(group) || this.spawn(group)
     g.members.set(m.id, { id: m.id, k, manifest: m, config })
-    const secrets = {}
+    const secrets: Record<string, string> = {}
     // only secrets nobody else declares, or the operator granted (kernel/secrets.ts)
     for (const name of readableSecrets(this.kernel, m)) {
       if (process.env[name] !== undefined) {
-        secrets[name] = process.env[name]
+        secrets[name] = process.env[name] as string
         this.kernel.caps.gate(m.id, m, 'secrets', name)
       }
     }
@@ -208,7 +206,7 @@ export class PluginHosts {
       })
     } catch (e) {
       g.members.delete(m.id)
-      throw new Error(`setup in plugin host "${group}" failed: ${e.message}`, { cause: e })
+      throw new Error(`setup in plugin host "${group}" failed: ${(e as Error).message}`, { cause: e })
     }
   }
 }

@@ -260,7 +260,7 @@ export function remoteService(
  * the remote plugin gets callbacks for its output and a handle to write to and kill it. Every
  * other method is passed on as it is (bound to the service).
  *
- * Remote form (kernel/host/remote-k.js turns it back into the stream form for Node hosts):
+ * Remote form (kernel/host/remote-k.ts turns it back into the stream form for Node hosts):
  *   const p = await sandbox.spawn(session, argv, {env, cwd, onStdout(buf), onStderr(buf), onExit(code)})
  *   await p.write('line\n'); await p.end(); await p.kill()   // p.id names it in the kernel log
  *

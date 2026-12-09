@@ -25,7 +25,7 @@
 import path from 'node:path'
 import { GrantCache } from '../../sdk/grants.ts'
 import type { Decision, PolicyInput, ToolInfo } from '../../sdk/types.ts'
-import { Ledger, tokensOf } from './ledger.js'
+import { Ledger, tokensOf } from './ledger.ts'
 
 export type ApprovalMode = 'allow_all' | 'always_ask'
 type Resources = Record<string, { used: number; cap: number | null; over: boolean }>

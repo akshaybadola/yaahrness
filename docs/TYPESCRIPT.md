@@ -31,7 +31,9 @@ In JS files, use the types from JSDoc:
 | 3 approvals | `plugins/approvals/index.ts`, `plugins/guard/index.ts` | done |
 | 4 confinement | `kernel/netproxy.ts`, `confine.ts`, `plugins.ts` (`hosts` comes with the bwrap-hosts change) | done |
 | 5 edges | `kernel/guard.ts`, `auth.ts`, `settings.ts` (the auth/config routes stay in `routes.js` until step 6) | done |
-| 6 rest | kernel `index.js`/`routes.js`/`hosts.js`/`procplugin.js`, other plugins, ui-web | next |
+| 6a kernel | every file in `kernel/` (index, routes, hosts, procplugin, host/*, serve, deps, logger, util, errors, configfile, router, sandboxenv, secrets) | done: the TCB ratchet is at 0 errors |
+| 6b plugins | sandbox-*, code-exec, llm, agent-loop, scheduler, notify, trajectory, ui-web (server) | next |
+| 6c ui-web | React app (separate Vite build) | |
 
 Policies get `settingsOf(owner)` (the plugin's own view, never used to loosen a check) and
 `configOf(owner)` (the operator's `plugins.config.<id>`, which may).

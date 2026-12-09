@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "sandbox:build": "bash scripts/sandbox-build.sh",
     "test": "REPO=$PWD node --test tests/*.test.mjs",
-    "start": "node kernel/serve.js",
+    "start": "node kernel/serve.ts",
     "login": "node scripts/login-url.mjs",
     "config:yaml": "node scripts/config-to-yaml.mjs",
     "sandbox:check": "bash scripts/sandbox-check.sh",

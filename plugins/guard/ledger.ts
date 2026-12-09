@@ -15,29 +15,22 @@ import fs from 'node:fs'
 
 /**
  * Local calendar day of a timestamp in a time zone, as YYYY-MM-DD.
- *
- * @param {number} ms  epoch milliseconds
- * @param {string} timeZone  IANA zone, e.g. "Asia/Kolkata"
- * @returns {string}
  */
-export function localDay(ms, timeZone) {
+export function localDay(ms: number, timeZone: any) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(new Date(ms))
-  const get = (t) => parts.find((p) => p.type === t).value
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
 /**
  * Total tokens of a provider usage object (OpenAI or Anthropic field names).
- *
- * @param {object | undefined} usage
- * @returns {number}
  */
-export function tokensOf(usage) {
+export function tokensOf(usage: any) {
   if (!usage || typeof usage !== 'object') {
     return 0
   }
@@ -54,20 +47,24 @@ export function tokensOf(usage) {
 }
 
 /** Usage per resource per local day. */
+/** Resource names a ledger accepts (they become object keys). */
+const RESOURCE_RE = /^[A-Za-z0-9_.-]{1,64}$/
+
 export class Ledger {
-  /**
-   * @param {{file: string, timeZone?: string, keepDays?: number}} opts
-   */
-  constructor({ file, timeZone = 'Asia/Kolkata', keepDays = 60 }) {
+  readonly file: string
+  readonly timeZone: string
+  readonly keepDays: number
+  days: Record<string, Record<string, number>> = {}
+
+  constructor({ file, timeZone = 'Asia/Kolkata', keepDays = 60 }: { file: string; timeZone?: string; keepDays?: number }) {
     this.file = file
     this.timeZone = timeZone
     this.keepDays = keepDays
-    this.days = {}
     if (fs.existsSync(file)) {
       try {
         this.days = JSON.parse(fs.readFileSync(file, 'utf8')).days || {}
       } catch {
-        this.days = {}
+        this.days = {} // ignore: an unreadable ledger starts empty (usage is advisory)
       }
     }
   }
@@ -85,30 +82,22 @@ export class Ledger {
 
   /**
    * Add usage of a resource.
-   *
-   * @param {string} resource
-   * @param {number} amount  ignored unless positive and finite
-   * @param {number} [ms]  when it happened (default now)
-   * @returns {number} the amount added
    */
-  add(resource, amount, ms = Date.now()) {
-    if (!(Number.isFinite(amount) && amount > 0)) {
+  add(resource: string, amount: number, ms: number = Date.now()): number {
+    if (!(Number.isFinite(amount) && amount > 0) || !RESOURCE_RE.test(String(resource))) {
       return 0
     }
     const day = localDay(ms, this.timeZone)
-    this.days[day] = this.days[day] || {}
-    this.days[day][resource] = (this.days[day][resource] || 0) + amount
+    const d = (this.days[day] ||= {})
+    d[resource] = (d[resource] || 0) + amount
     this.save()
     return amount
   }
 
   /**
    * Usage of the current local day.
-   *
-   * @param {number} [ms]
-   * @returns {{day: string, usage: Record<string, number>}}
    */
-  today(ms = Date.now()) {
+  today(ms: number = Date.now()): { day: string; usage: Record<string, number> } {
     const day = localDay(ms, this.timeZone)
     return { day, usage: { ...(this.days[day] || {}) } }
   }

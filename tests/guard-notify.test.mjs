@@ -8,7 +8,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { boot, newSession, events, until, tmp } from './helpers.mjs'
-import { Ledger, localDay, tokensOf } from '../plugins/guard/ledger.js'
+import { Ledger, localDay, tokensOf } from '../plugins/guard/ledger.ts'
 import { _test as guardTest } from '../plugins/guard/index.ts'
 
 const OWNER = 'fake-owner'

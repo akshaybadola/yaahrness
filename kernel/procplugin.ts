@@ -34,11 +34,20 @@ export const PROTOCOL = 2
  * Spawn a process plugin, run the `initialize` handshake and register what it declares
  * (tools, event subscriptions, context blocks) on the kernel API object `k`.
  *
- * @param {{kernel: object, manifest: object, k: object, config: object}} options
- * @returns {Promise<void>} resolves when the plugin answered `initialize`
  * @throws {Error} when the process cannot start or does not answer within 10 s
  */
-export async function startProcessPlugin({ kernel, manifest, k, config }) {
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export async function startProcessPlugin({
+  kernel,
+  manifest,
+  k,
+  config,
+}: {
+  kernel: any
+  manifest: any
+  k: any
+  config: Record<string, unknown>
+}): Promise<void> {
   const [cmd, ...args] = manifest.command
   const env = pluginEnv(kernel, manifest, {
     PYTHONUNBUFFERED: '1',
@@ -131,8 +140,8 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       resolve: () => ({ id: manifest.id, k, manifest, config }),
     }),
   })
-  const tail = [] // last stderr lines, attached to exit and start-up errors
-  child.on('error', (e) => {
+  const tail: string[] = [] // last stderr lines, attached to exit and start-up errors
+  child.on('error', (e: NodeJS.ErrnoException) => {
     log.error(`could not start ${JSON.stringify(manifest.command)} in ${manifest.dir}`, e)
     peer.close(
       `could not start "${cmd}": ${e.message}${e.code === 'ENOENT' ? ' (not installed or not on PATH)' : ''}`,
@@ -218,7 +227,7 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
       tier: t.tier || 'READ',
       timeoutMs: t.timeoutMs || 0,
       /** Forward the tool call to the plugin process. */
-      run: async (a, ctx) => {
+      run: async (a: any, ctx: any) => {
         /** Tell the plugin process that the user cancelled this call. */
         const onAbort = () =>
           peer.notify('tool.cancel', { call_id: ctx.callId, session: ctx.session })
@@ -243,7 +252,7 @@ export async function startProcessPlugin({ kernel, manifest, k, config }) {
     k.events.acceptUser(kind)
   }
   for (const kind of init?.subscribe || []) {
-    k.events.on(kind, (event) => peer.notify('event', { event }))
+    k.events.on(kind, (event: any) => peer.notify('event', { event }))
   }
   for (const c of init?.context || []) {
     k.context.add({

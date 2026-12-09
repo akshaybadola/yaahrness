@@ -26,25 +26,19 @@ import { describeError } from '../errors.ts'
 
 /**
  * Build a remote `k`.
- *
- * @param {object} peer  rpc Peer connected to the kernel
- * @param {{id: string, config: object, root: string, home: string, dataDir: string,
- *          kernelVersion: string, secrets: object}} init
- * @param {{pending: Promise[], stoppers: Function[], tools: Map}} state  host bookkeeping
- * @returns {object}
  */
-export function remoteK(peer, init, state) {
+export function remoteK(peer: any, init: any, state: any) {
   const id = init.id
   /** Call `k.<path>(...args)` on the plugin's kernel-side `k`. */
-  const call = (path, ...args) => peer.call('k.call', { plugin: id, path, args })
+  const call = (path: string, ...args: any[]) => peer.call('k.call', { plugin: id, path, args })
   /** Same, but remember the promise so the loader can wait for registrations made in setup. */
-  const reg = (path, ...args) => {
+  const reg = (path: string, ...args: any[]) => {
     const p = call(path, ...args)
     state.pending.push(p)
     return p
   }
   /** Fail loudly for calls the remote `k` cannot offer. */
-  const unavailable = (name) => () => {
+  const unavailable = (name: string) => () => {
     throw new Error(`k.${name} is not available in a plugin host`)
   }
   return Object.freeze({
@@ -60,53 +54,53 @@ export function remoteK(peer, init, state) {
       return init.dataDir
     },
     /** A declared secret ('' when not declared or not set). */
-    env: (name) => String(init.secrets?.[name] ?? '').trim(),
+    env: (name: string) => String(init.secrets?.[name] ?? '').trim(),
     log: {
-      append: (session, kind, payload, opts) => call('log.append', session, kind, payload, opts),
-      read: (session, opts) => call('log.read', session, opts),
-      readAll: (session) => call('log.readAll', session),
-      latest: (session, kind) => call('log.latest', session, kind),
-      create: (opts) => call('log.create', opts),
+      append: (session: string, kind: string, payload: any, opts: any) => call('log.append', session, kind, payload, opts),
+      read: (session: string, opts: any) => call('log.read', session, opts),
+      readAll: (session: string) => call('log.readAll', session),
+      latest: (session: string, kind: string) => call('log.latest', session, kind),
+      create: (opts: any) => call('log.create', opts),
       list: () => call('log.list'),
-      fork: (sid, at, opts) => call('log.fork', sid, at, opts),
+      fork: (sid: string, at: number, opts: any) => call('log.fork', sid, at, opts),
       open: unavailable('log.open'),
       /**
        * The blob store, async here (in-process it is synchronous: `await` works for both).
        * Needs capability "blobs".
        */
       blobs: {
-        put: async (data) =>
+        put: async (data: any) =>
           (
             await peer.call('blobs.put', {
               plugin: id,
               base64: Buffer.from(data).toString('base64'),
             })
           ).blob,
-        get: async (sha) => {
+        get: async (sha: any) => {
           const r = await peer.call('blobs.get', { plugin: id, blob: sha })
           return r ? Buffer.from(r.base64, 'base64') : null
         },
-        getText: async (sha) => {
+        getText: async (sha: any) => {
           const r = await peer.call('blobs.get', { plugin: id, blob: sha })
           return r ? Buffer.from(r.base64, 'base64').toString('utf8') : null
         },
-        has: async (sha) => !!(await peer.call('blobs.get', { plugin: id, blob: sha })),
+        has: async (sha: any) => !!(await peer.call('blobs.get', { plugin: id, blob: sha })),
       },
     },
     events: {
-      on: (kind, fn) => reg('events.on', kind, fn),
-      emit: (session, type, data) => call('events.emit', session, type, data),
-      acceptUser: (kind, opts = {}) => reg('events.acceptUser', kind, opts),
+      on: (kind: string, fn: any) => reg('events.on', kind, fn),
+      emit: (session: string, type: string, data: any) => call('events.emit', session, type, data),
+      acceptUser: (kind: string, opts = {}) => reg('events.acceptUser', kind, opts),
       onEphemeral: unavailable('events.onEphemeral'),
     },
     tools: {
       /** Register a tool; `run` gets a host-side AbortSignal that follows the kernel's. */
-      register: (spec) => {
+      register: (spec: any) => {
         const run = spec.run
         return reg('tools.register', {
           ...spec,
           /** Run the tool with a local signal and progress helper. */
-          run: async (args, rctx) => {
+          run: async (args: any, rctx: any) => {
             const ac = new AbortController()
             state.tools.set(rctx.callId, ac)
             try {
@@ -114,7 +108,7 @@ export function remoteK(peer, init, state) {
                 ...rctx,
                 signal: ac.signal,
                 /** Report progress to the UI (ephemeral). */
-                emit: (o) =>
+                emit: (o: any) =>
                   peer.notify('tool.progress', {
                     plugin: id,
                     session: rctx.session,
@@ -130,46 +124,46 @@ export function remoteK(peer, init, state) {
       },
       list: () => call('tools.list'),
       /** Run a tool call through the kernel's dispatcher. */
-      dispatch: (session, c, opts = {}) =>
+      dispatch: (session: string, c: any, opts = {}) =>
         call('tools.dispatch', session, c, { ...opts, signal: undefined }),
     },
     approvals: {
       /** "Always allow" a tool in a session this plugin created (capabilities.approvals.grant). */
-      grant: (session, g) => call('approvals.grant', session, g),
+      grant: (session: string, g: any) => call('approvals.grant', session, g),
     },
-    policy: { add: (p) => reg('policy.add', p) },
+    policy: { add: (p: string) => reg('policy.add', p) },
     context: {
-      add: (c) => reg('context.add', c),
-      collect: (session, opts) => call('context.collect', session, opts),
+      add: (c: any) => reg('context.add', c),
+      collect: (session: string, opts: any) => call('context.collect', session, opts),
       list: () => call('context.list'),
     },
     services: {
-      provide: (name, impl) => reg('services.provide', name, impl),
-      get: async (name) => localSpawn(await call('services.get', name)),
-      optional: async (name) => localSpawn(await call('services.optional', name)),
-      has: (name) => call('services.has', name),
+      provide: (name: string, impl: any) => reg('services.provide', name, impl),
+      get: async (name: string) => localSpawn(await call('services.get', name)),
+      optional: async (name: string) => localSpawn(await call('services.optional', name)),
+      has: (name: string) => call('services.has', name),
     },
     http: {
       /** Add an HTTP route; the handler sees a buffered request and a small response object. */
-      route: (method, p, handler, opts) =>
-        reg('http.route', method, p, (req) => runHandler(handler, req), opts),
+      route: (method: string, p: string, handler: any, opts: any) =>
+        reg('http.route', method, p, (req: any) => runHandler(handler, req), opts),
       mountRoot: unavailable('http.mountRoot'),
     },
-    assets: (dir) => reg('assets', dir),
-    contribute: (point, data) => reg('contribute', point, data),
-    lifecycle: { on: (name, fn) => reg('lifecycle.on', name, fn) },
+    assets: (dir: string) => reg('assets', dir),
+    contribute: (point: string, data: any) => reg('contribute', point, data),
+    lifecycle: { on: (name: string, fn: any) => reg('lifecycle.on', name, fn) },
     /** Run `fn` when the kernel stops (or the host shuts down). */
-    onStop: (fn) => {
+    onStop: (fn: any) => {
       state.stoppers.push(fn)
     },
     settings: {
-      effective: (fn) => reg('settings.effective', typeof fn === 'function' ? fn() : fn),
+      effective: (fn: any) => reg('settings.effective', typeof fn === 'function' ? fn() : fn),
       /** Apply a saved config without a restart (fields with apply: live|sandbox). */
-      onChange: (fn) => reg('settings.onChange', fn),
+      onChange: (fn: any) => reg('settings.onChange', fn),
     },
     llm: {
       /** One logged model call (the kernel holds the keys); needs capability "llm". */
-      complete: (params) => peer.call('llm.complete', { ...params, plugin: id }),
+      complete: (params: any) => peer.call('llm.complete', { ...params, plugin: id }),
     },
     /** Log a line prefixed with the plugin id (goes to the kernel log). */
     logger: hostLogger(peer, id),
@@ -178,37 +172,37 @@ export function remoteK(peer, init, state) {
 
 /**
  * Run a Node-style HTTP handler against a buffered request and collect the response.
- *
- * @param {Function} handler  `(req, res, ctx)`
- * @param {{method: string, url: string, headers: object, params: object, query: object, body: any}} r
- * @returns {Promise<{status: number, headers: object, body: string|Buffer|null}>}
  */
-export async function runHandler(handler, r) {
-  const chunks = []
-  let ended
-  const done = new Promise((resolve) => (ended = resolve))
-  const res = {
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export async function runHandler(
+  handler: any,
+  r: any,
+): Promise<{ status: number; headers: Record<string, unknown>; body: Buffer }> {
+  const chunks: Buffer[] = []
+  let ended: () => void = () => {}
+  const done = new Promise<void>((resolve) => (ended = resolve))
+  const res: any = {
     statusCode: 200,
-    headers: {},
+    headers: {} as Record<string, unknown>,
     headersSent: false,
     /** Set status and headers. */
-    writeHead(status, headers = {}) {
+    writeHead(status: number, headers = {}) {
       res.statusCode = status
       Object.assign(res.headers, headers)
       res.headersSent = true
       return res
     },
     /** Set one header. */
-    setHeader(name, value) {
+    setHeader(name: string, value: string) {
       res.headers[name] = value
     },
     /** Append a body chunk. */
-    write(chunk) {
+    write(chunk: any) {
       chunks.push(Buffer.from(chunk))
       return true
     },
     /** Finish the response. */
-    end(chunk) {
+    end(chunk: any) {
       if (chunk !== undefined) {
         chunks.push(Buffer.from(chunk))
       }
@@ -233,19 +227,15 @@ export async function runHandler(handler, r) {
 /**
  * A logger for a hosted plugin with the same shape as the kernel's (`f(...)`, `.debug/.info/.warn/
  * .error`); lines go to the kernel log under the plugin's id. Errors keep their cause chain.
- *
- * @param {object} peer
- * @param {string} id
- * @returns {Function}
  */
-export function hostLogger(peer, id) {
+export function hostLogger(peer: any, id: string) {
   /** Send one line at a level. */
-  const send = (level, a) =>
+  const send = (level: any, a: any) =>
     peer.notify('log', {
       plugin: id,
       level,
       message: a
-        .map((x) =>
+        .map((x: any) =>
           x instanceof Error
             ? describeError(x).text
             : typeof x === 'string'
@@ -254,11 +244,11 @@ export function hostLogger(peer, id) {
         )
         .join(' '),
     })
-  const f = (...a) => send('info', a)
-  f.debug = (...a) => send('debug', a)
+  const f = (...a: any[]) => send('info', a)
+  f.debug = (...a: any[]) => send('debug', a)
   f.info = f
-  f.warn = (...a) => send('warn', a)
-  f.error = (...a) => send('error', a)
+  f.warn = (...a: any[]) => send('warn', a)
+  f.error = (...a: any[]) => send('error', a)
   f.isDebug = () => false
   return f
 }
@@ -273,11 +263,8 @@ export function hostLogger(peer, id) {
  *   const sb = await k.services.get('sandbox')
  *   const p = await sb.spawn(session, ['python3', '-u', 'bridge.py'])
  *   p.stdout.on('data', …); p.stdin.write('{"op":"ping"}\n'); await p.exited
- *
- * @param {object|null} svc  decoded service (its methods are remote functions)
- * @returns {object|null}
  */
-export function localSpawn(svc) {
+export function localSpawn(svc: any) {
   if (!svc || (typeof svc.spawn !== 'function' && typeof svc.pty !== 'function')) {
     return svc
   }
@@ -290,37 +277,37 @@ export function localSpawn(svc) {
     ...(typeof remotePty === 'function'
       ? {
           /** Open a terminal in the kernel; its output arrives here. */
-          pty: async (session, opts = {}) => {
-            const dataFns = []
-            const exitFns = []
-            const early = [] // output before the caller's onData (none is lost)
-            let exited = null
+          pty: async (session: string, opts: { argv?: string[]; cols?: number; rows?: number; env?: object; cwd?: string } = {}) => {
+            const dataFns: Array<(b: any) => void> = []
+            const exitFns: Array<(code: number) => void> = []
+            const early: any[] = [] // output before the caller's onData (none is lost)
+            let exited: { code: number } | null = null
             const h = await remotePty(session, {
               argv: opts.argv,
               cols: opts.cols,
               rows: opts.rows,
               env: opts.env,
               cwd: opts.cwd,
-              onData: (b) => {
+              onData: (b: any) => {
                 if (!dataFns.length) early.push(b)
                 for (const fn of dataFns) fn(b)
               },
-              onExit: (code) => {
+              onExit: (code: number) => {
                 exited = { code }
                 for (const fn of exitFns) fn(code)
               },
             })
             return {
               id: h.id,
-              write: (data) => h.write(data),
-              resize: (cols, rows) => h.resize(cols, rows),
+              write: (data: any) => h.write(data),
+              resize: (cols: any, rows: any) => h.resize(cols, rows),
               kill: () => h.kill(),
-              onData: (fn) => {
+              onData: (fn: any) => {
                 dataFns.push(fn)
                 for (const b of early.splice(0)) fn(b)
               },
-              onExit: (fn) => {
-                if (exited) fn(exited.code)
+              onExit: (fn: any) => {
+                if (exited) fn((exited as { code: number }).code)
                 else exitFns.push(fn)
               },
             }
@@ -328,24 +315,24 @@ export function localSpawn(svc) {
         }
       : {}),
     /** Spawn in the kernel; streams here. */
-    spawn: async (session, argv, opts = {}) => {
+    spawn: async (session: string, argv: any, opts: { env?: object; cwd?: string } = {}) => {
       if (typeof remote !== 'function') {
         throw new Error('this sandbox backend has no spawn (it cannot keep a process running)')
       }
       const stdout = new PassThrough()
       const stderr = new PassThrough()
-      let done
-      const exited = new Promise((resolve) => (done = resolve))
+      let done: (code: number) => void = () => {}
+      const exited = new Promise<number>((resolve) => (done = resolve))
       const h = await remote(session, argv, {
         env: opts.env,
         cwd: opts.cwd,
-        onStdout: (b) => {
+        onStdout: (b: any) => {
           stdout.write(b)
         },
-        onStderr: (b) => {
+        onStderr: (b: any) => {
           stderr.write(b)
         },
-        onExit: (code) => {
+        onExit: (code: number) => {
           stdout.end()
           stderr.end()
           done(code)

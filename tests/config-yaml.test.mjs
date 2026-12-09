@@ -11,7 +11,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { createHost } from '../kernel/host.js'
+import { createHost } from '../kernel/host.ts'
 import { defaultConfigPath, readConfig, writeConfig } from '../kernel/configfile.ts'
 import { tmp, FIXTURES, REPO } from './helpers.mjs'
 

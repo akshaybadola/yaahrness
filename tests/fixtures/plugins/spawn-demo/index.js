@@ -1,7 +1,7 @@
 /**
  * TEST-ONLY plugin: echo lines through a long-lived `cat` started with sandbox.spawn, and store
  * and read blobs. The code is the in-process form (streams, `await k.log.blobs.*`); run in a
- * plugin host it checks that kernel/remote.js and kernel/host/remote-k.js give it the same API.
+ * plugin host it checks that kernel/remote.js and kernel/host/remote-k.ts give it the same API.
  *
  * Tools:
  *   sd_echo {text}   -> the same text, read back from the process's stdout

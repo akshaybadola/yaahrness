@@ -81,17 +81,17 @@ The kernel is 3,333 lines of Node in `kernel/`. It does five things and nothing 
 | `routes.ts` | 609 | Core HTTP routes: sessions, events, stream, approvals, blobs, contributions, config |
 | `index.ts` | 490 | Kernel object, the `k` API given to plugins, start/stop, crash recovery |
 | `log.ts` | 381 | `SessionStore` (sessions, forks, append with fsync), `Blobs` |
-| `settings.js` | 354 | Settings field schemas, validation, `harness.env`, atomic config writes |
+| `settings.ts` | 354 | Settings field schemas, validation, `harness.env`, atomic config writes |
 | `tools.ts` | 303 | Tool registry and dispatcher: validation, policy chain, approvals, truncation into blobs |
-| `plugins.js` | 265 | Discovery, ordering and loading of Node and process plugins |
-| `procplugin.js` | 257 | JSON-lines bridge for process plugins |
-| `deps.js` | 244 | Versioned service dependencies (semver), enable/disable plans |
-| `util.js` | 151 | Env access, JSON over HTTP, path checks, a small argument validator |
-| `host.js` | 93 | Owns the running kernel; restarts it in-process after config changes |
-| `guard.js` | 60 | Host, Origin and Sec-Fetch-Site checks |
-| `auth.js` | 190 | token file, one-time login codes, sign-in cookie, constant-time comparison |
-| `router.js` | 57 | Route compilation and the per-plugin contributions record |
-| `serve.js` | 51 | Standalone server: `/api` plus any root handler a plugin mounted |
+| `plugins.ts` | 265 | Discovery, ordering and loading of Node and process plugins |
+| `procplugin.ts` | 257 | JSON-lines bridge for process plugins |
+| `deps.ts` | 244 | Versioned service dependencies (semver), enable/disable plans |
+| `util.ts` | 151 | Env access, JSON over HTTP, path checks, a small argument validator |
+| `host.ts` | 93 | Owns the running kernel; restarts it in-process after config changes |
+| `guard.ts` | 60 | Host, Origin and Sec-Fetch-Site checks |
+| `auth.ts` | 190 | token file, one-time login codes, sign-in cookie, constant-time comparison |
+| `router.ts` | 57 | Route compilation and the per-plugin contributions record |
+| `serve.ts` | 51 | Standalone server: `/api` plus any root handler a plugin mounted |
 
 On start the kernel recovers interrupted sessions: every `tool_call` left without a result gets an `interrupted` `tool_result`.
 

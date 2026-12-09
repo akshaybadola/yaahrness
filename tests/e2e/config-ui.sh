@@ -15,7 +15,7 @@ cat >"$CONFIG_ROOT/harness.config.json" <<JSON
   "plugins": { "trusted": ["$ROOT/plugins"], "enabled": ["ui-web", "user-kinds"], "config": { "settings-demo": { "keep": "me" } } } }
 JSON
 npx vite build >/dev/null
-(cd "$CONFIG_ROOT" && PORT="$UI_PORT" exec node "$ROOT/kernel/serve.js" >"$TMP/serve.log" 2>&1) & SERVE=$!
+(cd "$CONFIG_ROOT" && PORT="$UI_PORT" exec node "$ROOT/kernel/serve.ts" >"$TMP/serve.log" 2>&1) & SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
 sleep 2
 python3 "$HERE/config_ui.py"

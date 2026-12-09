@@ -13,7 +13,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
 import { tmp, REPO, until } from './helpers.mjs'
-import { createHost } from '../kernel/host.js'
+import { createHost } from '../kernel/host.ts'
 
 let py = true
 try {
