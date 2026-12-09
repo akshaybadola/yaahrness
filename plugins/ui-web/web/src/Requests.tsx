@@ -13,24 +13,34 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.ts'
+import type { AccessRequest, PendingApproval, PluginAccessRequests } from './api.ts'
+import { own } from './util.ts'
+
+/** One entry of the request queue. */
+type Request =
+  | { type: 'tool'; key: string; a: PendingApproval }
+  | { type: 'folder'; key: string; p: PluginAccessRequests; r: AccessRequest }
+
+interface Props {
+  activeId?: string | null
+  hidden?: boolean
+  ready?: boolean
+  onOpenSession?: (id: string) => void
+}
 
 /** Event kinds on the global stream that change the list of pending tool approvals. */
 const APPROVAL_KINDS = new Set(['approval_request', 'approval', 'tool_result'])
 
 /** Where a folder request comes from, in words. */
-const SOURCE = {
+const SOURCE: Record<string, string> = {
   manifest: 'declared in its plugin.json',
   config: 'a folder named in its settings',
 }
 
 /**
  * What approving a folder does for this plugin, given where it runs.
- *
- * @param {{mode?: string, confinement?: object}} where
- * @param {'ro'|'rw'} mode
- * @returns {string}
  */
-function folderEffect(where, mode) {
+function folderEffect(where: PluginAccessRequests['where'], mode: string | undefined): string {
   const what =
     mode === 'rw'
       ? 'it can read, change and delete every file in it'
@@ -48,7 +58,7 @@ function folderEffect(where, mode) {
 }
 
 /** Short, readable arguments of a tool call (a command or code field first). */
-function Args({ args }) {
+function Args({ args }: { args: Record<string, unknown> | undefined }) {
   const main = ['cmd', 'command', 'code'].find((k) => typeof args?.[k] === 'string')
   const rest = { ...(args || {}) }
   if (main) {
@@ -57,7 +67,7 @@ function Args({ args }) {
   const text = JSON.stringify(rest, null, 1)
   return (
     <>
-      {main && <pre className="req-code">{args[main]}</pre>}
+      {main && <pre className="req-code">{String(args?.[main])}</pre>}
       {Object.keys(rest).length > 0 && (
         <pre className="req-args">{text.length > 1500 ? text.slice(0, 1500) + '\n…' : text}</pre>
       )}
@@ -68,19 +78,19 @@ function Args({ args }) {
 /**
  * The request modal.
  *
- * @param {{activeId?: string|null, hidden?: boolean, ready?: boolean, onOpenSession?: Function}}
+ * @param
  *   props  `hidden`: do not show now (e.g. while the settings dialog is open); `ready`: the API
  *   token is loaded (GET /hello answered), needed for the folder requests
  */
-export default function Requests({ activeId, hidden = false, ready = true, onOpenSession }) {
-  const [approvals, setApprovals] = useState([])
-  const [folders, setFolders] = useState([])
-  const [later, setLater] = useState(() => new Set())
+export default function Requests({ activeId, hidden = false, ready = true, onOpenSession }: Props) {
+  const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [folders, setFolders] = useState<PluginAccessRequests[]>([])
+  const [later, setLater] = useState(() => new Set<string>())
   const [remember, setRemember] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [restart, setRestart] = useState(false)
-  const timer = useRef(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const loadApprovals = useCallback(() => {
     api
@@ -128,12 +138,17 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
   }, [loadApprovals, loadFolders])
 
   // one queue: tool calls first (something is waiting on them), then folder requests
-  const queue = [
+  const queue: Request[] = [
     ...approvals
       .filter((a) => a.session !== activeId)
-      .map((a) => ({ type: 'tool', key: `tool:${a.session}:${a.call_id}`, a })),
+      .map((a): Request => ({ type: 'tool', key: `tool:${a.session}:${a.call_id}`, a })),
     ...folders.flatMap((p) =>
-      p.requests.map((r) => ({ type: 'folder', key: `folder:${p.plugin}:${r.path}`, p, r })),
+      p.requests.map((r): Request => ({
+        type: 'folder',
+        key: `folder:${p.plugin}:${r.path}`,
+        p,
+        r,
+      })),
     ),
   ].filter((x) => !later.has(x.key))
   const cur = queue[0]
@@ -148,20 +163,20 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
   }
 
   /** Run one decision, then refresh the lists. */
-  async function act(fn) {
+  async function act(fn: () => Promise<unknown>) {
     setBusy(true)
     setError('')
     try {
       await fn()
     } catch (e) {
-      setError(e.message || String(e))
+      setError((e as Error)?.message || String(e))
     } finally {
       setBusy(false)
       loadApprovals()
       loadFolders()
     }
   }
-  const skip = () => setLater(new Set([...later, cur.key]))
+  const skip = () => cur && setLater(new Set([...later, cur.key]))
 
   if (!cur) {
     return (
@@ -278,7 +293,7 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
         </p>
         <pre className="req-code">{r.path}</pre>
         <p className="muted">
-          {SOURCE[r.source] || r.source}
+          {own(SOURCE, r.source) || r.source}
           {p.description ? ` · ${p.description}` : ''}
         </p>
         <ul className="req-effects">

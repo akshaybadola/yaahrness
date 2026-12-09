@@ -7,13 +7,20 @@
  *   <Mount mod={ext.renderers['x.egress'].mod} ctx={{ event, related: [], session, api }} />
  */
 import { useEffect, useRef, useState } from 'react'
+import type { Mounted } from '../../../../sdk/ui.ts'
+import type { UiModule } from './types.ts'
 
-/**
- * @param {{mod: object, ctx: object, className?: string}} props
- */
-export default function Mount({ mod, ctx, className = 'plugin-event' }) {
-  const ref = useRef(null)
-  const inst = useRef(null)
+/* eslint-disable @typescript-eslint/no-explicit-any -- each extension point has its own ctx */
+
+interface Props {
+  mod: UiModule | undefined
+  ctx: any
+  className?: string
+}
+/** A host element for the module, plus a one-line error if it threw. */
+export default function Mount({ mod, ctx, className = 'plugin-event' }: Props) {
+  const ref = useRef<HTMLDivElement>(null)
+  const inst = useRef<Mounted<unknown> | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
     if (!mod?.mount || !ref.current) {
@@ -27,7 +34,7 @@ export default function Mount({ mod, ctx, className = 'plugin-event' }) {
       }
     } catch (e) {
       console.warn('plugin module failed', e)
-      setError(e.message || String(e))
+      setError((e as Error)?.message || String(e))
     }
   }, [mod, ctx])
   useEffect(

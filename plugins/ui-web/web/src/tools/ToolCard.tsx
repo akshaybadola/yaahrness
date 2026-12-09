@@ -10,12 +10,20 @@
  *   <ToolCard m={toolMessage} chatId={sessionId} onDecide={(callId, 'run' | 'deny' | 'always' | 'plugin', args?) => ...} />
  */
 import { memo, useContext, useMemo, useState } from 'react'
-import Markdown from '../Markdown.jsx'
-import Mount from '../Mount.jsx'
+import Markdown from '../Markdown.tsx'
+import Mount from '../Mount.tsx'
 import { fileUrl } from '../api.ts'
 import { ExtContext } from '../extensions.ts'
+import type { ToolFile, ToolMsg } from '../types.ts'
+import { own } from '../util.ts'
 
-const LANG = {
+/** What the user chose on a pending call. */
+export type Choice = 'run' | 'deny' | 'always' | 'plugin'
+
+/** Answer a pending call: `args` are edited arguments (only with 'run'). */
+export type OnDecide = (callId: string, choice: Choice, args?: Record<string, unknown>) => void
+
+const LANG: Record<string, string> = {
   python: 'python',
   js: 'javascript',
   jsx: 'jsx',
@@ -23,7 +31,7 @@ const LANG = {
   tsx: 'tsx',
   react: 'tsx',
 }
-const STATUS = {
+const STATUS: Record<string, string> = {
   pending: 'Waiting for approval',
   running: 'Running…',
   done: 'Done',
@@ -36,26 +44,20 @@ const STATUS = {
 /**
  * Markdown code fence that is longer than any backtick run inside the code, so the code cannot
  * break out of it.
- *
- * @param {string} lang
- * @param {string} code
- * @returns {string}
  */
-const fence = (lang, code) => {
+const fence = (lang: string, code: string) => {
   const longest = Math.max(2, ...(code.match(/`+/g) || []).map((s) => s.length))
   const f = '`'.repeat(longest + 1)
   return `${f}${lang}\n${code}\n${f}`
 }
 
 /** Human readable file size. */
-const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`)
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`)
 
 /**
  * The files a tool wrote: images inline, HTML in a sandboxed iframe, everything else as a link.
- *
- * @param {{files: {path: string, mime?: string, size: number}[], chatId: string}} props
  */
-function Files({ files, chatId }) {
+function Files({ files, chatId }: { files: ToolFile[]; chatId: string }) {
   // only well-formed entries ({path: string}); other tools' `data.files` can be anything
   const ok = files.filter((f) => f && typeof f.path === 'string' && f.path)
   if (!ok.length) {
@@ -104,17 +106,13 @@ function Files({ files, chatId }) {
 
 /**
  * Render a tool message.
- *
- * @param {{m: object, chatId: string, onDecide: (callId: string, choice: string) => void}} props
  */
 /**
  * Collapsible tool output: live stdout/stderr while running (open), then collapsed with a one-line
  * preview; the result text of tools without stdout (most plugin tools) is shown the same way.
  * Errors and denials stay open.
- *
- * @param {{m: object}} props
  */
-function ToolOutput({ m }) {
+function ToolOutput({ m }: { m: ToolMsg }) {
   const live = m.status === 'running'
   const failed = m.status === 'error' || m.status === 'denied'
   const text = m.stdout || m.stderr ? null : m.content
@@ -127,7 +125,7 @@ function ToolOutput({ m }) {
   const first = String(m.stdout || m.stderr || text || '')
     .trim()
     .split('\n')[0]
-    .slice(0, 100)
+    ?.slice(0, 100)
   const lines =
     String(m.stdout || '').split('\n').length + String(m.stderr || '').split('\n').length
   return (
@@ -152,13 +150,19 @@ function ToolOutput({ m }) {
 /**
  * Arguments editor shown while a call waits for approval: the code field alone when the tool has
  * one, else the whole JSON.
- *
- * @param {{m: object, onRun: (args: object) => void, onCancel: () => void}} props
  */
-function ArgsEditor({ m, onRun, onCancel }) {
+function ArgsEditor({
+  m,
+  onRun,
+  onCancel,
+}: {
+  m: ToolMsg
+  onRun: (args: Record<string, unknown>) => void
+  onCancel: () => void
+}) {
   const field = ['code', 'command'].find((k) => typeof m.args?.[k] === 'string')
-  const [text, setText] = useState(() =>
-    field ? m.args[field] : JSON.stringify(m.args ?? {}, null, 2),
+  const [text, setText] = useState<string>(() =>
+    field ? m.args?.[field] : JSON.stringify(m.args ?? {}, null, 2),
   )
   const [error, setError] = useState('')
   /** Parse and hand over the edited arguments. */
@@ -174,7 +178,7 @@ function ArgsEditor({ m, onRun, onCancel }) {
       }
       onRun(args)
     } catch (e) {
-      setError(e.message)
+      setError((e as Error).message)
     }
   }
   return (
@@ -201,10 +205,8 @@ function ArgsEditor({ m, onRun, onCancel }) {
 
 /**
  * Parts other plugins draw inside this card (`ui.toolcard`).
- *
- * @param {{m: object, session: string}} props
  */
-function ToolcardMounts({ m, session }) {
+function ToolcardMounts({ m, session }: { m: ToolMsg; session: string | null }) {
   const ext = useContext(ExtContext)
   const mods = ext.toolcards[m.name]
   const api = useMemo(() => ext.makeApi(session), [ext, session])
@@ -215,13 +217,27 @@ function ToolcardMounts({ m, session }) {
   if (!mods?.length) {
     return null
   }
-  return mods.map((x, i) => <Mount key={`${x.plugin}-${i}`} mod={x.mod} ctx={ctx} />)
+  return (
+    <>
+      {mods.map((x, i) => (
+        <Mount key={`${x.plugin}-${i}`} mod={x.mod} ctx={ctx} />
+      ))}
+    </>
+  )
 }
 
-export default memo(function ToolCard({ m, chatId, onDecide }) {
+export default memo(function ToolCard({
+  m,
+  chatId,
+  onDecide,
+}: {
+  m: ToolMsg
+  chatId: string | null
+  onDecide: OnDecide
+}) {
   const [editing, setEditing] = useState(false)
-  const code = typeof m.args?.code === 'string' ? m.args.code : null
-  const lang = LANG[m.args?.language] || ''
+  const code: string | null = typeof m.args?.code === 'string' ? m.args.code : null
+  const lang = own(LANG, m.args?.language) || ''
   const detail =
     m.status === 'done' || m.status === 'error'
       ? [
@@ -240,7 +256,7 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
         </span>
         <span className="chip">
           {m.edited ? 'edited · ' : ''}
-          {STATUS[m.status] || m.status}
+          {own(STATUS, m.status) || m.status}
           {detail ? ` · ${detail}` : ''}
         </span>
       </div>
@@ -295,7 +311,9 @@ export default memo(function ToolCard({ m, chatId, onDecide }) {
 
       <ToolcardMounts m={m} session={m.session || chatId} />
       <ToolOutput m={m} />
-      {m.files?.length > 0 && <Files files={m.files} chatId={m.session || chatId} />}
+      {!!m.files?.length && (m.session || chatId) && (
+        <Files files={m.files} chatId={m.session || chatId || ''} />
+      )}
     </div>
   )
 })

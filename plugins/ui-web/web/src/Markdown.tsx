@@ -6,8 +6,10 @@
  *   <Markdown>{'**bold** and $E=mc^2$'}</Markdown>
  *   <Markdown breaks>{userTypedText}</Markdown>     // keeps single newlines
  */
-import { memo, useState } from 'react'
+import { isValidElement, memo, useState } from 'react'
+import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
+import type { Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkBreaks from 'remark-breaks'
@@ -20,11 +22,12 @@ import { nodeText, normalizeMath } from './markdown.ts'
 /**
  * A `<pre>` replacement that shows the language and a copy button.
  *
- * @param {{children: any}} props  the <code> element produced by the highlighter
+ * @param props  the <code> element produced by the highlighter
  */
-function CodeBlock({ children }) {
+function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false)
-  const lang = /language-([\w-]+)/.exec(children?.props?.className || '')?.[1]
+  const cls = isValidElement<{ className?: string }>(children) ? children.props.className : ''
+  const lang = /language-([\w-]+)/.exec(cls || '')?.[1]
   return (
     <div className="code">
       <div className="code-head">
@@ -44,19 +47,23 @@ function CodeBlock({ children }) {
   )
 }
 
-const REMARK = [remarkGfm, remarkMath]
-const REMARK_BREAKS = [remarkGfm, remarkMath, remarkBreaks]
-const REHYPE = [
+const REMARK: Options['remarkPlugins'] = [remarkGfm, remarkMath]
+const REMARK_BREAKS: Options['remarkPlugins'] = [remarkGfm, remarkMath, remarkBreaks]
+const REHYPE: Options['rehypePlugins'] = [
   [rehypeKatex, { throwOnError: false, strict: false }],
   [rehypeHighlight, { ignoreMissing: true }],
 ]
 
 /**
  * Render Markdown text. `breaks` keeps single newlines (for what the user types with Shift+Enter).
- *
- * @param {{children: string, breaks?: boolean}} props
  */
-export default memo(function Markdown({ children, breaks = false }) {
+export default memo(function Markdown({
+  children,
+  breaks = false,
+}: {
+  children: string
+  breaks?: boolean
+}) {
   return (
     <ReactMarkdown
       remarkPlugins={breaks ? REMARK_BREAKS : REMARK}

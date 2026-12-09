@@ -9,17 +9,17 @@
  */
 import { useMemo } from 'react'
 
-const cache = new Map()
+const cache = new Map<string, string>()
 
 /**
  * Clean SVG markup, sized 16×16 and stroked in currentColor unless it says otherwise.
  *
- * @param {string} src
- * @returns {string} safe markup, or '' when it is not a single <svg> element
+ * @returns safe markup, or '' when it is not a single <svg> element
  */
-export function cleanSvg(src) {
-  if (cache.has(src)) {
-    return cache.get(src)
+export function cleanSvg(src: string): string {
+  const hit = cache.get(src)
+  if (hit !== undefined) {
+    return hit
   }
   let out = ''
   try {
@@ -60,11 +60,16 @@ export function cleanSvg(src) {
   cache.set(src, out)
   return out
 }
-
-/**
- * @param {{icon?: string, fallback?: string, className?: string}} props
- */
-export default function Icon({ icon, fallback = '', className = 'icon' }) {
+/** The icon: cleaned SVG, else the text (or the fallback), else nothing. */
+export default function Icon({
+  icon,
+  fallback = '',
+  className = 'icon',
+}: {
+  icon?: string | undefined
+  fallback?: string
+  className?: string
+}) {
   const svg = useMemo(
     () => (typeof icon === 'string' && icon.trimStart().startsWith('<svg') ? cleanSvg(icon) : ''),
     [icon],

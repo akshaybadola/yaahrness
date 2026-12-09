@@ -11,18 +11,21 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from './api.ts'
 import { pushToast, shouldShow, toastAlways, toastFor } from './toasts.ts'
+import type { Ping, Toast } from './toasts.ts'
 
-/**
- * @param {{activeId: string|null, onOpenSession: (id: string) => void}} props
- */
-export default function Toasts({ activeId, onOpenSession }) {
-  const [toasts, setToasts] = useState([])
+interface Props {
+  activeId: string | null
+  onOpenSession: (id: string) => void
+}
+/** The toast stack. */
+export default function Toasts({ activeId, onOpenSession }: Props) {
+  const [toasts, setToasts] = useState<Toast[]>([])
   const active = useRef(activeId)
   active.current = activeId
-  const timers = useRef(new Map())
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
 
   /** Remove one toast and its timer. */
-  const close = (id) => {
+  const close = (id: string) => {
     clearTimeout(timers.current.get(id))
     timers.current.delete(id)
     setToasts((l) => l.filter((t) => t.id !== id))
@@ -30,7 +33,7 @@ export default function Toasts({ activeId, onOpenSession }) {
 
   useEffect(() => {
     const off = api.onGlobal('session', (e) => {
-      let ping
+      let ping: Ping
       try {
         ping = JSON.parse(e.data)
       } catch {

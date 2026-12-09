@@ -11,12 +11,10 @@
  */
 import { useContext, useMemo } from 'react'
 import { ExtContext } from './extensions.ts'
-import Mount from './Mount.jsx'
-
-/**
- * @param {{m: {kind: string, event: object, related?: object[]}, session: string}} props
- */
-export default function PluginEvent({ m, session }) {
+import Mount from './Mount.tsx'
+import type { PluginMsg } from './types.ts'
+/** The block of one plugin event (nothing when no renderer is loaded for its kind). */
+export default function PluginEvent({ m, session }: { m: PluginMsg; session: string | null }) {
   const ext = useContext(ExtContext)
   const mod = ext.renderers[m.kind]?.mod
   const api = useMemo(() => ext.makeApi(session), [ext, session])

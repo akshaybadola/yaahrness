@@ -3,11 +3,14 @@
  *
  * Example (index.html):
  *   <div id="root"></div>
- *   <script type="module" src="/src/main.jsx"></script>
+ *   <script type="module" src="/src/main.tsx"></script>
  */
-import React from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import './styles.css'
 
-createRoot(document.getElementById('root')).render(<App />)
+const root = document.getElementById('root')
+if (!root) {
+  throw new Error('index.html has no #root element')
+}
+createRoot(root).render(<App />)

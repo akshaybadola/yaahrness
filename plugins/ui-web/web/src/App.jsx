@@ -7,11 +7,11 @@
  *   createRoot(document.getElementById('root')).render(<App />)   // see main.jsx
  */
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import Markdown from './Markdown.jsx'
+import Markdown from './Markdown.tsx'
 import * as api from './api.ts'
 import ConfigEditor from './config/ConfigEditor.jsx'
-import Requests from './Requests.jsx'
-import Toasts from './Toasts.jsx'
+import Requests from './Requests.tsx'
+import Toasts from './Toasts.tsx'
 import { setToastAlways, toastAlways } from './toasts.ts'
 import { fold, usageStats, msgTime } from './events.ts'
 import { useSession } from './session.ts'
@@ -180,10 +180,10 @@ function StatsBar({ stats, session, running, onNotice }) {
     </div>
   )
 }
-import ToolCard from './tools/ToolCard.jsx'
-import PluginEvent from './PluginEvent.jsx'
-import Mount from './Mount.jsx'
-import Icon from './Icon.jsx'
+import ToolCard from './tools/ToolCard.tsx'
+import PluginEvent from './PluginEvent.tsx'
+import Mount from './Mount.tsx'
+import Icon from './Icon.tsx'
 import { ExtContext, loadExtensions, makeApi } from './extensions.ts'
 import { MAX_IMAGES, fileToDataUrl } from './images.ts'
 import { exportJson, exportMarkdown, parseImport } from './exportImport.ts'
