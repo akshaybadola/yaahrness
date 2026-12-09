@@ -10,26 +10,30 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { configFrom, createEngine } from './engine.js'
-import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.js'
+import type { ServerResponse } from 'node:http'
+import type { PluginApi } from '../../sdk/types.ts'
+import type { RootsSetting } from '../../sdk/roots.ts'
+import { configFrom, createEngine } from './engine.ts'
+import type { EngineMount } from './engine.ts'
+import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.ts'
+import type { MountSpec } from './mounts.ts'
+
+/** plugins.config["sandbox-podman"]: engine overrides (plugin.json settings) and the data roots. */
+type Config = Record<string, unknown> & { mountRoots?: RootsSetting }
 
 /** Send a JSON response. */
-const sendJson = (res, body, status = 200) => {
+const sendJson = (res: ServerResponse, body: unknown, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify(body))
 }
 
 export default {
-  /**
-   * Plugin entry point: creates the engine and wires it to the session lifecycle.
-   *
-   * @param {object} k  kernel API object
-   */
-  async setup(k) {
+  /** Plugin entry point: creates the engine and wires it to the session lifecycle. */
+  async setup(k: PluginApi<Config>) {
     const egress = k.services.optional('egress')
     const defaultEnvFile = path.join(k.home, 'sandbox.env')
     /** Engine settings: env + defaults, then the plugin config on top. */
-    const build = (config) =>
+    const build = (config: Config) =>
       configFrom(process.env, {
         baseDir: path.resolve(process.env.SANDBOX_DIR || path.join(k.home, 'workspaces')),
         envFile:
@@ -45,23 +49,23 @@ export default {
     let roots = parseRoots(k.config.mountRoots)
     // fields marked apply: live|sandbox in plugin.json change without a kernel restart; the engine
     // reads cfg on each run, so running containers keep old settings until restarted
-    k.settings.onChange((config) => {
+    k.settings.onChange((config: Config) => {
       const nextRoots = parseRoots(config.mountRoots)
       Object.assign(cfg, build(config))
       roots = nextRoots
     })
     /** The session's requested data folders (newest `sandbox-podman.mounts` event). */
-    const requested = (session) =>
+    const requested = (session: string): MountSpec[] =>
       k.log.latest(session, 'sandbox-podman.mounts')?.payload.mounts || []
     /** Resolved data folders; one that no longer resolves is left out (and logged). */
-    const mountsFor = async (session) => {
-      const out = []
+    const mountsFor = async (session: string): Promise<EngineMount[]> => {
+      const out: EngineMount[] = []
       for (const m of requested(session)) {
         try {
           out.push(await resolveMount(roots, m))
         } catch (e) {
           k.logger.warn(
-            `data folder ${m.root}:${m.path || ''} of ${session} left out: ${e.message}`,
+            `data folder ${m.root}:${m.path || ''} of ${session} left out: ${(e as Error).message}`,
           )
         }
       }
@@ -77,13 +81,13 @@ export default {
 
     // GET -> {dir, roots: [names], mounts: [{root, path, as, ok, error?}]}
     k.http.route('GET', '/sessions/:id/mounts', async (req, res, { params }) => {
-      const mounts = []
-      for (const m of requested(params.id)) {
+      const mounts: Array<Record<string, unknown>> = []
+      for (const m of requested(params['id'] ?? '')) {
         try {
           const r = await resolveMount(roots, m)
           mounts.push({ root: r.root, path: r.path, as: r.as, ok: true })
         } catch (e) {
-          mounts.push({ ...m, ok: false, error: e.message })
+          mounts.push({ ...m, ok: false, error: (e as Error).message })
         }
       }
       sendJson(res, { dir: cfg.mountDir, roots: [...roots.keys()], mounts })
@@ -92,7 +96,7 @@ export default {
     // GET ?path= -> sub-folders of a root, for picking a data folder: {root, path, dirs: [name]}
     k.http.route('GET', '/roots/:root', async (req, res, { params, query }) => {
       try {
-        const r = await resolveMount(roots, { root: params.root, path: query.path || '' })
+        const r = await resolveMount(roots, { root: params['root'], path: query.get('path') || '' })
         const ents = await fs.promises.readdir(r.host, { withFileTypes: true })
         const dirs = ents
           .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
@@ -101,7 +105,7 @@ export default {
           .slice(0, 500)
         sendJson(res, { root: r.root, path: r.path, dirs })
       } catch (e) {
-        sendJson(res, { error: e.message }, 400)
+        sendJson(res, { error: (e as Error).message }, 400)
       }
     })
 
@@ -109,7 +113,7 @@ export default {
       id: 'sandbox-podman.mounts',
       requiresTools: true,
       /** Lists the session's read-only data folders (empty when there are none). */
-      system: (session) => {
+      system: (session: string) => {
         const list = requested(session)
         if (!list.length) {
           return ''
@@ -120,12 +124,12 @@ export default {
         return `Read-only data folders in the sandbox (read them in place; write results to ${cfg.workdir}):\n${lines.join('\n')}`
       },
     })
-    k.lifecycle.on('session.deleted', (id) => engine.destroy(id))
+    k.lifecycle.on('session.deleted', (id: string) => engine.destroy(id))
     // archived: stop the container, keep the workspace for a restore
-    k.lifecycle.on('session.archived', (id) => engine.release(id))
+    k.lifecycle.on('session.archived', (id: string) => engine.release(id))
     // a fork continues from the parent's CURRENT workspace (a copy, not the state at the fork point)
-    k.lifecycle.on('session.forked', (parent, child) => engine.fork(parent, child))
-    engine.cleanupStale().catch(() => {})
+    k.lifecycle.on('session.forked', (parent: string, child: string) => engine.fork(parent, child))
+    engine.cleanupStale().catch(() => {}) // ignore: housekeeping, retried at the next start
     k.onStop(() => engine.stop())
   },
 }

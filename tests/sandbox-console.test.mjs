@@ -24,7 +24,7 @@ import {
 } from '../plugins/sandbox-console/term.js'
 import { chooseMethod, toolCall, toolsConfig } from '../plugins/sandbox-console/providers.js'
 import { checkConfig, consoleDecision, PRIVATE_TOOLS } from '../plugins/sandbox-console/index.js'
-import { createEngine, configFrom, ptyArgs } from '../plugins/sandbox-podman/engine.js'
+import { createEngine, configFrom, ptyArgs } from '../plugins/sandbox-podman/engine.ts'
 
 // ---------------------------------------------------------------- the wrapper against real bash
 

@@ -5,7 +5,7 @@ A `sandbox` backend (contract: `docs/SANDBOX_CONTRACT.md`) on rootless Podman: o
 | kind | name | details |
 |---|---|---|
 | provides (service) | `sandbox` | `capabilities, health, exec, writeFile, readFile, listFiles, reset, destroy, fork` (the contract) + `cleanupStale, stop, volumeName, hostDir` |
-| uses (service, optional) | `egress` | `egress.proxy()` → `{host, addr, port, env}`; this backend confines the container to it (pasta + nftables via nsenter, `firewall.js`) and kills the container if that fails. Without it (or `SANDBOX_NETWORK=none`) the container has **no network** |
+| uses (service, optional) | `egress` | `egress.proxy()` → `{host, addr, port, env}`; this backend confines the container to it (pasta + nftables via nsenter, `firewall.ts`) and kills the container if that fails. Without it (or `SANDBOX_NETWORK=none`) the container has **no network** |
 | lifecycle | `session.deleted` | destroys container + workspace |
 | | `session.archived` | stops the container, keeps the workspace (`engine.release`) |
 | | `session.forked` | copies the parent's current workspace to the child |

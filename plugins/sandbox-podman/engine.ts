@@ -23,11 +23,26 @@ import { StringDecoder } from 'node:string_decoder'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import type { Readable } from 'node:stream'
 import { num } from '../../kernel/util.ts'
-import { applyFirewall, proxyAddrFromHosts } from './firewall.js'
+import type {
+  EgressProxy,
+  EgressService,
+  ExecOptions,
+  ExecResult,
+  FileInfo,
+  Health,
+  PtyOptions,
+  SandboxCapabilities,
+  SandboxProc,
+  SandboxService,
+  SandboxTerm,
+  SpawnOptions,
+} from '../../sdk/services.ts'
+import { applyFirewall, proxyAddrFromHosts } from './firewall.ts'
 
 /** File extension -> MIME type for files the sandbox wrote. */
-export const MIME = {
+export const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -49,11 +64,8 @@ export const MIME = {
 }
 /**
  * MIME type for a file name (by extension).
- *
- * @param {string} name
- * @returns {string} e.g. "image/png", or "application/octet-stream" when unknown
  */
-export const mimeFor = (name) =>
+export const mimeFor = (name: string) =>
   MIME[path.extname(name).toLowerCase()] || 'application/octet-stream'
 /** Directories ignored when listing changed files. */
 const SKIP_DIRS = ['node_modules', '__pycache__', '.cache', '.npm', '.git', '.local', '.home']
@@ -71,11 +83,8 @@ const WRITE_SH = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
 
 /**
  * Is a process with this pid running? (pid 0/NaN = unlabelled legacy container: treat as dead)
- *
- * @param {number} pid
- * @returns {boolean}
  */
-function isAlive(pid) {
+function isAlive(pid: number) {
   if (!pid) {
     return false
   }
@@ -83,17 +92,14 @@ function isAlive(pid) {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    return error.code === 'EPERM'
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
 /**
  * Parse extra `podman run` arguments: a JSON array, or words separated by spaces.
- *
- * @param {string|string[]|undefined} value
- * @returns {string[]}
  */
-export function parseRunArgs(value) {
+export function parseRunArgs(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.map(String)
   }
@@ -102,7 +108,11 @@ export function parseRunArgs(value) {
     return []
   }
   if (text.startsWith('[')) {
-    return JSON.parse(text).map(String)
+    const list: unknown = JSON.parse(text)
+    if (!Array.isArray(list)) {
+      throw new Error('SANDBOX_RUN_ARGS: a JSON value must be an array of strings')
+    }
+    return list.map(String)
   }
   return text.split(/\s+/)
 }
@@ -111,7 +121,8 @@ export function parseRunArgs(value) {
 const defaultLoadPty = () => import('node-pty')
 
 /** An integer within [lo, hi], else `dflt`. */
-const clampInt = (v, lo, hi, dflt) => (Number.isInteger(v) ? Math.max(lo, Math.min(hi, v)) : dflt)
+const clampInt = (v: unknown, lo: number, hi: number, dflt: number): number =>
+  Number.isInteger(v) ? Math.max(lo, Math.min(hi, v as number)) : dflt
 
 /**
  * Started in the container before the user's shell: record the pid (the session leader of the
@@ -126,13 +137,17 @@ export const PTY_KILL_SH =
 
 /**
  * `podman exec` arguments of a terminal.
- *
- * @param {object} cfg
- * @param {string} name  container
- * @param {{argv: string[], env: object, workdir: string, pidFile: string}} o
- * @returns {string[]}
  */
-export function ptyArgs(cfg, name, { argv, env, workdir, pidFile }) {
+export function ptyArgs(
+  cfg: EngineConfig,
+  name: string,
+  {
+    argv,
+    env,
+    workdir,
+    pidFile,
+  }: { argv: string[]; env: Record<string, string>; workdir: string; pidFile: string },
+): string[] {
   return [
     'exec',
     '-it',
@@ -151,14 +166,51 @@ export function ptyArgs(cfg, name, { argv, env, workdir, pidFile }) {
   ]
 }
 
+/** Engine configuration (`configFrom`): image, limits, workspace, environment, network, timeouts. */
+export interface EngineConfig {
+  podman: string
+  image: string
+  /** the agent's working folder inside the container */
+  workdir: string
+  workspace: 'volume' | 'bind' | 'image'
+  /** host folders for workspace=bind */
+  baseDir: string
+  volumeOpts: string
+  envFile: string
+  /** config only: extra KEY: value pairs */
+  env: Record<string, string>
+  runArgs: string[]
+  readOnly: boolean
+  tmpfs: string
+  memory: string
+  cpus: string
+  pids: number
+  network: 'auto' | 'none' | 'egress'
+  egressNetwork: string
+  nsenter: string
+  nft: string
+  userns: string
+  user: string
+  init: 'tini' | 'podman' | 'none'
+  trackFiles: boolean
+  timeoutMs: number
+  maxTimeoutMs: number
+  maxOutput: number
+  maxDirBytes: number
+  maxReadBytes: number
+  idleMs: number
+  mountDir: string
+  mountLabel: string
+  pty: boolean
+}
+
 /**
  * Build the engine configuration from environment variables (SANDBOX_*), with overrides.
- *
- * @param {object} env  usually process.env
- * @param {object} [over]  explicit values that win over the environment (plugins.config)
- * @returns {object} config (image, limits, workspace, environment, network, timeouts, ...)
  */
-export function configFrom(env, over = {}) {
+export function configFrom(
+  env: Record<string, string | undefined>,
+  over: Record<string, unknown> = {},
+): EngineConfig {
   const cfg = {
     podman: env.SANDBOX_PODMAN || 'podman',
     image: env.SANDBOX_IMAGE || 'localhost/chat-sandbox:latest',
@@ -192,7 +244,7 @@ export function configFrom(env, over = {}) {
     mountLabel: env.SANDBOX_MOUNT_LABEL || 'disable', // SELinux with data mounts: disable | keep
     pty: (env.SANDBOX_PTY ?? '1') !== '0', // terminals through node-pty when it is installed
     ...over,
-  }
+  } as EngineConfig
   cfg.runArgs = parseRunArgs(cfg.runArgs)
   if (!['volume', 'bind', 'image'].includes(cfg.workspace)) {
     throw new Error(`SANDBOX_WORKSPACE must be volume, bind or image (got "${cfg.workspace}")`)
@@ -206,50 +258,123 @@ export function configFrom(env, over = {}) {
 /**
  * Check a path relative to the workdir and return its absolute in-container path.
  *
- * @param {string} workdir
- * @param {string} rel
- * @returns {string}
  * @throws {Error} with `.status` 400 for absolute paths, "..", NUL or empty paths
  */
-export function inWorkdir(workdir, rel) {
-  rel = String(rel ?? '')
-  if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.split('/').includes('..')) {
+export function inWorkdir(workdir: string, rel: unknown): string {
+  const r = String(rel ?? '')
+  if (!r || r.includes('\0') || r.startsWith('/') || r.split('/').includes('..')) {
     throw Object.assign(new Error('Bad path'), { status: 400 })
   }
-  return path.posix.join(workdir, rel)
+  return path.posix.join(workdir, r)
+}
+
+/** Minimal node-pty surface the engine uses (optional dependency). */
+interface PtyProcess {
+  onData(fn: (d: string) => void): void
+  onExit(fn: (e: { exitCode: number; signal?: number }) => void): void
+  write(data: string): void
+  resize(cols: number, rows: number): void
+  kill(signal?: string): void
+}
+interface PtyLib {
+  spawn(
+    file: string,
+    args: string[],
+    opts: { name: string; cols: number; rows: number; env: NodeJS.ProcessEnv },
+  ): PtyProcess
+}
+
+/** A read-only data folder for a session: real host path, mounted at `<mountDir>/<as>`. */
+export interface EngineMount {
+  host: string
+  as: string
+}
+
+export interface EngineDeps {
+  egress?: EgressService | null | undefined
+  log?: { debug?(msg: string, f?: object): void; info?(msg: string, f?: object): void } | undefined
+  mountsFor?: ((session: string) => Promise<EngineMount[]> | EngineMount[]) | undefined
+  loadPty?: () => Promise<unknown>
+}
+
+/** What a podman run returned: stdout (text and bytes), stderr. */
+interface PodmanResult {
+  code: number
+  /** stdout + stderr as text */
+  out: string
+  data: Buffer
+  err: string
+}
+
+/** The engine: the sandbox contract plus what sandbox-podman's index needs. */
+export interface Engine extends SandboxService {
+  capabilities(): SandboxCapabilities
+  release(session: string): Promise<void>
+  restartAll(): Promise<number>
+  spawn(session: string, argv: string[], opts?: SpawnOptions): Promise<SandboxProc>
+  pty(session: string, o?: PtyOptions): Promise<SandboxTerm>
+  hostDir(session: string): string
+  ptyReady: Promise<unknown>
+  cleanupStale(): Promise<void>
+  stop(): Promise<void>
+  volumeName(session: string): string
+}
+
+/** A terminal as the engine keeps it (kill waits for the session to end). */
+interface EngineTerm extends SandboxTerm {
+  id: string
+  kill(): Promise<void>
+}
+
+/** Environment variable names accepted for exec, spawn and terminals. */
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * `--env=K=V` arguments, refusing names podman would read otherwise (an empty name, `=`, or a
+ * trailing `*`, which without a value copies matching variables of the HOST environment).
+ */
+function envArgs(env: Record<string, unknown> | undefined): string[] {
+  return Object.entries(env || {}).map(([k, v]) => {
+    if (!ENV_NAME_RE.test(k)) {
+      throw Object.assign(new Error(`invalid env name ${JSON.stringify(k)}`), { status: 400 })
+    }
+    return `--env=${k}=${String(v)}`
+  })
 }
 
 /**
  * Create the engine (the "sandbox" service).
- *
- * @param {object} cfg  result of configFrom()
- * @param {{egress?: object, log?: Function, mountsFor?: Function}} [services]  optional egress
- *   service (allowlist proxy), the plugin's logger (podman commands are logged at debug: kernel.log)
- *   and `mountsFor(session)` → `[{host, as}]`: read-only data folders, mounted at
- *   `<mountDir>/<as>`; when they change the container is restarted on its next use (files stay)
- * @returns {object} exec, writeFile, readFile, listFiles, reset, destroy, fork, health, capabilities, ...
  */
-export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoadPty } = {}) {
+export function createEngine(
+  cfg: EngineConfig,
+  { egress, log, mountsFor, loadPty = defaultLoadPty }: EngineDeps = {},
+): Engine {
   const debug = log?.debug || (() => {})
   // node-pty is an optional dependency (npm run pty:install, never vendored): without it the
   // backend reports console "exec" and consoles fall back to commands
-  let ptyLib = null
+  let ptyLib: PtyLib | null = null
   const ptyReady = (cfg.pty ? Promise.resolve().then(loadPty) : Promise.resolve(null))
-    .then((m) => (ptyLib = m?.spawn ? m : m?.default?.spawn ? m.default : null))
-    .catch((e) => {
+    .then((m) => {
+      const mod = m as { spawn?: unknown; default?: { spawn?: unknown } } | null
+      ptyLib = (mod?.spawn ? mod : mod?.default?.spawn ? mod.default : null) as PtyLib | null
+      return ptyLib
+    })
+    .catch((e: Error) => {
       debug('node-pty not available; terminals fall back to exec', { error: e.message })
       return null
     })
   /**
    * Read-only data folders of a session, checked: `[{host, as}]` (host = absolute real path).
-   *
-   * @param {string} session
-   * @returns {Promise<{host: string, as: string}[]>}
    */
-  const mountsOf = async (session) => {
+  const mountsOf = async (session: string): Promise<EngineMount[]> => {
     const list = mountsFor ? await mountsFor(session) : []
     for (const m of list) {
-      if (!path.isAbsolute(m.host) || !/^[A-Za-z0-9._-]{1,64}$/.test(m.as) || /[:,]/.test(m.host)) {
+      if (
+        !path.isAbsolute(m.host) ||
+        !/^[A-Za-z0-9._-]{1,64}$/.test(m.as) ||
+        /^\.+$/.test(m.as) || // "." / ".." would cover the mount folder or its parent
+        /[:,]/.test(m.host)
+      ) {
         throw new Error(`invalid data folder ${JSON.stringify(m)}`)
       }
     }
@@ -267,18 +392,21 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   })
   /**
    * Run one podman command to completion. stdout is kept as a Buffer (file contents).
-   *
-   * @param {string[]} args
-   * @param {{timeout?: number, input?: string|Buffer, maxBytes?: number}} [opts]
-   * @returns {Promise<{code: number, out: string, data: Buffer, err: string}>} out = stdout+stderr as text
    */
-  const podman = (args, { timeout = 15_000, input, maxBytes = 64 * 1024 * 1024 } = {}) =>
+  const podman = (
+    args: string[],
+    {
+      timeout = 15_000,
+      input,
+      maxBytes = 64 * 1024 * 1024,
+    }: { timeout?: number; input?: string | Buffer | undefined; maxBytes?: number } = {},
+  ): Promise<PodmanResult> =>
     new Promise((resolve0) => {
       const t0 = Date.now()
       debug('podman', { args: args.map((a) => a.replace(/^(--env=[^=]+=).*/s, '$1***')).join(' ') })
       /** Resolve and log the outcome. */
       let settled = false
-      const resolve = (r) => {
+      const resolve = (r: PodmanResult) => {
         if (settled) {
           return
         }
@@ -291,23 +419,26 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
         })
         resolve0(r)
       }
-      const chunks = []
+      const chunks: Buffer[] = []
       let size = 0
       let err = ''
       const c = spawn(cfg.podman, args, {
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       })
       const t = setTimeout(() => c.kill('SIGKILL'), timeout)
-      c.stdout.on('data', (d) => {
+      c.stdout!.on('data', (d: Buffer) => {
         size += d.length
         if (size <= maxBytes) {
           chunks.push(d)
         }
       })
-      c.stderr.on('data', (d) => (err += d))
+      c.stderr!.on('data', (d: Buffer) => (err += d))
       c.on('error', (e) => {
         clearTimeout(t)
-        const msg = e.code === 'ENOENT' ? `'${cfg.podman}' was not found on PATH` : e.message
+        const msg =
+          (e as NodeJS.ErrnoException).code === 'ENOENT'
+            ? `'${cfg.podman}' was not found on PATH`
+            : e.message
         resolve({ code: -1, out: msg, data: Buffer.alloc(0), err: msg })
       })
       c.on('close', (code) => {
@@ -316,49 +447,45 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
         resolve({ code: code ?? -1, out: data.toString('utf8') + err, data, err })
       })
       if (input !== undefined) {
-        c.stdin.on('error', () => {})
-        c.stdin.end(input)
+        c.stdin!.on('error', () => {}) // ignore: the result carries podman's exit code and stderr
+        c.stdin!.end(input)
       }
     })
   /** Backwards-compatible short form: podmanOnce(args, timeout). */
-  const podmanOnce = (args, timeout) => podman(args, { timeout })
+  const podmanOnce = (args: string[], timeout?: number) =>
+    podman(args, timeout === undefined ? {} : { timeout })
 
   /**
    * Validate a session id.
    *
-   * @param {string} session
-   * @returns {string}
    * @throws {Error} for an invalid id
    */
-  const sid = (session) => {
+  const sid = (session: string) => {
     if (!SESSION_RE.test(String(session))) {
       throw new Error('invalid session id')
     }
     return String(session)
   }
   /** Container name of a session. */
-  const cname = (session) => `chatsbx-${sid(session)}`
+  const cname = (session: string) => `chatsbx-${sid(session)}`
   /** Named volume of a session (workspace=volume). */
-  const vname = (session) => `chatsbx-ws-${sid(session)}`
+  const vname = (session: string) => `chatsbx-ws-${sid(session)}`
   /** Host folder of a session (workspace=bind). */
-  const hostDir = (session) => path.join(cfg.baseDir, sid(session))
-  const lastUsed = new Map()
-  const mountKeys = new Map() // session -> mounts its running container was started with
-  const starting = new Map()
-  const exclusive = new Map() // per-session lock (exec, file I/O)
-  const busy = new Set()
-  const ptys = new Map() // session -> Set of open terminals (an open terminal is not idle)
+  const hostDir = (session: string) => path.join(cfg.baseDir, sid(session))
+  const lastUsed = new Map<string, number>()
+  const mountKeys = new Map<string, string>() // session -> mounts its running container was started with
+  const starting = new Map<string, Promise<{ started: boolean }>>()
+  const exclusive = new Map<string, Promise<unknown>>() // per-session lock (exec, file I/O)
+  const busy = new Set<string>()
+  const ptys = new Map<string, Set<EngineTerm>>() // session -> open terminals (an open terminal is not idle)
 
   /**
    * Run `fn` holding the session's lock (exec and file operations do not interleave).
-   *
-   * @param {string} session
-   * @param {() => Promise<any>} fn
    */
-  async function locked(session, fn) {
+  async function locked<T>(session: string, fn: () => Promise<T>): Promise<T> {
     const prev = exclusive.get(session) || Promise.resolve()
-    let release
-    const mine = new Promise((r) => (release = r))
+    let release = () => {}
+    const mine = new Promise<void>((r) => (release = r))
     exclusive.set(session, mine)
     await prev
     try {
@@ -372,7 +499,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   }
 
   /** What this backend offers (the harness adapts its prompts and UI to it). */
-  function capabilities() {
+  function capabilities(): SandboxCapabilities {
     return {
       backend: 'podman',
       workdir: cfg.workdir,
@@ -385,16 +512,14 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * Check podman, the image, the env file and (with egress) the firewall tools.
-   *
-   * @returns {Promise<{ok: boolean, backend: string, version?: string, problems: string[], warnings?: string[]}>}
    */
-  async function health() {
+  async function health(): Promise<Health> {
     const v = await podmanOnce(['--version'])
     if (v.code !== 0) {
       return { ok: false, backend: 'podman', problems: [`Podman unavailable: ${v.out.trim()}`] }
     }
-    const problems = []
-    const warnings = []
+    const problems: string[] = []
+    const warnings: string[] = []
     const r = await podmanOnce(['image', 'exists', cfg.image])
     if (r.code !== 0) {
       problems.push(`Sandbox image ${cfg.image} is missing. Build it with: npm run sandbox:build`)
@@ -403,13 +528,15 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
       problems.push(`SANDBOX_ENV_FILE ${cfg.envFile} does not exist`)
     }
     if (cfg.network !== 'none' && egress) {
-      const missing = []
-      const h = await egress.health().catch((e) => ({ ok: false, problems: [e.message] }))
+      const missing: string[] = []
+      const h: Health = await Promise.resolve()
+        .then(() => egress.health())
+        .catch((e: Error) => ({ ok: false, problems: [e.message] }))
       missing.push(...(h.ok ? [] : h.problems))
       for (const [cmd, why] of [
         [cfg.nsenter, 'enters the container namespaces'],
         [cfg.nft, 'writes the sandbox firewall'],
-      ]) {
+      ] as const) {
         const t = await runs(cmd)
         if (!t) {
           missing.push(`'${cmd}' is not available (it ${why}).`)
@@ -440,11 +567,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * Does a host command run? (`<cmd> --version` exits 0)
-   *
-   * @param {string} cmd
-   * @returns {Promise<boolean>}
    */
-  function runs(cmd) {
+  function runs(cmd: string): Promise<boolean> {
     return new Promise((resolve) => {
       const c = spawn(cmd, ['--version'], { stdio: 'ignore' })
       c.on('error', () => resolve(false))
@@ -454,11 +578,14 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * Network settings for a new container. Without egress (or SANDBOX_NETWORK=none): no network.
-   *
-   * @returns {Promise<{net: string, env: string[], proxy: object|null, warning?: string}>}
    */
-  async function networkFor() {
-    const none = { net: 'none', env: [], proxy: null }
+  async function networkFor(): Promise<{
+    net: string
+    env: string[]
+    proxy: EgressProxy | null
+    warning?: string
+  }> {
+    const none = { net: 'none', env: [] as string[], proxy: null }
     if (cfg.network === 'none' || !egress) {
       return none
     }
@@ -468,19 +595,18 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
       return { net: cfg.egressNetwork, env, proxy }
     } catch (error) {
       if (cfg.network === 'egress') {
-        throw new Error(`Sandbox egress unavailable: ${error.message}`)
+        throw new Error(`Sandbox egress unavailable: ${(error as Error).message}`)
       }
-      return { ...none, warning: error.message }
+      return { ...none, warning: (error as Error).message }
     }
   }
 
   /**
    * Confirm the container is still there shortly after `podman run -d`.
    *
-   * @param {string} name
    * @throws {Error} with a hint when it exited at once
    */
-  async function verifyRunning(name) {
+  async function verifyRunning(name: string) {
     await new Promise((resolve) => setTimeout(resolve, 400))
     const exists = await podmanOnce(['container', 'exists', name])
     if (exists.code === 0) {
@@ -498,18 +624,16 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
    * Restrict a new container's network to the egress proxy (nftables in its namespace, written
    * from the host). Fails closed: on any error the container is killed and removed.
    *
-   * @param {string} name  container name
-   * @param {object} proxy  from egress.proxy(): {host, addr, port}
    * @throws {Error} after killing the container
    */
-  async function lockdown(name, proxy) {
+  async function lockdown(name: string, proxy: EgressProxy) {
     try {
       const inspect = await podmanOnce(['inspect', '--format', '{{.State.Pid}}', name])
       const pid = inspect.out.trim()
       if (inspect.code !== 0 || !/^[1-9]\d*$/.test(pid)) {
         throw new Error(`cannot find the container's pid: ${inspect.out.trim()}`)
       }
-      let addr = proxy.addr
+      let addr: string | null = proxy.addr
       if (!addr) {
         const hosts = await podmanOnce(['exec', name, 'cat', '/etc/hosts'])
         addr = hosts.code === 0 ? proxyAddrFromHosts(hosts.out, proxy.host) : null
@@ -523,17 +647,16 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     } catch (error) {
       await podmanOnce(['kill', '--signal=KILL', name], 10_000)
       await podmanOnce(['rm', '-f', name], 10_000)
-      throw new Error(`Sandbox network lockdown failed, container removed: ${error.message}`)
+      throw new Error(
+        `Sandbox network lockdown failed, container removed: ${(error as Error).message}`,
+      )
     }
   }
 
   /**
    * The `--volume` argument for the session's workspace (none for workspace=image).
-   *
-   * @param {string} session
-   * @returns {Promise<string[]>}
    */
-  async function workspaceArgs(session) {
+  async function workspaceArgs(session: string): Promise<string[]> {
     const opts = cfg.volumeOpts ? `:${cfg.volumeOpts}` : ''
     if (cfg.workspace === 'volume') {
       return [`--volume=${vname(session)}:${cfg.workdir}${opts}`]
@@ -549,11 +672,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * Make sure the session's container is running (start it if needed). Concurrent callers share
    * one start.
-   *
-   * @param {string} session
-   * @returns {Promise<{started: boolean}>} whether this call started a new container
    */
-  async function ensure(session) {
+  async function ensure(session: string): Promise<{ started: boolean }> {
     const name = cname(session)
     const inflight = starting.get(session)
     if (inflight) {
@@ -599,7 +719,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
         ...(mounts.length && cfg.mountLabel === 'disable' ? ['--security-opt=label=disable'] : []),
         `--workdir=${cfg.workdir}`,
         ...(cfg.envFile ? [`--env-file=${cfg.envFile}`] : []),
-        ...Object.entries(cfg.env || {}).map(([key, value]) => `--env=${key}=${value}`),
+        ...envArgs(cfg.env),
         ...network.env,
         ...cfg.runArgs,
         cfg.image,
@@ -624,10 +744,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * Kill and remove the session's container (the workspace stays, except for workspace=image).
-   *
-   * @param {string} session
    */
-  const killContainer = async (session) => {
+  const killContainer = async (session: string) => {
     const name = cname(session)
     mountKeys.delete(session)
     await podmanOnce(['kill', '--signal=KILL', name], 10_000)
@@ -637,12 +755,11 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * List files under the workdir (depth 4, at most 2000) via `find` in the container. Needs GNU
    * find (-printf); returns an empty listing if the image's find cannot do it.
-   *
-   * @param {string} session
-   * @param {string} [dir]  folder relative to the workdir ('.' = all)
-   * @returns {Promise<{files: Map<string, {size: number, sig: string}>, total: number}>}
    */
-  async function snapshot(session, dir = '.') {
+  async function snapshot(
+    session: string,
+    dir = '.',
+  ): Promise<{ files: Map<string, { size: number; sig: string }>; total: number }> {
     const root = dir === '.' ? cfg.workdir : inWorkdir(cfg.workdir, dir)
     const prune = SKIP_DIRS.flatMap((d, i) => (i ? ['-o', '-name', d] : ['-name', d]))
     const r = await podman([
@@ -662,7 +779,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
       '-printf',
       '%P\\t%s\\t%T@\\n',
     ])
-    const files = new Map()
+    const files = new Map<string, { size: number; sig: string }>()
     let total = 0
     if (r.code !== 0 && !r.data.length) {
       return { files, total }
@@ -681,12 +798,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * List files in the workspace.
-   *
-   * @param {string} session
-   * @param {string} [dir]  folder relative to the workdir
-   * @returns {Promise<{path: string, size: number, mime: string}[]>}
    */
-  async function listFiles(session, dir = '.') {
+  async function listFiles(session: string, dir = '.'): Promise<FileInfo[]> {
     return locked(session, async () => {
       await ensure(session)
       const { files } = await snapshot(session, dir)
@@ -697,12 +810,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * Write a file into the workspace (parent folders are created). Runs inside the container, as
    * the container's user.
-   *
-   * @param {string} session
-   * @param {string} rel  path relative to the workdir
-   * @param {string|Buffer} data
    */
-  async function writeFile(session, rel, data) {
+  async function writeFile(session: string, rel: string, data: string | Buffer): Promise<void> {
     const full = inWorkdir(cfg.workdir, rel)
     return locked(session, async () => {
       await ensure(session)
@@ -720,12 +829,12 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * Read a workspace file (rejects traversal, symlink escapes out of the workdir, oversize files).
    *
-   * @param {string} session
-   * @param {string} rel  path relative to the workdir
-   * @returns {Promise<{data: Buffer, size: number, mime: string}>}
    * @throws {Error} with `.status` 400, 403, 404 or 413
    */
-  async function readFile(session, rel) {
+  async function readFile(
+    session: string,
+    rel: string,
+  ): Promise<{ data: Buffer; size: number; mime: string }> {
     const full = inWorkdir(cfg.workdir, rel)
     return locked(session, async () => {
       await ensure(session)
@@ -743,7 +852,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
         ],
         { timeout: 60_000, maxBytes: cfg.maxReadBytes },
       )
-      const status = { 3: 403, 4: 404, 5: 413 }[r.code]
+      const status = ({ 3: 403, 4: 404, 5: 413 } as Record<number, number>)[r.code]
       if (r.code !== 0) {
         throw Object.assign(new Error(status ? 'Not readable' : r.err.trim() || 'Read failed'), {
           status: status || 500,
@@ -755,18 +864,6 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
 
   /**
    * Run a command in the session's container. Calls for one session are serialised.
-   *
-   * @param {object} options
-   * @param {string} options.session
-   * @param {string[]} options.argv  command and arguments (no shell unless you pass bash -c)
-   * @param {string|Buffer} [options.stdin]  fed to the command's standard input
-   * @param {Object<string, string>} [options.env]  extra environment variables
-   * @param {string} [options.cwd]  working folder relative to the workdir
-   * @param {number} [options.timeoutMs]  default from config; a timeout kills the container
-   * @param {(chunk: {stream: string, text: string}) => void} [options.onOutput]  live output
-   * @param {AbortSignal} [options.signal]  aborting kills the container
-   * @returns {Promise<{stdout: string, stderr: string, exitCode: number|null, timedOut: boolean,
-   *   aborted: boolean, truncated: boolean, durationMs: number, files: object[], containerStarted?: boolean}>}
    */
   async function exec({
     session,
@@ -777,13 +874,14 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     timeoutMs,
     onOutput = () => {},
     signal,
-  }) {
+  }: ExecOptions): Promise<ExecResult> {
     if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) {
       throw new Error('argv must be a non-empty array of strings')
     }
     const workdir = cwd ? inWorkdir(cfg.workdir, cwd) : cfg.workdir
+    const envList = envArgs(env) // checked before taking the lock
     return locked(session, () =>
-      execLocked({ session, argv, stdin, env, workdir, timeoutMs, onOutput, signal }),
+      execLocked({ session, argv, stdin, envList, workdir, timeoutMs, onOutput, signal }),
     )
   }
 
@@ -791,14 +889,32 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
    * The body of exec() once the session lock is held: run, stream, list changed files.
    * Takes and returns the same values as exec() (with `workdir` resolved).
    */
-  async function execLocked({ session, argv, stdin, env, workdir, timeoutMs, onOutput, signal }) {
+  async function execLocked({
+    session,
+    argv,
+    stdin,
+    envList,
+    workdir,
+    timeoutMs,
+    onOutput,
+    signal,
+  }: {
+    session: string
+    argv: string[]
+    stdin: string | Buffer | undefined
+    envList: string[]
+    workdir: string
+    timeoutMs: number | undefined
+    onOutput: (chunk: { stream: string; text: string }) => void
+    signal: AbortSignal | undefined
+  }): Promise<ExecResult> {
     const res = {
       stdout: '',
       stderr: '',
       truncated: false,
       timedOut: false,
       aborted: false,
-      exitCode: null,
+      exitCode: null as number | null,
     }
     if (signal?.aborted) {
       return { ...res, aborted: true, durationMs: 0, files: [] }
@@ -820,7 +936,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
       busy.delete(session)
     }
     lastUsed.set(session, Date.now())
-    const changed = []
+    const changed: FileInfo[] = []
     if (before && !res.timedOut && !res.aborted) {
       const after = await snapshot(session)
       for (const [rel, f] of after.files) {
@@ -847,23 +963,23 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
         'exec',
         ...(stdin !== undefined ? ['-i'] : []),
         `--workdir=${workdir}`,
-        ...Object.entries(env).map(([k, v]) => `--env=${k}=${v}`),
+        ...envList,
         cname(session),
         ...argv,
       ]
       debug('podman exec', {
         session,
         argv: argv.join(' '),
-        env: Object.keys(env).join(',') || '-',
+        env: envList.map((e) => e.slice(6, e.indexOf('=', 6))).join(',') || '-',
       })
       const child = spawn(cfg.podman, args, {
         stdio: [stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
       if (stdin !== undefined) {
-        child.stdin.on('error', () => {})
-        child.stdin.end(stdin)
+        child.stdin!.on('error', () => {}) // ignore: a command that does not read stdin
+        child.stdin!.end(stdin)
       }
-      let killing = null
+      let killing: Promise<void> | null = null
       /** Stop the container (individual exec'd processes cannot be targeted) and the exec client. */
       const kill = () => {
         if (killing) {
@@ -884,9 +1000,9 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
       signal?.addEventListener('abort', onAbort, { once: true })
 
       /** Copy a child output stream into the result (capped), reporting chunks as they arrive. */
-      const pump = (stream, key) => {
+      const pump = (stream: Readable, key: 'stdout' | 'stderr') => {
         const dec = new StringDecoder('utf8')
-        stream.on('data', (buf) => {
+        stream.on('data', (buf: Buffer) => {
           const text = dec.write(buf)
           if (!text) {
             return
@@ -904,15 +1020,17 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
           }
         })
       }
-      pump(child.stdout, 'stdout')
-      pump(child.stderr, 'stderr')
+      pump(child.stdout!, 'stdout')
+      pump(child.stderr!, 'stderr')
 
-      await new Promise((resolve) => {
+      await new Promise<void>((resolve) => {
         let spawnFailed = false
         child.on('error', (err) => {
           spawnFailed = true
           res.stderr +=
-            err.code === 'ENOENT' ? `'${cfg.podman}' was not found on PATH\n` : `${err.message}\n`
+            (err as NodeJS.ErrnoException).code === 'ENOENT'
+              ? `'${cfg.podman}' was not found on PATH\n`
+              : `${err.message}\n`
           res.exitCode = -1
           resolve()
         })
@@ -932,11 +1050,8 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * Copy a workspace to a new session (used when a session is forked). Skipped when the source
    * does not exist or exceeds the size limit; nothing to copy for workspace=image.
-   *
-   * @param {string} from  parent session
-   * @param {string} to  child session
    */
-  async function fork(from, to) {
+  async function fork(from: string, to: string): Promise<void> {
     if (cfg.workspace === 'bind') {
       const src = hostDir(from)
       if (!fs.existsSync(src)) {
@@ -976,13 +1091,11 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     }
   }
   /** Kill the container but keep the files (it restarts on the next call). */
-  const reset = (session) => killContainer(session)
+  const reset = (session: string): Promise<void> => killContainer(session)
   /**
    * Kill the container and delete the workspace.
-   *
-   * @param {string} session
    */
-  async function destroy(session) {
+  async function destroy(session: string) {
     await killContainer(session)
     if (cfg.workspace === 'volume') {
       await podmanOnce(['volume', 'rm', '-f', vname(session)])
@@ -1023,7 +1136,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   const stop = async () => {
     clearInterval(reaper)
     for (const set of ptys.values()) {
-      for (const t of set) await t.kill().catch(() => {})
+      for (const t of set) await t.kill().catch(() => {}) // ignore: stopping anyway
     }
     for (const s of lastUsed.keys()) {
       await killContainer(s).catch(() => {})
@@ -1033,13 +1146,11 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
   /**
    * Kill every running container this engine started, keeping files; each starts again (with the
    * current settings) on its next use.
-   *
-   * @returns {Promise<number>}  containers restarted
    */
-  async function restartAll() {
+  async function restartAll(): Promise<number> {
     const ids = [...lastUsed.keys()].filter((s) => !busy.has(s))
     for (const set of ptys.values()) {
-      for (const t of set) t.kill()
+      for (const t of set) t.kill().catch(() => {}) // ignore: the container is killed next
     }
     for (const s of ids) {
       lastUsed.delete(s)
@@ -1053,39 +1164,31 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
    * (`podman exec -i`, no TTY). It does not take the session lock and has no timeout: the caller
    * owns it and calls kill(). It dies with the container (idle stop, Restart sandbox, release,
    * a timed-out exec). Activity on its pipes counts as use for the idle timer.
-   *
-   * @param {string} session
-   * @param {string[]} argv
-   * @param {{env?: Object<string,string>, cwd?: string}} [options]
-   * @returns {Promise<{stdin: import('node:stream').Writable, stdout: import('node:stream').Readable,
-   *   stderr: import('node:stream').Readable, kill: () => void, exited: Promise<number|null>}>}
    */
-  async function spawnProcess(session, argv, { env = {}, cwd } = {}) {
+  async function spawnProcess(
+    session: string,
+    argv: string[],
+    { env = {}, cwd }: SpawnOptions = {},
+  ): Promise<SandboxProc> {
     if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) {
       throw new Error('argv must be a non-empty array of strings')
     }
     const workdir = cwd ? inWorkdir(cfg.workdir, cwd) : cfg.workdir
+    const envList = envArgs(env)
     await locked(session, () => ensure(session))
     lastUsed.set(session, Date.now())
-    const args = [
-      'exec',
-      '-i',
-      `--workdir=${workdir}`,
-      ...Object.entries(env).map(([k, v]) => `--env=${k}=${v}`),
-      cname(session),
-      ...argv,
-    ]
+    const args = ['exec', '-i', `--workdir=${workdir}`, ...envList, cname(session), ...argv]
     debug('podman exec (spawn)', { session, argv: argv.join(' ') })
     const child = spawn(cfg.podman, args, { stdio: ['pipe', 'pipe', 'pipe'] })
     const touch = () => lastUsed.has(session) && lastUsed.set(session, Date.now())
     child.stdout.on('data', touch)
-    child.stdin.on('error', () => {})
-    const write = child.stdin.write.bind(child.stdin)
-    child.stdin.write = (...a) => {
+    child.stdin.on('error', () => {}) // ignore: the process is gone; `exited` reports it
+    const write = child.stdin.write.bind(child.stdin) as (...a: unknown[]) => boolean
+    child.stdin.write = ((...a: unknown[]) => {
       touch()
       return write(...a)
-    }
-    const exited = new Promise((resolve) => {
+    }) as typeof child.stdin.write
+    const exited = new Promise<number | null>((resolve) => {
       child.on('error', () => resolve(-1))
       child.on('close', (code) => resolve(code))
     })
@@ -1105,13 +1208,11 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
    * can end its whole session inside the container (pkill -s), not just the podman client: no
    * process is left behind. An open terminal keeps the container from the idle stop; it dies
    * with the container (Restart sandbox, release, a timed-out exec).
-   *
-   * @param {string} session
-   * @param {{argv?: string[], cols?: number, rows?: number, env?: Object<string,string>, cwd?: string}} o
-   * @returns {Promise<{id: string, write: Function, resize: Function, kill: Function,
-   *   onData: (fn: (s: string) => void) => void, onExit: (fn: (code: number|null) => void) => void}>}
    */
-  async function pty(session, { argv = ['bash', '-l'], cols = 80, rows = 24, env = {}, cwd } = {}) {
+  async function pty(
+    session: string,
+    { argv = ['bash', '-l'], cols = 80, rows = 24, env = {}, cwd }: PtyOptions = {},
+  ): Promise<EngineTerm> {
     await ptyReady
     if (!ptyLib) {
       throw Object.assign(
@@ -1124,9 +1225,7 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) {
       throw new Error('argv must be a non-empty array of strings')
     }
-    for (const k of Object.keys(env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`invalid env name ${k}`)
-    }
+    envArgs(env) // names checked (ptyArgs builds the same arguments)
     const workdir = cwd ? inWorkdir(cfg.workdir, cwd) : cfg.workdir
     await locked(session, () => ensure(session))
     lastUsed.set(session, Date.now())
@@ -1134,17 +1233,17 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     const pidFile = `/tmp/.sbc-pty-${id}`
     const args = ptyArgs(cfg, cname(session), { argv, env, workdir, pidFile })
     debug('podman exec (pty)', { session, id, argv: argv.join(' ') })
-    const p = ptyLib.spawn(cfg.podman, args, {
+    const p = (ptyLib as PtyLib).spawn(cfg.podman, args, {
       name: 'xterm-256color',
       cols: clampInt(cols, 10, 500, 80),
       rows: clampInt(rows, 4, 300, 24),
       env: process.env,
     })
     const touch = () => lastUsed.has(session) && lastUsed.set(session, Date.now())
-    const dataFns = []
-    const exitFns = []
-    let exited = null
-    const early = []
+    const dataFns: Array<(d: string) => void> = []
+    const exitFns: Array<(code: number | null) => void> = []
+    let exited: { code: number | null } | null = null
+    const early: string[] = []
     p.onData((d) => {
       touch()
       if (!dataFns.length) early.push(d)
@@ -1152,15 +1251,15 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     })
     const set = ptys.get(session) || new Set()
     ptys.set(session, set)
-    const handle = {
+    const handle: EngineTerm = {
       id,
-      write: (data) => {
+      write: (data: unknown) => {
         if (!exited) {
           touch()
           p.write(String(data))
         }
       },
-      resize: (c, r) => {
+      resize: (c: unknown, r: unknown) => {
         if (!exited) p.resize(clampInt(c, 10, 500, 80), clampInt(r, 4, 300, 24))
       },
       kill: async () => {
@@ -1195,21 +1294,20 @@ export function createEngine(cfg, { egress, log, mountsFor, loadPty = defaultLoa
     }
     set.add(handle)
     p.onExit(({ exitCode, signal }) => {
-      exited = { code: signal ? null : exitCode }
+      const code = signal ? null : exitCode
+      exited = { code }
       set.delete(handle)
       touch()
       debug('pty exit', { session, id, exitCode, signal })
-      for (const fn of exitFns) fn(exited.code)
+      for (const fn of exitFns) fn(code)
     })
     return handle
   }
 
   /**
    * Stop a session's container but keep its files (archived chats).
-   *
-   * @param {string} session
    */
-  async function release(session) {
+  async function release(session: string) {
     lastUsed.delete(session)
     await killContainer(session)
   }

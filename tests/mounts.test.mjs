@@ -14,7 +14,7 @@ import {
   mountName,
   parseRoots,
   resolveMount,
-} from '../plugins/sandbox-podman/mounts.js'
+} from '../plugins/sandbox-podman/mounts.ts'
 import { tmp } from './helpers.mjs'
 
 test('mounts: whole roots appear under the root name, not the host folder name', async () => {
@@ -40,4 +40,18 @@ test('mounts: whole roots appear under the root name, not the host folder name',
   assert.equal(mountName({ root: 'data', path: 'x', as: 'y' }), 'y')
   // the resolved names sent back by the panel still pass
   checkPayload(roots, { mounts: mounts.map((m, i) => ({ ...m, as: names[i] })) })
+})
+
+test('mounts: names "." and ".." are refused (they would cover the mount folder or its parent)', () => {
+  const base = tmp('mounts-')
+  const roots = parseRoots({ data: base })
+  for (const m of [
+    { root: 'data', path: '', as: '..' },
+    { root: 'data', path: '', as: '.' },
+    { root: 'data', path: '.' },
+    { root: 'data', path: 'x/.' },
+  ]) {
+    assert.throws(() => checkPayload(roots, { mounts: [m] }), /cannot be named/, JSON.stringify(m))
+  }
+  checkPayload(roots, { mounts: [{ root: 'data', path: '.', as: 'whole' }] })
 })

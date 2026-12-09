@@ -20,12 +20,9 @@ export const TABLE = 'sandbox'
 /**
  * The complete ruleset for one container (replaces anything already there).
  *
- * @param {string} addr  proxy IP as seen from inside the container
- * @param {number} port  proxy port
- * @returns {string} nft script
  * @throws {Error} when addr is not an IP literal or port is out of range
  */
-export function buildRules(addr, port) {
+export function buildRules(addr: string, port: number): string {
   if (!net.isIP(addr)) {
     throw new Error(`proxy address "${addr}" is not an IP address`)
   }
@@ -53,12 +50,8 @@ table inet ${TABLE} {
 
 /**
  * Find the host's address (host.containers.internal) in a container's /etc/hosts.
- *
- * @param {string} text  contents of /etc/hosts
- * @param {string} [name]  host name to look up
- * @returns {string | null} first matching IP (IPv4 preferred)
  */
-export function proxyAddrFromHosts(text, name = 'host.containers.internal') {
+export function proxyAddrFromHosts(text: string, name = 'host.containers.internal'): string | null {
   const found = []
   for (const raw of String(text).split('\n')) {
     const [ip, ...names] = raw.replace(/#.*/, '').trim().split(/\s+/)
@@ -71,13 +64,8 @@ export function proxyAddrFromHosts(text, name = 'host.containers.internal') {
 
 /**
  * Run a command, optionally feeding stdin. Never throws.
- *
- * @param {string} cmd
- * @param {string[]} args
- * @param {string} [input]
- * @returns {Promise<{code: number, out: string}>}
  */
-function run(cmd, args, input) {
+function run(cmd: string, args: string[], input?: string): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     let out = ''
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -86,7 +74,11 @@ function run(cmd, args, input) {
     child.stderr.on('data', (d) => (out += d))
     child.on('error', (err) => {
       clearTimeout(timer)
-      resolve({ code: -1, out: err.code === 'ENOENT' ? `'${cmd}' was not found` : err.message })
+      resolve({
+        code: -1,
+        out:
+          (err as NodeJS.ErrnoException).code === 'ENOENT' ? `'${cmd}' was not found` : err.message,
+      })
     })
     child.on('close', (code) => {
       clearTimeout(timer)
@@ -99,11 +91,21 @@ function run(cmd, args, input) {
 /**
  * Write the ruleset into the namespaces of process `pid` and verify it is in place.
  *
- * @param {{pid: number|string, addr: string, port: number, nsenter?: string, nft?: string}} opts
- * @returns {Promise<void>}
  * @throws {Error} when nsenter/nft fail or the table is missing afterwards
  */
-export async function applyFirewall({ pid, addr, port, nsenter = 'nsenter', nft = 'nft' }) {
+export async function applyFirewall({
+  pid,
+  addr,
+  port,
+  nsenter = 'nsenter',
+  nft = 'nft',
+}: {
+  pid: number | string
+  addr: string
+  port: number
+  nsenter?: string
+  nft?: string
+}): Promise<void> {
   if (!/^[1-9]\d*$/.test(String(pid))) {
     throw new Error(`invalid container pid "${pid}"`)
   }

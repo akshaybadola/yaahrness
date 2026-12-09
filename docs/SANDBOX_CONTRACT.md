@@ -43,7 +43,7 @@ Callers may run anywhere. The kernel keeps the process; a remote caller (plugin 
 plugin) passes callbacks and gets a handle (`kernel/remote.ts` `withRemoteSpawn`):
 `spawn(session, argv, {env, cwd, onStdout(bytes), onStderr(bytes), onExit(code)})` →
 `{id, write(data), end(), kill()}`. In a Node plugin host `k.services.get('sandbox')` turns that
-back into the stream form above (`kernel/host/remote-k.js` `localSpawn`), so plugin code is the
+back into the stream form above (`kernel/host/remote-k.ts` `localSpawn`), so plugin code is the
 same in-process and in a host. No backpressure (interactive traffic); the kernel kills a remote
 caller's processes when it stops or when a callback fails because the plugin is gone.
 Required semantics: per-session isolation; files persist between calls when `persistentFiles` (processes need not);
@@ -92,7 +92,7 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 ```
 - How sandbox-podman enforces it: egress containers start with podman's rootless network (`SANDBOX_EGRESS_NETWORK`, default `pasta`). Right after
   `podman run`, and before any `exec`, the backend reads `host.containers.internal` from the container's `/etc/hosts` (or uses `SANDBOX_EGRESS_PROXY_ADDR`)
-  and writes an nftables ruleset into the container's namespaces from the host (`plugins/sandbox-podman/firewall.js`):
+  and writes an nftables ruleset into the container's namespaces from the host (`plugins/sandbox-podman/firewall.ts`):
   `nsenter -t <pid> -U -n --preserve-credentials nft -f -` (`SANDBOX_NSENTER`, `SANDBOX_NFT`). Output and input default to drop; loopback, established traffic and
   `proxy-ip tcp dport 3128` are allowed; IPv6 is covered by the `inet` table. DNS is blocked too: clients send host names to the proxy.
 - **Fails closed**: if the pid, the address or the rules cannot be obtained/applied (checked with `nft list table inet sandbox`), the container is killed and

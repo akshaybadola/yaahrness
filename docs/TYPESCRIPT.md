@@ -10,6 +10,7 @@ stripping types, so there is **no build step and no `dist/`**. Only erasable syn
 | `sdk/services.ts` | service contracts (`SandboxService`, `EgressService`, `LlmService`, `NotifyService`, `BudgetService`, `ApprovalModesService`, `AgentService`, `SchedulerService`) and the `Services` registry that types `k.services.provide/get/optional` |
 | `sdk/ui.ts` | browser side: `UiApi` (`ctx.api`), the ctx of each ui extension point, `CommandCtx` |
 | `tsconfig.ui.json` | plugin ui modules (`plugins/*/ui/**/*.ts`, DOM lib); the kernel's assets route serves them type-stripped |
+| `sdk/roots.ts` | named host roots (`parseRoots`, `insideRoot`, `checkRelative`): sandbox-podman's data folders and sandbox-git's repos |
 | `sdk/grants.ts` | `isTrustedGrant` (type guard): the one definition of a trusted grant, used by the kernel, approvals and guard |
 | `tsconfig.json` | strict settings; type-checks `.ts` files (`npm run typecheck`) |
 | `tsconfig.tcb.json` | the trusted computing base, still mostly `.js`, checked with `checkJs` |

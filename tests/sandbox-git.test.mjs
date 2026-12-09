@@ -243,6 +243,11 @@ test('sandbox-podman: read-only data folders per session, restart on change, con
       [['sandi', true]],
     )
     assert.deepEqual((await b.api('GET', '/sandbox-podman/roots/data')).json.dirs, ['sandi'])
+    // ?path= descends (it was read from the URLSearchParams as a property: always the top level)
+    fs.mkdirSync(path.join(root, 'data', 'sandi', 'deeper'))
+    const sub = await b.api('GET', '/sandbox-podman/roots/data?path=sandi')
+    assert.deepEqual([sub.json.path, sub.json.dirs], ['sandi', ['deeper']])
+    assert.equal((await b.api('GET', '/sandbox-podman/roots/data?path=..')).status, 400)
     const sys = await b.kernel.collectContext(s, { tools: true })
     assert.ok(sys.some((c) => /\/data\/sandi/.test(c.text)))
     // another session has none
