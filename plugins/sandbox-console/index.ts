@@ -370,7 +370,7 @@ export default {
         name: tool,
         args,
       })
-      return { ...toReply(r as ToolResult & { ok?: boolean }), session: s }
+      return { ...toReply(r), session: s }
     }
 
     /** Chat sessions a console may open into (not feeds, not the console session). */

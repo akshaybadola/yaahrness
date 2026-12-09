@@ -100,6 +100,24 @@ export interface ToolResult {
   data?: unknown
 }
 
+/**
+ * What the dispatcher returns (`k.tools.dispatch`): the payload of the logged `tool_result`. Not a
+ * tool's own `ToolResult`: a failure is `ok: false` (a tool's `isError`, a throw, a refusal, an
+ * unknown tool), `denied` when a policy or a person refused it, `aborted` when it was cancelled.
+ */
+export interface DispatchResult {
+  call_id: string
+  ok: boolean
+  content: string
+  data?: unknown
+  aborted?: true
+  truncated?: boolean
+  /** blob with the full content when `truncated` */
+  full_ref?: string
+  denied?: true
+  duration_ms: number
+}
+
 /** Second argument of a tool's run(). */
 export interface ToolContext {
   session: string
@@ -351,7 +369,7 @@ export interface PluginApi<C = Record<string, unknown>> {
         unavailable?: string | undefined
       },
       opts?: { signal?: AbortSignal; meta?: object; actor?: string },
-    ): Promise<ToolResult>
+    ): Promise<DispatchResult>
   }
   approvals: {
     /** "Always allow" `tool` in a session this plugin created (kernel writes the event). */

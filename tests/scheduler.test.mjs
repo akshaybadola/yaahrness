@@ -275,7 +275,23 @@ test('tool job: dispatched as actor scheduler; on_approval deny stops it and log
       { name: 'peek', description: 'd', tier: 'READ', run: () => (ran.push(2), 'peeked') },
       'test',
     )
+    b.kernel.tools.register(
+      {
+        name: 'boom',
+        description: 'd',
+        tier: 'READ',
+        run: () => {
+          throw new Error('disk full')
+        },
+      },
+      'test',
+    )
     const s = newSession(b)
+    // a tool that fails (ok: false from the dispatcher) is a failed run
+    await create(b, { session: s, when: 'in 1s', action: { type: 'tool', name: 'boom' } })
+    /** Whether a failed run with this reason was logged. */
+    const failedWith = (re) => payloads(b, s, 'scheduler.failed').some((p) => re.test(p.reason))
+    await until(() => failedWith(/disk full/), 5000, 'failed tool')
     const r = await create(b, {
       session: s,
       when: 'in 1s',
@@ -284,8 +300,7 @@ test('tool job: dispatched as actor scheduler; on_approval deny stops it and log
     })
     assert.match(r.json.warnings.join(), /ACT: each run may need approval/)
     await create(b, { session: s, when: 'in 1s', action: { type: 'tool', name: 'peek' } })
-    await until(() => payloads(b, s, 'scheduler.failed').length, 5000, 'failed')
-    assert.match(payloads(b, s, 'scheduler.failed')[0].reason, /on_approval: deny/)
+    await until(() => failedWith(/on_approval: deny/), 5000, 'failed')
     await until(() => ran.includes(2), 3000, 'READ tool ran')
     assert.ok(!ran.includes(1), 'the ACT tool never ran')
     assert.ok(events(b, s, 'tool_call').every((e) => e.actor !== 'agent'))

@@ -75,7 +75,7 @@ k.tools.register({
   async run(args, ctx) { return { content, isError?, data?, aborted? } }   // or just a string
 })
 k.tools.list()
-await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload
+await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload: {call_id, ok, content, denied?, aborted?} (sdk DispatchResult; no isError)
 ```
 `private: true` in a spec makes a user-only entry point of the plugin (the sandbox console's tools):
 `k.tools.list()` leaves it out (so no agent's tool list has it; `list({all: true})` includes it) and the

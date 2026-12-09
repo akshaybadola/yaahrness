@@ -14,6 +14,7 @@ import { describeError } from './errors.ts'
 import type {
   ApprovalDecision,
   Decision,
+  DispatchResult,
   Policy,
   PolicyInput,
   Tier as TierName,
@@ -74,18 +75,8 @@ export interface DispatchOpts {
   caller?: string | undefined
 }
 
-/** The payload of a logged `tool_result` event (what dispatch returns). */
-export interface ToolResultPayload {
-  call_id: string
-  ok: boolean
-  content: string
-  data?: unknown
-  aborted?: true
-  truncated?: boolean
-  full_ref?: string
-  denied?: true
-  duration_ms: number
-}
+/** The payload of a logged `tool_result` event (what dispatch returns; sdk/types.ts). */
+export type ToolResultPayload = DispatchResult
 
 /** What GET /approvals shows for a call waiting on a human. */
 export interface ApprovalRequest {

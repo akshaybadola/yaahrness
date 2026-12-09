@@ -605,9 +605,8 @@ export default {
       Promise.resolve(k.tools.dispatch(j.session, call, { actor: 'scheduler', signal: ctl.signal }))
         .then((r) => {
           // an abort was ours (on_approval) and is already logged with its reason
-          if ((r?.isError || r?.aborted) && !ctl.signal.aborted) {
-            const text = typeof r.content === 'string' ? r.content : JSON.stringify(r.content)
-            failed(j, run, String(text).slice(0, 500))
+          if (!r.ok && !ctl.signal.aborted) {
+            failed(j, run, String(r.content).slice(0, 500))
           }
         })
         .catch((e) => failed(j, run, e.message))
