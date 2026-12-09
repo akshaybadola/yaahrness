@@ -9,7 +9,7 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from './Markdown.tsx'
 import * as api from './api.ts'
-import ConfigEditor from './config/ConfigEditor.jsx'
+import ConfigEditor from './config/ConfigEditor.tsx'
 import Requests from './Requests.tsx'
 import Toasts from './Toasts.tsx'
 import { setToastAlways, toastAlways } from './toasts.ts'

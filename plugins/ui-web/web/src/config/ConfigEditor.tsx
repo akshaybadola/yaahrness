@@ -9,17 +9,38 @@
  *   {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, ReactNode } from 'react'
 import * as api from '../api.ts'
-import { FieldEditor } from './fields.jsx'
+import { own } from '../util.ts'
+import { FieldEditor } from './fields.tsx'
+import type {
+  ConfigView,
+  Confinement,
+  DefaultSessionPlugins,
+  EnablePlan,
+  EnvField,
+  Field,
+  PluginView,
+  SaveResult,
+  Where,
+} from './view.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- config values are whatever the file and
+   the fields' types hold */
+
+type Obj = Record<string, any>
 
 /** Read a dot path. */
-const getPath = (o, key) =>
-  key.split('.').reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o)
+const getPath = (o: unknown, key: string): unknown =>
+  key
+    .split('.')
+    .reduce<unknown>((x, k) => (x && typeof x === 'object' ? (x as Obj)[k] : undefined), o)
 
 /** Set (or with undefined, delete) a dot path in a copy. */
-function setPath(o, key, v) {
-  const out = structuredClone(o || {})
+function setPath(o: Obj | undefined, key: string, v: unknown): Obj {
+  const out: Obj = structuredClone(o || {})
   const parts = key.split('.')
+  const last = parts.at(-1) ?? ''
   let cur = out
   for (const p of parts.slice(0, -1)) {
     if (!cur[p] || typeof cur[p] !== 'object') {
@@ -31,15 +52,15 @@ function setPath(o, key, v) {
     cur = cur[p]
   }
   if (v === undefined) {
-    delete cur[parts.at(-1)]
+    delete cur[last]
   } else {
-    cur[parts.at(-1)] = v
+    cur[last] = v
   }
   return out
 }
 
 /** Deep merge: values of `b` over `a` (plain objects only). */
-function merge(a, b) {
+function merge(a: any, b: any): any {
   if (
     !a ||
     typeof a !== 'object' ||
@@ -61,8 +82,8 @@ function merge(a, b) {
  * What to save from an edited "values in effect" JSON: top-level keys that were already saved, or
  * whose value differs from the effective one (so defaults are not pinned into the config file).
  */
-function toSave(parsed, effective, saved) {
-  const out = {}
+function toSave(parsed: Obj, effective: Obj | null, saved: Obj | undefined): Obj {
+  const out: Obj = {}
   for (const [k, v] of Object.entries(parsed)) {
     if (k in (saved || {}) || JSON.stringify(v) !== JSON.stringify(effective?.[k])) {
       out[k] = v
@@ -72,7 +93,7 @@ function toSave(parsed, effective, saved) {
 }
 
 /** A field with the value in effect as its placeholder / default label. */
-function withEffective(f, effective) {
+function withEffective(f: Field, effective: Obj | null): Field {
   const eff = effective ? getPath(effective, f.key) : undefined
   if (eff === undefined || eff === null) {
     return f
@@ -85,8 +106,8 @@ function withEffective(f, effective) {
 }
 
 /** Split a server validation message ("a: x; b: y") into per-field errors. */
-function fieldErrors(message, fields) {
-  const out = {}
+function fieldErrors(message: string, fields: Field[]): Record<string, string> {
+  const out: Record<string, string> = {}
   for (const part of String(message).split('; ')) {
     const f = fields.find(
       (x) =>
@@ -105,7 +126,7 @@ function fieldErrors(message, fields) {
 }
 
 /** How a saved setting takes effect (field `apply`); none = after a restart. */
-const APPLY_BADGE = {
+const APPLY_BADGE: Record<string, ReactNode> = {
   live: (
     <span className="pbadge" title="Applies when saved, no restart">
       live
@@ -119,7 +140,7 @@ const APPLY_BADGE = {
 }
 
 /** Status badge text and class. */
-const badge = (p) =>
+const badge = (p: PluginView) =>
   p.status === 'loaded'
     ? ['running', 'ok']
     : p.status === 'failed'
@@ -129,8 +150,8 @@ const badge = (p) =>
         : [p.status, 'off']
 
 /** One line with what a plugin provides and needs (service@version / service range). */
-function Deps({ p }) {
-  const parts = []
+function Deps({ p }: { p: PluginView }) {
+  const parts: string[] = []
   if (p.provides?.length) {
     parts.push('provides ' + p.provides.map((s) => `${s.name} ${s.version}`).join(', '))
   }
@@ -146,10 +167,8 @@ function Deps({ p }) {
 /**
  * Where a plugin runs (in the kernel, its own plugin host, a process under bwrap or not), with
  * the config that decided it in the tooltip. Read-only: set in harness.config.json.
- *
- * @param {{where?: {mode: string|null, reason: string, confinement: object|null}}} props
  */
-function WhereBadge({ where }) {
+function WhereBadge({ where }: { where: Where | undefined }) {
   if (!where?.mode) {
     return null
   }
@@ -186,10 +205,8 @@ function WhereBadge({ where }) {
 /**
  * Read-only summary of where plugins run: trusted (in-process) folders, per-plugin runtimes and
  * confinement settings, as the kernel uses them.
- *
- * @param {{rc?: object, path?: string}} props
  */
-function RuntimeSummary({ rc, path }) {
+function RuntimeSummary({ rc, path }: { rc: ConfigView['runtimeConfig']; path: string }) {
   if (!rc) {
     return null
   }
@@ -228,14 +245,14 @@ function RuntimeSummary({ rc, path }) {
 }
 
 /** Where a folder request comes from, for the folder access list. */
-const MOUNT_SOURCE = {
+const MOUNT_SOURCE: Record<string, string> = {
   manifest: 'declared by the plugin',
   config: 'from its settings',
   grant: 'operator grant (plugins.grants)',
 }
 
 /** Where a mount inside a plugin's sandbox comes from, for the sandbox view. */
-const SANDBOX_SOURCE = {
+const SANDBOX_SOURCE: Record<string, string> = {
   plugin: 'plugin folder',
   sdk: 'harness Python SDK',
   command: 'interpreter install',
@@ -252,15 +269,15 @@ const SANDBOX_SOURCE = {
  * their source, network, folder requests still pending and what the interpreter probe found.
  * Besides these and the system folders (/usr, /etc, ...), nothing on the machine is visible.
  *
- * @param {{c?: object}} props  `c`: the plugin's confinement report (GET /config, where.confinement)
+ * @param props  `c`: the plugin's confinement report (GET /config, where.confinement)
  */
-function SandboxView({ c }) {
+function SandboxView({ c }: { c: Confinement | null | undefined }) {
   if (c?.mode !== 'bwrap') {
     return null
   }
   const list = c.mounts || [
-    ...(c.ro || []).map((path) => ({ path, mode: 'ro' })),
-    ...(c.rw || []).map((path) => ({ path, mode: 'rw' })),
+    ...(c.ro || []).map((path) => ({ path, mode: 'ro' as const, source: undefined })),
+    ...(c.rw || []).map((path) => ({ path, mode: 'rw' as const, source: undefined })),
   ]
   const rw = list.filter((m) => m.mode === 'rw').length
   const pending = c.pending || []
@@ -271,13 +288,13 @@ function SandboxView({ c }) {
         Sandbox: {list.length - rw} read-only, {rw} read-write · network{' '}
         {c.net ? 'on (host network, egress proxy)' : 'off'}
         {pending.length > 0 && ` · ${pending.length} pending`}
-        {it?.refused?.length > 0 && ` · ${it.refused.length} import folder(s) not mounted`}
+        {!!it?.refused?.length && ` · ${it.refused.length} import folder(s) not mounted`}
       </summary>
       {list.map((m) => (
         <div key={m.path} className="row gap mount">
           <code>{m.path}</code>
           <span className={`pbadge ${m.mode === 'rw' ? 'warn' : ''}`}>{m.mode}</span>
-          {m.source && <span className="muted">{SANDBOX_SOURCE[m.source] || m.source}</span>}
+          {m.source && <span className="muted">{own(SANDBOX_SOURCE, m.source) || m.source}</span>}
         </div>
       ))}
       <div className="hint">
@@ -295,7 +312,7 @@ function SandboxView({ c }) {
           Interpreter <code>{it.python || '?'}</code>
           {it.version ? ` (Python ${it.version})` : ''}
           {Object.keys(it.editable || {}).length > 0 &&
-            ` · editable installs: ${Object.keys(it.editable).join(', ')}`}
+            ` · editable installs: ${Object.keys(it.editable || {}).join(', ')}`}
           {it.error && <div className="field-err">{it.error}</div>}
           {(it.refused || []).map((r) => (
             <div key={r.path} className="field-err">
@@ -313,20 +330,28 @@ function SandboxView({ c }) {
  * approved: unapproved ones are not mounted. Approve / revoke write `plugins.approvedMounts` and
  * apply after a restart (docs/SECURITY.md).
  */
-function FolderAccess({ p, writable, onSaved }) {
+function FolderAccess({
+  p,
+  writable,
+  onSaved,
+}: {
+  p: PluginView
+  writable: boolean
+  onSaved: () => void
+}) {
   const [msg, setMsg] = useState('')
   const list = p.mounts || []
   if (!list.length) {
     return null
   }
   /** Send one approve/revoke change and refresh the editor. */
-  async function change(body) {
+  async function change(body: Parameters<typeof api.setPluginMounts>[1]) {
     try {
       await api.setPluginMounts(p.id, body)
       setMsg('Saved. Restart to apply.')
       onSaved()
     } catch (err) {
-      setMsg(err.message)
+      setMsg((err as Error).message)
     }
   }
   return (
@@ -336,7 +361,7 @@ function FolderAccess({ p, writable, onSaved }) {
         <div key={m.path} className="row gap mount">
           <code>{m.path}</code>
           <span className={`pbadge ${m.mode === 'rw' ? 'warn' : ''}`}>{m.mode}</span>
-          <span className="muted">{MOUNT_SOURCE[m.source] || m.source}</span>
+          <span className="muted">{own(MOUNT_SOURCE, m.source) || m.source}</span>
           {m.refused ? (
             <span className="field-err">never mounted: {m.refused}</span>
           ) : m.source === 'grant' ? (
@@ -379,25 +404,35 @@ function FolderAccess({ p, writable, onSaved }) {
 
 /**
  * One plugin: enable toggle, status, and its settings form.
- *
- * @param {{p: object, writable: boolean, onSaved: Function}} props
  */
-function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable = false }) {
+function PluginCard({
+  p,
+  writable,
+  onSaved,
+  focused = false,
+  sandboxRestartable = false,
+}: {
+  p: PluginView
+  writable: boolean
+  onSaved: () => void
+  focused?: boolean
+  sandboxRestartable?: boolean
+}) {
   const [open, setOpen] = useState(focused)
-  const cardRef = useRef(null)
+  const cardRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (focused) {
       cardRef.current?.scrollIntoView({ block: 'start' })
     }
   }, [focused])
   const [draft, setDraft] = useState(p.config)
-  const [raw, setRaw] = useState(null) // JSON mode text, or null
-  const [errors, setErrors] = useState({})
+  const [raw, setRaw] = useState<string | null>(null) // JSON mode text, or null
+  const [errors, setErrors] = useState<Record<string, string>>({})
   const [msg, setMsg] = useState('')
   const [sbx, setSbx] = useState(false) // saved settings that apply to sandboxes started from now
-  const [warn, setWarn] = useState([])
+  const [warn, setWarn] = useState<string[]>([])
   const [enabled, setEnabled] = useState(p.enabled) // optimistic while saving
-  const [ask, setAsk] = useState(null) // pending enable/disable plan to confirm
+  const [ask, setAsk] = useState<(EnablePlan & { on: boolean }) | null>(null) // pending enable/disable plan to confirm
   const hasSettings = p.fields.length > 0
   useEffect(() => setEnabled(p.enabled), [p.enabled])
   useEffect(() => setDraft(p.config), [JSON.stringify(p.config)])
@@ -408,24 +443,24 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
    * Toggle enabled: first ask the server what else changes (dependencies, dependents, a
    * confirmation the plugin asks for); if anything does, show it and let the user choose.
    */
-  async function toggle(e) {
+  async function toggle(e: ChangeEvent<HTMLInputElement>) {
     setMsg('')
     setWarn([])
     const on = e.target.checked
     try {
-      const plan = await api.planPluginEnabled(p.id, on)
+      const plan: EnablePlan = await api.planPluginEnabled(p.id, on)
       if (plan.enable.length || plan.disable.length || plan.confirm || plan.problems.length) {
         setAsk({ on, ...plan })
         return
       }
       await apply(on, {})
     } catch (err) {
-      setMsg(err.message)
+      setMsg((err as Error).message)
     }
   }
 
   /** Write the change (with `cascade` the dependencies/dependents change too). */
-  async function apply(on, opts) {
+  async function apply(on: boolean, opts: { cascade?: boolean; confirmed?: boolean }) {
     setAsk(null)
     setEnabled(on)
     try {
@@ -434,7 +469,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
       onSaved()
     } catch (err) {
       setEnabled(!on)
-      setMsg(err.message)
+      setMsg((err as Error).message)
     }
   }
 
@@ -442,19 +477,19 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
   async function save() {
     setErrors({})
     setMsg('')
-    let r
+    let r: SaveResult
     try {
       if (raw !== null) {
-        let config
+        let config: Obj
         try {
           config = JSON.parse(raw || '{}')
         } catch (err) {
-          return setErrors({ _: `Invalid JSON: ${err.message}` })
+          return setErrors({ _: `Invalid JSON: ${(err as Error).message}` })
         }
         r = await api.savePluginConfig(p.id, { config: toSave(config, p.effective, p.config) })
         setRaw(null)
       } else {
-        const values = {}
+        const values: Obj = {}
         for (const f of p.fields) {
           const a = getPath(draft, f.key)
           if (JSON.stringify(a) !== JSON.stringify(getPath(p.config, f.key))) {
@@ -473,7 +508,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
       )
       onSaved()
     } catch (err) {
-      setErrors(fieldErrors(err.message, p.fields))
+      setErrors(fieldErrors((err as Error).message, p.fields))
     }
   }
 
@@ -488,7 +523,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
           : 'No sandbox was running; new ones start with the new settings.',
       )
     } catch (err) {
-      setMsg(err.message)
+      setMsg((err as Error).message)
     }
   }
 
@@ -609,7 +644,7 @@ function PluginCard({ p, writable, onSaved, focused = false, sandboxRestartable 
                 field={withEffective(f, p.effective)}
                 value={getPath(draft, f.key)}
                 error={errors[f.key]}
-                extra={APPLY_BADGE[f.apply]}
+                extra={own(APPLY_BADGE, f.apply)}
                 onChange={(v) => setDraft(setPath(draft, f.key, v))}
               />
             ))
@@ -673,25 +708,34 @@ const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Sandbox
  * started in, or its declared default (`process.env.X || default`). `extras` maps a section to
  * content shown above its variables (e.g. this browser's LLM settings). Edits in all sections are
  * saved together.
- *
- * @param {{data: object, onSaved: Function, extras?: Record<string, JSX.Element>}} props
  */
-function ConfigTab({ data, onSaved, extras = {} }) {
-  const [draft, setDraft] = useState({}) // key -> string (set) | null (remove from file)
+function ConfigTab({
+  data,
+  onSaved,
+  extras = {},
+}: {
+  data: ConfigView
+  onSaved: () => void
+  extras?: Record<string, ReactNode>
+}) {
+  const [draft, setDraft] = useState<Record<string, any>>({}) // key -> value (set) | null (remove from file)
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [msg, setMsg] = useState('')
-  const [loc, setLoc] = useState({}) // 'config' | 'env' -> new path ('' = default)
+  const [loc, setLoc] = useState<Partial<Record<'config' | 'env', string>>>({}) // new path ('' = default)
   const [copy, setCopy] = useState(true)
-  const [sp, setSp] = useState(null) // {plugins, sessionPlugins} from agent-loop, or {error}
-  const [spDraft, setSpDraft] = useState(undefined) // string[] | null (all); undefined = unchanged
+  const [sp, setSp] = useState<
+    (DefaultSessionPlugins & { error?: undefined }) | { error: string } | null
+  >(null) // {plugins, sessionPlugins} from agent-loop, or {error}
+  const [spDraft, setSpDraft] = useState<string[] | null | undefined>(undefined) // null: all; undefined: unchanged
   useEffect(() => {
     api
       .defaultSessionPlugins()
       .then(setSp)
-      .catch((e) => setSp({ error: e.message }))
+      .catch((e: Error) => setSp({ error: e.message }))
   }, [data])
-  const changes = Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined)
+  const changes =
+    Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined ? 1 : 0)
   const [section, setSection] = useState(() => {
     try {
       return sessionStorage.getItem('harness.configSection') || 'General'
@@ -702,24 +746,25 @@ function ConfigTab({ data, onSaved, extras = {} }) {
   const declared = new Set(data.envFields.map((f) => f.key))
   /** section -> [group, fields][] */
   const sections = useMemo(() => {
-    const m = new Map(SECTIONS.map((s) => [s, new Map()]))
+    const m = new Map<string, Map<string, EnvField[]>>(SECTIONS.map((s) => [s, new Map()]))
     for (const f of data.envFields) {
       const s = f.section || f.plugin
-      if (!m.has(s)) {
-        m.set(s, new Map())
+      let gm = m.get(s)
+      if (!gm) {
+        gm = new Map()
+        m.set(s, gm)
       }
       const g = f.group && f.group !== s ? f.group : ''
-      const gm = m.get(s)
       gm.set(g, [...(gm.get(g) || []), f])
     }
     return m
   }, [data])
   const custom = Object.keys(data.env).filter(
-    (k) => !declared.has(k) && data.env[k].source === 'file',
+    (k) => !declared.has(k) && data.env[k]?.source === 'file',
   )
   const current = sections.has(section) ? section : 'General'
   /** Show a section (remembered for this tab). */
-  const pick = (s) => {
+  const pick = (s: string) => {
     setSection(s)
     try {
       sessionStorage.setItem('harness.configSection', s)
@@ -728,11 +773,11 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     }
   }
   /** Plugins (by id) contributing to a section, e.g. the sandbox backend. */
-  const pluginsOf = (s) => [
+  const pluginsOf = (s: string) => [
     ...new Set(data.envFields.filter((f) => (f.section || f.plugin) === s).map((f) => f.plugin)),
   ]
   /** Unsaved edits per section (for the sidebar dot). */
-  const dirtyIn = (s) =>
+  const dirtyIn = (s: string) =>
     (s === 'General' && (Object.keys(loc).length > 0 || spDraft !== undefined)) ||
     Object.keys(draft).some((k) =>
       s === 'General'
@@ -741,7 +786,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     )
 
   /** Current editor value of a variable (env values are strings; numbers for integer fields). */
-  const valueOf = (f) => {
+  const valueOf = (f: EnvField) => {
     if (f.key in draft) {
       return draft[f.key] === null ? undefined : draft[f.key]
     }
@@ -758,8 +803,8 @@ function ConfigTab({ data, onSaved, extras = {} }) {
 
   /** Save the edits (all sections): env variables, file locations, default chat plugins. */
   async function save() {
-    const set = {}
-    const unset = []
+    const set: Record<string, string> = {}
+    const unset: string[] = []
     for (const [k, v] of Object.entries(draft)) {
       if (v === null) {
         unset.push(k)
@@ -767,7 +812,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
         set[k] = String(v)
       }
     }
-    const done = []
+    const done: string[] = []
     try {
       if (spDraft !== undefined) {
         await api.savePluginConfig('agent-loop', { values: { sessionPlugins: spDraft } })
@@ -780,9 +825,12 @@ function ConfigTab({ data, onSaved, extras = {} }) {
         done.push('Saved to the env file. Restart to apply.')
       }
       if (Object.keys(loc).length) {
-        const body = { copy }
-        for (const [key, v] of Object.entries(loc)) {
-          body[key] = v.trim() || null
+        const body: { copy: boolean; config?: string | null; env?: string | null } = { copy }
+        if (loc.config !== undefined) {
+          body.config = loc.config.trim() || null
+        }
+        if (loc.env !== undefined) {
+          body.env = loc.env.trim() || null
         }
         await api.saveLocations(body)
         setLoc({})
@@ -791,12 +839,12 @@ function ConfigTab({ data, onSaved, extras = {} }) {
       setMsg(done.join(' '))
       onSaved()
     } catch (err) {
-      setMsg(err.message)
+      setMsg((err as Error).message)
     }
   }
 
   /** Where the current value comes from: file, shell, default or unset. */
-  const source = (k) => {
+  const source = (k: string) => {
     const e = data.env[k]
     if (!e || e.source === 'unset') {
       return <span className="pbadge off">unset</span>
@@ -820,7 +868,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
   }
 
   /** Placeholder: the value in effect when not set in the file. */
-  const placeholderOf = (f) => {
+  const placeholderOf = (f: EnvField) => {
     const e = data.env[f.key]
     if (f.type !== 'secret' && e?.source === 'shell') {
       return `${e.value} (from shell)`
@@ -832,14 +880,14 @@ function ConfigTab({ data, onSaved, extras = {} }) {
   }
 
   /** One variable's editor with its source badge. */
-  const field = (f) => (
+  const field = (f: EnvField) => (
     <FieldEditor
       key={f.key}
       field={{ ...f, label: f.label || f.key, placeholder: placeholderOf(f) }}
       value={valueOf(f)}
       masked={
         f.type === 'secret' && data.env[f.key]?.set && !(f.key in draft)
-          ? data.env[f.key].value
+          ? data.env[f.key]?.value
           : ''
       }
       extra={source(f.key)}
@@ -865,9 +913,10 @@ function ConfigTab({ data, onSaved, extras = {} }) {
             'The variables edited here (mode 0600; wins over the shell)',
           ],
         ].map(([key, label, inUse, help]) => {
-          const l = data.locations?.[key] || {}
+          const k = key as 'config' | 'env'
+          const l = data.locations?.[k] || {}
           const fixed = l.source === 'shell' || l.source === 'fixed' || !data.restartable
-          const next = key in loc ? loc[key].trim() || l.default : l.path
+          const next = loc[k] !== undefined ? loc[k].trim() || l.default : l.path
           return (
             <div key={key} className="field">
               <div className="row gap">
@@ -879,10 +928,10 @@ function ConfigTab({ data, onSaved, extras = {} }) {
                 </span>
               </div>
               <input
-                value={key in loc ? loc[key] : l.source === 'file' ? l.path : ''}
+                value={loc[k] ?? (l.source === 'file' ? l.path : '')}
                 placeholder={l.default || inUse}
                 disabled={fixed}
-                onChange={(e) => setLoc({ ...loc, [key]: e.target.value })}
+                onChange={(e) => setLoc({ ...loc, [k]: e.target.value })}
               />
               <div className="hint">
                 {help}.{' '}
@@ -894,8 +943,8 @@ function ConfigTab({ data, onSaved, extras = {} }) {
               </div>
               {next && inUse && next !== inUse && (
                 <div className="hint warntext">
-                  ⚠ In use: <code>{inUse}</code>. {key in loc ? 'After saving, a' : 'A'} restart
-                  switches to <code>{next}</code>.
+                  ⚠ In use: <code>{inUse}</code>. {loc[k] !== undefined ? 'After saving, a' : 'A'}{' '}
+                  restart switches to <code>{next}</code>.
                 </div>
               )}
             </div>
@@ -912,23 +961,24 @@ function ConfigTab({ data, onSaved, extras = {} }) {
         <legend>Plugins enabled in new sessions</legend>
         {!sp && <div className="hint">Loading…</div>}
         {sp?.error && <div className="hint">Unavailable (agent-loop): {sp.error}</div>}
-        {sp?.plugins &&
-          (() => {
-            const list = spDraft !== undefined ? spDraft : sp.sessionPlugins
+        {sp &&
+          'plugins' in sp &&
+          ((d: DefaultSessionPlugins) => {
+            const list = spDraft !== undefined ? spDraft : d.sessionPlugins
             const all = list === null
-            const sw = new Map(sp.plugins.map((p) => [p.id, p]))
+            const sw = new Map(d.plugins.map((p) => [p.id, p]))
             // every loaded plugin; the ones the chat footer cannot switch (no tools or system
             // prompt: agent-loop, llm, approvals, ui-web, …) always run, so they are locked on
             const ids = [
               ...new Set([
                 ...data.plugins.filter((p) => p.status === 'loaded').map((p) => p.id),
-                ...sp.plugins.map((p) => p.id),
+                ...d.plugins.map((p) => p.id),
               ]),
             ].sort()
-            const locked = (id) => !sw.has(id)
-            const on = new Set(all ? ids : [...list, ...ids.filter(locked)])
+            const locked = (id: string) => !sw.has(id)
+            const on = new Set(list === null ? ids : [...list, ...ids.filter(locked)])
             /** Toggle one plugin (an explicit list from then on). */
-            const toggle = (id) => {
+            const toggle = (id: string) => {
               const next = new Set(on)
               next.has(id) ? next.delete(id) : next.add(id)
               setSpDraft(ids.filter((x) => next.has(x) && !locked(x)))
@@ -983,7 +1033,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
                 </p>
               </>
             )
-          })()}
+          })(sp)}
       </fieldset>
       <fieldset className="envgroup">
         <legend>Custom variables</legend>
@@ -992,7 +1042,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
             <code className="grow">{k}</code>
             <input
               className="grow2"
-              placeholder={data.env[k].value}
+              placeholder={data.env[k]?.value}
               value={draft[k] ?? ''}
               onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
             />
@@ -1036,7 +1086,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
           .filter(([k, v]) => v !== null && !declared.has(k) && !custom.includes(k))
           .map(([k, v]) => (
             <div key={k} className="hint">
-              new: <code>{k}</code> = {v}
+              new: <code>{k}</code> = {String(v)}
             </div>
           ))}
       </fieldset>
@@ -1049,7 +1099,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
     <div className="settings">
       <nav className="settings-nav">
         {[...sections.keys()]
-          .filter((s) => s === 'General' || sections.get(s).size || extras[s])
+          .filter((s) => s === 'General' || sections.get(s)?.size || own(extras, s))
           .map((s) => (
             <button
               key={s}
@@ -1069,7 +1119,7 @@ function ConfigTab({ data, onSaved, extras = {} }) {
             Backend: <code>{owners.join(', ')}</code>
           </p>
         )}
-        {extras[current]}
+        {own(extras, current)}
         {current === 'General' && general}
         {groups.map(([g, fields]) =>
           g ? (
@@ -1113,11 +1163,17 @@ function ConfigTab({ data, onSaved, extras = {} }) {
 /**
  * The settings dialog: Config (sectioned variables; `llm` = this browser's LLM settings, rendered
  * by the app, shown in the Provider section) and Plugins (enable/disable and plugin settings).
- *
- * @param {{onClose: Function, llm?: JSX.Element, focus?: string|null}} props
  */
-export default function ConfigEditor({ onClose, llm, focus = null }) {
-  const [data, setData] = useState(null)
+export default function ConfigEditor({
+  onClose,
+  llm,
+  focus = null,
+}: {
+  onClose: () => void
+  llm?: ReactNode
+  focus?: string | null
+}) {
+  const [data, setData] = useState<ConfigView | null>(null)
   const [error, setError] = useState('')
   const [tab, setTab] = useState(focus ? 'plugins' : 'config')
   const [restarting, setRestarting] = useState(false)
@@ -1127,11 +1183,11 @@ export default function ConfigEditor({ onClose, llm, focus = null }) {
   const load = () =>
     api
       .getConfig()
-      .then((d) => {
+      .then((d: ConfigView) => {
         setData(d)
         setError('')
       })
-      .catch((e) => setError(e.message))
+      .catch((e: Error) => setError(e.message))
   useEffect(() => {
     load()
   }, [])
@@ -1143,7 +1199,7 @@ export default function ConfigEditor({ onClose, llm, focus = null }) {
       await api.restartKernel()
       window.location.reload()
     } catch (e) {
-      setError(`Restart failed: ${e.message}`)
+      setError(`Restart failed: ${(e as Error).message}`)
       setRestarting(false)
     }
   }

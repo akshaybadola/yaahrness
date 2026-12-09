@@ -7,15 +7,30 @@
  *   <FieldEditor field={{ key: 'cpus', type: 'number', min: 0.5 }} value={2} onChange={setValue} />
  */
 import { useEffect, useState } from 'react'
+import type { ComponentType, ReactNode } from 'react'
+import { own } from '../util.ts'
+import type { Field } from './view.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- a field's value is whatever its type
+   holds (or what the config file had: editors check what they show) */
+
+/** What every editor gets: the field, its value (undefined = unset) and the setter. */
+interface EditorProps {
+  field: Field
+  value: any
+  onChange: (v: any) => void
+  /** secrets: the masked value the server sent */
+  masked?: string | undefined
+}
 
 /** Placeholder text for an unset value. */
-const ph = (f) => f.placeholder ?? (f.default !== undefined ? String(f.default) : 'default')
+const ph = (f: Field) => f.placeholder ?? (f.default !== undefined ? String(f.default) : 'default')
 
 /** Free text, one line. */
-function StringEditor({ field, value, onChange, type = 'text' }) {
+function StringEditor({ field, value, onChange }: EditorProps) {
   return (
     <input
-      type={type}
+      type="text"
       value={value ?? ''}
       placeholder={ph(field)}
       onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
@@ -24,7 +39,7 @@ function StringEditor({ field, value, onChange, type = 'text' }) {
 }
 
 /** Multi-line text. */
-function TextEditor({ field, value, onChange }) {
+function TextEditor({ field, value, onChange }: EditorProps) {
   return (
     <textarea
       rows={3}
@@ -39,7 +54,7 @@ function TextEditor({ field, value, onChange }) {
  * A secret: the server only sends a masked value, so the input starts empty and typing replaces
  * it. `masked` is shown as the placeholder.
  */
-function SecretEditor({ field, value, onChange, masked }) {
+function SecretEditor({ field, value, onChange, masked }: EditorProps) {
   return (
     <input
       type="password"
@@ -52,15 +67,15 @@ function SecretEditor({ field, value, onChange, masked }) {
 }
 
 /** A number (integer or decimal) with min/max. */
-function NumberEditor({ field, value, onChange }) {
+function NumberEditor({ field, value, onChange }: EditorProps) {
   const [text, setText] = useState(value ?? '')
   useEffect(() => setText(value ?? ''), [value])
   return (
     <input
       type="number"
       step={field.type === 'integer' ? 1 : 'any'}
-      min={field.min}
-      max={field.max}
+      min={field.min ?? undefined}
+      max={field.max ?? undefined}
       value={text}
       placeholder={ph(field)}
       onChange={(e) => {
@@ -73,7 +88,7 @@ function NumberEditor({ field, value, onChange }) {
 }
 
 /** true / false / unset. */
-function BooleanEditor({ field, value, onChange }) {
+function BooleanEditor({ field, value, onChange }: EditorProps) {
   const v = value === true ? 'true' : value === false ? 'false' : ''
   return (
     <select
@@ -90,17 +105,17 @@ function BooleanEditor({ field, value, onChange }) {
 }
 
 /** One of `values`. */
-function EnumEditor({ field, value, onChange }) {
+function EnumEditor({ field, value, onChange }: EditorProps) {
   return (
     <select
       value={value ?? ''}
       onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
     >
       <option value="">
-        {field.default !== undefined ? `default (${field.default})` : 'default'}
+        {field.default !== undefined ? `default (${String(field.default)})` : 'default'}
       </option>
       {(field.values || []).map((v) => (
-        <option key={String(v)} value={v}>
+        <option key={String(v)} value={String(v)}>
           {String(v)}
         </option>
       ))}
@@ -109,14 +124,14 @@ function EnumEditor({ field, value, onChange }) {
 }
 
 /** A comma-separated string, edited as removable chips plus an input. */
-function CsvEditor({ field, value, onChange }) {
-  const items = (value || '')
+function CsvEditor({ field, value, onChange }: EditorProps) {
+  const items: string[] = String(value || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
   const [draft, setDraft] = useState('')
   /** Write the chip list back as a string. */
-  const set = (list) => onChange(list.length ? list.join(',') : undefined)
+  const set = (list: string[]) => onChange(list.length ? list.join(',') : undefined)
   /** Turn the draft into chips. */
   const add = () => {
     const more = draft
@@ -155,9 +170,9 @@ function CsvEditor({ field, value, onChange }) {
 }
 
 /** A list of items (each edited with the item's editor). */
-function ListEditor({ field, value, onChange }) {
-  const items = Array.isArray(value) ? value : []
-  const item = { type: 'json', ...(field.item || {}), key: '' }
+function ListEditor({ field, value, onChange }: EditorProps) {
+  const items: unknown[] = Array.isArray(value) ? value : []
+  const item: Field = { type: 'json', ...(field.item || {}), key: '' }
   /** A fresh item for "+ Add". */
   const blank = () =>
     item.type === 'object'
@@ -168,7 +183,7 @@ function ListEditor({ field, value, onChange }) {
           ? 0
           : ''
   /** Write the list back (an empty list unsets the field). */
-  const set = (list) => onChange(list.length ? list : undefined)
+  const set = (list: unknown[]) => onChange(list.length ? list : undefined)
   return (
     <div className="list-ed">
       {items.map((it, i) => (
@@ -219,8 +234,8 @@ function ListEditor({ field, value, onChange }) {
 }
 
 /** An object with sub-fields. */
-function ObjectEditor({ field, value, onChange }) {
-  const v = value && typeof value === 'object' ? value : {}
+function ObjectEditor({ field, value, onChange }: EditorProps) {
+  const v: Record<string, unknown> = value && typeof value === 'object' ? value : {}
   return (
     <div className="obj-ed">
       {(field.fields || []).map((sub) => (
@@ -245,8 +260,8 @@ function ObjectEditor({ field, value, onChange }) {
 }
 
 /** Any JSON value, as text (parsed on every change; invalid text is flagged and not applied). */
-function JsonEditor({ field, value, onChange }) {
-  const show = (v) => (v === undefined ? '' : JSON.stringify(v, null, 1))
+function JsonEditor({ field, value, onChange }: EditorProps) {
+  const show = (v: unknown) => (v === undefined ? '' : JSON.stringify(v, null, 1))
   const [text, setText] = useState(show(value))
   const [bad, setBad] = useState('')
   useEffect(() => {
@@ -271,7 +286,7 @@ function JsonEditor({ field, value, onChange }) {
             setBad('')
             onChange(v)
           } catch (err) {
-            setBad(err.message)
+            setBad((err as Error).message)
           }
         }}
       />
@@ -281,7 +296,7 @@ function JsonEditor({ field, value, onChange }) {
 }
 
 /** Editors by field type (unknown types fall back to JSON). */
-export const editors = {
+export const editors: Record<string, ComponentType<EditorProps>> = {
   string: StringEditor,
   text: TextEditor,
   secret: SecretEditor,
@@ -297,12 +312,26 @@ export const editors = {
 
 /**
  * One field: label, editor, help text, an "unset" button and an error line.
- *
- * @param {{field: object, value: any, onChange: Function, error?: string, bare?: boolean,
- *   inline?: boolean, masked?: string, extra?: any}} props
  */
-export function FieldEditor({ field, value, onChange, error, bare, inline, masked, extra }) {
-  const E = editors[field.type] || JsonEditor
+export function FieldEditor({
+  field,
+  value,
+  onChange,
+  error,
+  bare,
+  inline,
+  masked,
+  extra,
+}: EditorProps & {
+  error?: string | undefined
+  /** the editor alone (list items) */
+  bare?: boolean
+  /** a sub-field of an object: no reset button, no key */
+  inline?: boolean
+  /** shown next to the label (a badge) */
+  extra?: ReactNode
+}) {
+  const E = own(editors, field.type) || JsonEditor
   let editor = <E field={field} value={value} onChange={onChange} masked={masked} />
   if (field.handEdit) {
     // it picks programs to run: the kernel refuses to write it (docs/SECURITY.md, finding A)

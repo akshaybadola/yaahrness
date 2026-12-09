@@ -17,25 +17,11 @@ import { defaultConfigPath } from './configfile.ts'
 import os from 'node:os'
 import path from 'node:path'
 
+import type { Field } from '../sdk/settings.ts'
+
+export type { Field }
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** A settings field (from a plugin manifest's `settings.fields` or `settings.env`). */
-export interface Field {
-  key: string
-  type?: string
-  label?: string
-  help?: string
-  default?: unknown
-  values?: unknown[]
-  min?: number | null
-  max?: number | null
-  item?: Partial<Field>
-  fields?: Field[]
-  placeholder?: string
-  required?: boolean
-  handEdit?: boolean
-  group?: string
-  [k: string]: unknown
-}
 
 export interface Location {
   path: string

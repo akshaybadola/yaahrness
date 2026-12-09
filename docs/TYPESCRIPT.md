@@ -11,6 +11,7 @@ stripping types, so there is **no build step and no `dist/`**. Only erasable syn
 | `sdk/ui.ts` | browser side: `UiApi` (`ctx.api`), the ctx of each ui extension point, `CommandCtx` |
 | `tsconfig.ui.json` | plugin ui modules (`plugins/*/ui/**/*.ts`, DOM lib); the kernel's assets route serves them type-stripped |
 | `tsconfig.web.json` | ui-web's React app (`plugins/ui-web/web/src`, compiled by Vite; `jsx: react-jsx`, DOM lib); app-side types in `web/src/types.ts`, `UiApi` shared with plugin ui modules through `sdk/ui.ts` |
+| `sdk/settings.ts` | the settings field schema (`Field`): validated by `kernel/settings.ts`, rendered by ui-web's config editor |
 | `sdk/roots.ts` | named host roots (`parseRoots`, `insideRoot`, `checkRelative`): sandbox-podman's data folders and sandbox-git's repos |
 | `sdk/grants.ts` | `isTrustedGrant` (type guard): the one definition of a trusted grant, used by the kernel, approvals and guard |
 | `tsconfig.json` | strict settings; type-checks `.ts` files (`npm run typecheck`) |
@@ -39,7 +40,7 @@ In JS files, use the types from JSDoc:
 | 6a kernel | every file in `kernel/` (index, routes, hosts, procplugin, host/*, serve, deps, logger, util, errors, configfile, router, sandboxenv, secrets) | done: the TCB ratchet is at 0 errors |
 | 6b plugins | `sdk/services.ts` + typed `PluginApi`; `.ts` ui assets (kernel strips types); sandbox group: sandbox-podman, sandbox-egress, code-exec, sandbox-files, sandbox-git, sandbox-console (server and `ui/` modules; in the TCB ratchet) | sandbox group done |
 | 6b plugins (rest) | llm, notify, agent-loop, scheduler, trajectory, ui-web (server part), with their `ui/` modules; `Kernel.api()` returns `PluginApi` (the kernel's API object is checked against the type plugins see) | done |
-| 6c ui-web | React app (separate Vite build): `tsconfig.web.json`; non-React modules (api, events, session, commands, builtins, extensions, toasts, storage, exportImport, pricing, markdown, images); components main, Mount, PluginEvent, Icon, Markdown, Toasts, Requests, tools/ToolCard | in progress: App and config editor next |
+| 6c ui-web | React app (separate Vite build): `tsconfig.web.json`; non-React modules (api, events, session, commands, builtins, extensions, toasts, storage, exportImport, pricing, markdown, images); components main, Mount, PluginEvent, Icon, Markdown, Toasts, Requests, tools/ToolCard, config/ConfigEditor, config/fields | in progress: App next |
 
 ## Typing a plugin
 
