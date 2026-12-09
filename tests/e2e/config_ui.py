@@ -33,11 +33,14 @@ def check(name, ok, detail=""):
 
 
 def get(path):
-    """GET a JSON API route (no token needed for these).
+    """GET a JSON API route with the API token (every route needs it).
 
     Example: get("/api/hello")
     """
-    with urllib.request.urlopen(BASE + path) as r:
+    with open(os.environ["API_TOKEN_FILE"]) as f:
+        token = f.read().strip()
+    req = urllib.request.Request(BASE + path, headers={"x-harness-token": token})
+    with urllib.request.urlopen(req) as r:
         return json.loads(r.read())
 
 
@@ -57,7 +60,7 @@ def main():
         page = browser.new_page(viewport={"width": 1200, "height": 900})
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto(BASE + "/")
+        page.goto(os.environ["LOGIN_URL"])
         page.click('button:has-text("Settings")')
         check(
             "Settings has exactly the Config and Plugins tabs",
@@ -101,7 +104,7 @@ def main():
                 "keep": "me",
                 "count": 4,
                 "mode": "b",
-                "tags": "x,y",
+                "tags": ["x", "y"],
                 "rules": [{"path": "src/**", "access": "r"}],
                 "limits": {"max": 7},
             },

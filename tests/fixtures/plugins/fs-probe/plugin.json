@@ -8,7 +8,7 @@
   "mounts": { "ro": ["config:extra"] },
   "capabilities": {
     "tools": { "register": ["probe_*"] },
-    "fs": { "read": ["examples/config"] },
+    "fs": { "read": ["docs"] },
     "blobs": true
   }
 }

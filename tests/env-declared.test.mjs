@@ -2,7 +2,7 @@
  * Every environment variable the code reads is a declared option (so it has a place in the config
  * file and shows in Settings): in KERNEL_ENV (kernel/settings.ts), a plugin's plugin.json
  * `settings.env`, or the `env` of one of its `settings.fields`. Variables the harness sets for its
- * own child processes are listed in INTERNAL below.
+ * own child processes are listed in INTERNAL (tests/env-internal.mjs).
  *
  * Example:
  *   REPO=$PWD node --test tests/env-declared.test.mjs
@@ -12,26 +12,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { KERNEL_ENV, checkSchema } from '../kernel/settings.ts'
+import { INTERNAL } from './env-internal.mjs'
 
 const REPO = process.env.REPO || process.cwd()
-
-/** Read by the code but not user configuration: set by the harness itself, or the OS. */
-const INTERNAL = new Set([
-  'HOME',
-  'PATH',
-  'LANG',
-  'HARNESS_HOST_GROUP', // kernel → plugin host processes
-  'HARNESS_PLUGIN_ID', // kernel → process plugins
-  'HARNESS_CAPS_DUMP', // capability test tooling
-  'HARNESS_ENV_FILE', // where the old env file was: read by npm run config:migrate only
-  // sandbox-egress → its proxy child process
-  'EGRESS_ALLOW_FILE',
-  'EGRESS_HOST',
-  'EGRESS_PORT',
-  'EGRESS_PORTS',
-  'EGRESS_SECRET',
-  'EGRESS_TEST_ALLOW_PRIVATE',
-])
 
 /** Names built from a provider prefix in plugins/llm/provider.ts (`${P}_…`). */
 const PROVIDERS = ['AZURE', 'OPENAI']

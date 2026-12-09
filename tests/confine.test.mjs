@@ -56,7 +56,7 @@ test('confined plugin: sees only its folders; no harness data, no network', t, a
   const b = await boot({
     plugins: ['fs-probe'],
     config: {
-      plugins: { approvedMounts: { 'fs-probe': [{ path: 'examples/config', mode: 'ro' }] } },
+      plugins: { approvedMounts: { 'fs-probe': [{ path: 'docs', mode: 'ro' }] } },
     },
   })
   try {
@@ -87,7 +87,7 @@ test('confined plugin: sees only its folders; no harness data, no network', t, a
     const own = await probe(b, s, 'probe_path', { path: entry.manifest.dir, write: true })
     assert.deepEqual([own.read, own.write], [true, false])
     const decl = await probe(b, s, 'probe_path', {
-      path: path.join(REPO, 'examples/config'),
+      path: path.join(REPO, 'docs'),
       write: true,
     })
     assert.deepEqual([decl.read, decl.write], [true, false])

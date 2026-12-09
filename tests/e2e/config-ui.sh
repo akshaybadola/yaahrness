@@ -18,5 +18,9 @@ npx vite build >/dev/null
 (cd "$CONFIG_ROOT" && PORT="$UI_PORT" exec node "$ROOT/kernel/serve.ts" >"$TMP/serve.log" 2>&1) & SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
 sleep 2
+# sign in like a user: the one-time link (the API wants the token on every route)
+export LOGIN_URL="$(cd "$CONFIG_ROOT" && PORT="$UI_PORT" HARNESS_HOME="$CONFIG_ROOT/harness-data" \
+  HARNESS_CONFIG="$CONFIG_ROOT/harness.config.json" node "$ROOT/scripts/login-url.mjs" 2>/dev/null)"
+export API_TOKEN_FILE="$CONFIG_ROOT/harness-data/api-token"
 python3 "$HERE/config_ui.py"
 echo "screenshots in $SHOTS"

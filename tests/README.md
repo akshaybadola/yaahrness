@@ -9,6 +9,7 @@ Unzip over the project root (so `tests/` sits next to `kernel/` and `plugins/`),
 
 `tests/bin/podman` is a stub that runs commands on the host WITHOUT isolation; it exercises the plumbing, not the container boundary.
 `tests/fixtures/plugins/*` are test-only plugins (scripted llm, deliberately broken plugins, env dump).
+`tests/options-coverage.test.mjs` checks that every option (kernel and plugins) is in `harness.config.example.yaml`, shown exactly once by `GET /config` with its shell variable, that no shell variable is declared twice and that the docs name no undeclared variable; `tests/env-declared.test.mjs` that the code reads no undeclared one (internal names: `tests/env-internal.mjs`).
 `tests/security.test.mjs` covers the security review fixes (docs/SECURITY.md): sign-in link and cookie, token file, env allowlist and hand-edit
 settings, kernel-only approvals, actor claims (fixture `forger`, in-process and as a plugin host), `assets()` containment. The egress-proxy
 port rules are in `capabilities.test.mjs`.
