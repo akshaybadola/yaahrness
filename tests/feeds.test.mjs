@@ -2,7 +2,7 @@
  * Feed sessions and notification cards: `meta.feed` on create and by `meta` events (kernel
  * log.js), `feed` in session lists and over the plugin protocol (`session.create {feed}`),
  * the notify plugin's session as a feed (new and older ones), notify `source`, the notify card
- * model (notify/ui/notice.js), merged renderer blocks (ui-web events.js `merge`) and the
+ * model (notify/ui/notice.ts), merged renderer blocks (ui-web events.js `merge`) and the
  * notify renderer replacing the banner.
  *
  * Example:
@@ -16,7 +16,7 @@ import { boot, tmp } from './helpers.mjs'
 import { SessionStore } from '../kernel/log.ts'
 import { kernelMethods } from '../kernel/remote.ts'
 import { fold } from '../plugins/ui-web/web/src/events.js'
-import { model } from '../plugins/notify/ui/notice.js'
+import { model } from '../plugins/notify/ui/notice.ts'
 
 test('log: feed from the header or the newest meta event; listed', () => {
   const store = new SessionStore({ dir: tmp('feeds-') })

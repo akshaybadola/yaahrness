@@ -13,7 +13,7 @@ import path from 'node:path'
 import { boot, newSession, events, until } from './helpers.mjs'
 import { fold, msgTime } from '../plugins/ui-web/web/src/events.js'
 import { diffLines, hunks } from '../plugins/sandbox-files/ui/diff.ts'
-import * as question from '../plugins/notify/ui/question.js'
+import * as question from '../plugins/notify/ui/question.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 /** POST a user message. */
@@ -109,6 +109,15 @@ test('ask_user: multi choice answer as a list; renderer contributed with groupin
         payload: { qid: q.payload.qid, answer },
       })
     assert.equal((await post([1, 2])).status >= 400, true)
+    // an answer in another chat (same qid) does not answer this question
+    const other = newSession(b)
+    const elsewhere = await b.api('POST', `/sessions/${other}/events`, {
+      kind: 'notify.answer',
+      payload: { qid: q.payload.qid, answer: ['b'] },
+    })
+    assert.ok(elsewhere.status < 300)
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(events(b, s, 'tool_result').length, 0, 'still waiting')
     assert.ok((await post(['a', 'c'])).status < 300)
     await finished(b, s)
     const r = events(b, s, 'tool_result').at(-1).payload
@@ -118,10 +127,10 @@ test('ask_user: multi choice answer as a list; renderer contributed with groupin
     const mine = c.find((x) => x.plugin === 'notify')
     assert.deepEqual(mine.data, {
       kind: 'notify.question',
-      module: 'question.js',
+      module: 'question.ts',
       also: ['notify.answer'],
     })
-    assert.equal((await b.api('GET', '/assets/notify/question.js')).status, 200)
+    assert.equal((await b.api('GET', '/assets/notify/question.ts')).status, 200)
   } finally {
     await b.close()
   }

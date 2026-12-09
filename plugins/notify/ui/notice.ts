@@ -11,16 +11,30 @@
  *   vm scorer_one · run a9968e30          Open incident chat →
  */
 
+import type { Mounted, RendererCtx, UiEvent } from '../../../sdk/ui.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- payload fields written by many plugins */
+
+type Level = 'info' | 'warn' | 'critical'
+
 /** Colour per level (works on light and dark themes). */
-const COLOUR = { info: '#5b8def', warn: '#d29922', critical: '#d6453d' }
+const COLOUR: Record<Level, string> = { info: '#5b8def', warn: '#d29922', critical: '#d6453d' }
+
+/** What the card shows. */
+export interface NoticeModel {
+  level: Level
+  title: string
+  text: string
+  source: string
+  time: string
+  about: string
+  links: Array<{ label: string; session: string }>
+}
 
 /**
  * A time as "01:12:40", with the date when it is not today.
- *
- * @param {number} ts  seconds since the epoch
- * @returns {string}
  */
-export function when(ts) {
+export function when(ts: number | undefined): string {
   if (!ts) {
     return ''
   }
@@ -31,16 +45,11 @@ export function when(ts) {
 
 /**
  * The card's content for one notify event (no DOM): what to show and which chats to link.
- *
- * @param {object} event  the notify event ({ts, session, payload})
- * @param {string} [openSession]  the chat on screen (links to it are left out)
- * @returns {{level: string, title: string, text: string, source: string, time: string,
- *   about: string, links: {label: string, session: string}[]}}
  */
-export function model(event, openSession) {
-  const p = event?.payload || {}
-  const d = p.data || {}
-  const level = COLOUR[p.level] ? p.level : 'info'
+export function model(event: UiEvent | null | undefined, openSession?: string | null): NoticeModel {
+  const p: any = event?.payload || {}
+  const d: any = p.data || {}
+  const level: Level = Object.hasOwn(COLOUR, p.level) ? p.level : 'info'
   const about = [
     d.vm ? `vm ${d.vm}` : '',
     d.run_id ? `run ${d.run_id}` : '',
@@ -48,7 +57,7 @@ export function model(event, openSession) {
   ]
     .filter(Boolean)
     .join(' · ')
-  const links = []
+  const links: NoticeModel['links'] = []
   const here = openSession || event?.session
   if (typeof d.incident === 'string' && d.incident && d.incident !== here) {
     links.push({ label: 'Open incident chat →', session: d.incident })
@@ -74,11 +83,8 @@ export function model(event, openSession) {
 
 /**
  * Draw the card.
- *
- * @param {HTMLElement} host
- * @param {{event: object, session?: string, api?: object}} ctx
  */
-function draw(host, ctx) {
+function draw(host: HTMLElement, ctx: Ctx) {
   const m = model(ctx.event, ctx.session)
   host.replaceChildren()
   const box = document.createElement('div')
@@ -130,16 +136,14 @@ function draw(host, ctx) {
 
 /**
  * Mount the renderer (docs/UI_CONTRACT.md).
- *
- * @param {HTMLElement} host
- * @param {object} ctx
- * @returns {{update: Function, destroy: Function}}
  */
-export function mount(host, ctx) {
+type Ctx = RendererCtx
+
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   draw(host, ctx)
   return {
     /** Redraw for a newer context. */
-    update(next) {
+    update(next: Ctx) {
       draw(host, next)
     },
     /** Remove the card. */

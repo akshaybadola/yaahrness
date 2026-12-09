@@ -18,56 +18,87 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import type {
+  Notification,
+  NotifyAnswer,
+  NotifyPayload,
+  NotifyService,
+} from '../../sdk/services.ts'
+import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
+
+/** A question of an ask_user form, normalized. */
+interface Question {
+  id: string
+  question: string
+  choices: string[]
+  multi: boolean
+  allow_other: boolean
+  optional: boolean
+}
+
+/** A `notify.answer` payload. */
+interface AnswerPayload {
+  qid: string
+  answer?: string | string[]
+  answers?: Record<string, string | string[]>
+  via?: string
+}
+
+/** ask_user arguments (from the model). */
+interface AskArgs {
+  intro?: string
+  question?: string
+  choices?: unknown[]
+  multi?: boolean
+  allow_other?: boolean
+  questions?: Array<Record<string, unknown>>
+  timeout_s?: number
+}
 
 export default {
   /**
    * Plugin entry point.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<{ sessionTitle?: string }>) {
     const title = k.config.sessionTitle || 'Notifications'
     k.settings.effective(() => ({ sessionTitle: title }))
     const stateFile = path.join(k.dataDir, 'state.json')
-    const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {}
-    const senders = []
+    const state: { session?: string; feedMarked?: boolean } = fs.existsSync(stateFile)
+      ? JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+      : {}
+    const senders: Array<(payload: NotifyPayload) => unknown> = []
 
     /**
      * The notifications session (created once; its id is kept in state.json).
-     *
-     * @returns {string}
      */
-    function home() {
-      const have = state.session && k.log.open(state.session)
-      if (have) {
+    function home(): string {
+      const sid = state.session
+      const have = sid ? k.log.open(sid) : null
+      if (sid && have) {
         // made before feeds existed: mark it once (the user can still change it with a meta event)
         if (!have.feed && !state.feedMarked) {
-          k.log.append(state.session, 'meta', { feed: true })
+          k.log.append(sid, 'meta', { feed: true })
         }
         if (!state.feedMarked) {
           state.feedMarked = true
           fs.writeFileSync(stateFile, JSON.stringify(state))
         }
-        return state.session
+        return sid
       }
       // a feed: listed apart from chats in the UI, no composer
-      state.session = k.log.create({ title, meta: { feed: true } }).id
+      const created = k.log.create({ title, meta: { feed: true } }).id
+      state.session = created
       state.feedMarked = true
       fs.writeFileSync(stateFile, JSON.stringify(state))
-      return state.session
+      return created
     }
 
-    const service = {
+    const service: NotifyService = {
       /**
        * Send a notification.
-       *
-       * @param {{level?: 'info'|'warn'|'critical', title: string, text?: string,
-       *   session?: string, data?: object, source?: string}} n  `source`: who sends it, shown
-       *   on the card (e.g. "train-ops", "agent", "scheduler")
-       * @returns {object} the payload as logged
        */
-      send(n) {
-        const payload = {
+      send(n: Notification): NotifyPayload {
+        const payload: NotifyPayload = {
           level: n.level || 'info',
           title: n.title,
           text: n.text || '',
@@ -84,26 +115,20 @@ export default {
         for (const send of senders) {
           Promise.resolve()
             .then(() => send(payload))
-            .catch((e) => k.logger(`sender failed: ${e.message}`))
+            .catch((e: Error) => k.logger(`sender failed: ${e.message}`))
         }
         return payload
       },
       /**
        * Answer a pending `ask_user` question from a channel (e.g. a Telegram reply). The answer
        * is logged as `notify.answer` in the question's session with `actor` = the channel.
-       *
-       * @param {string} qid
-       * @param {string|string[]|Object<string, string|string[]>} answer  several choices for a
-       *   `multi` question; for a form of several questions an object {questionId: answer}
-       * @param {string} [by]  channel name, e.g. "telegram"
-       * @returns {boolean} false when no question with that qid is waiting
        */
-      answer(qid, answer, by = 'channel') {
+      answer(qid: string, answer: NotifyAnswer, by = 'channel'): boolean {
         const q = questions.get(qid)
         if (!q) {
           return false
         }
-        const one = (a) => (Array.isArray(a) ? a.map(String) : String(a))
+        const one = (a: unknown) => (Array.isArray(a) ? a.map(String) : String(a))
         const body =
           answer && typeof answer === 'object' && !Array.isArray(answer)
             ? { answers: Object.fromEntries(Object.entries(answer).map(([i, a]) => [i, one(a)])) }
@@ -114,10 +139,8 @@ export default {
       },
       /**
        * Register a delivery channel; `fn(payload)` may be async, errors are logged.
-       *
-       * @param {(payload: object) => any} fn
        */
-      addSender(fn) {
+      addSender(fn: (payload: NotifyPayload) => unknown): void {
         senders.push(fn)
       },
       /** Id of the notifications session. */
@@ -129,27 +152,27 @@ export default {
     k.assets('ui')
     k.contribute('ui.renderer', {
       kind: 'notify.question',
-      module: 'question.js',
+      module: 'question.ts',
       also: ['notify.answer'],
     })
     // notifications as cards (level, time, source, VM/run, link to the chat it is about)
-    k.contribute('ui.renderer', { kind: 'notify', module: 'notice.js' })
+    k.contribute('ui.renderer', { kind: 'notify', module: 'notice.ts' })
 
-    const waiting = new Map() // qid -> resolve(answer payload)
-    const questions = new Map() // qid -> {session} while waiting
+    const waiting = new Map<string, (p: AnswerPayload) => void>() // qid -> resolve(answer payload)
+    const questions = new Map<string, { session: string }>() // qid -> {session} while waiting
     k.events.acceptUser('notify.answer', {
       /**
        * An answer names the question and carries text (or a list of choices), or, for a form of
        * several questions, `answers` {questionId: text | list}.
        */
-      validate(p) {
-        const ok = (a) =>
+      validate(p: Partial<AnswerPayload> & Record<string, unknown>) {
+        const ok = (a: unknown) =>
           typeof a === 'string' || (Array.isArray(a) && a.every((x) => typeof x === 'string'))
         const form =
           p.answers && typeof p.answers === 'object' && !Array.isArray(p.answers)
             ? Object.values(p.answers).every(ok)
             : false
-        if (typeof p.qid !== 'string' || !(form || ok(p.answer))) {
+        if (!p || typeof p.qid !== 'string' || !(form || ok(p.answer))) {
           throw new Error(
             'payload must be {qid: string, answer: string | string[]} or ' +
               '{qid: string, answers: {[id]: string | string[]}}',
@@ -157,10 +180,18 @@ export default {
         }
       },
     })
-    k.events.on('notify.answer', (e) => {
-      const done = waiting.get(e.payload.qid)
+    k.events.on('notify.answer', (e: PluginEvent<AnswerPayload>) => {
+      const qid = e.payload?.qid
+      const q = typeof qid === 'string' ? questions.get(qid) : undefined
+      // only an answer in the question's own chat, typed by the user (POST .../events) or relayed
+      // by this plugin for a channel (service.answer): another plugin allowed to append
+      // notify.answer must not answer the agent's questions
+      if (!q || e.session !== q.session || (e.actor !== 'user' && e.origin !== k.id)) {
+        return
+      }
+      const done = waiting.get(qid as string)
       if (done) {
-        waiting.delete(e.payload.qid)
+        waiting.delete(qid as string)
         done(e.payload)
       }
     })
@@ -217,30 +248,35 @@ export default {
         },
       },
       /** Log the question, notify, and wait for a `notify.answer` with its qid. */
-      async run(args, ctx) {
+      async run(args: AskArgs, ctx: ToolContext) {
         const qid = `q-${ctx.callId}`
         const timeout = (args.timeout_s || 600) * 1000
         const form = Array.isArray(args.questions) && args.questions.length > 0
         if (!form && typeof args.question !== 'string') {
           throw new Error('give `question` or a non-empty `questions` list')
         }
-        const items = normalize(form ? args.questions : [args])
+        const items = normalize(
+          form
+            ? (args.questions as Array<Record<string, unknown>>)
+            : [args as Record<string, unknown>],
+        )
         // a single question keeps the old flat payload; a form adds `questions` (and `intro`)
-        const { id: _id, optional: _opt, ...flat } = items[0]
+        const first = items[0] as Question
+        const { id: _id, optional: _opt, ...flat } = first
         const question = form
-          ? { qid, question: args.intro || items[0].question, intro: args.intro, questions: items }
+          ? { qid, question: args.intro || first.question, intro: args.intro, questions: items }
           : { qid, ...flat }
         k.log.append(ctx.session, 'notify.question', question)
         questions.set(qid, { session: ctx.session })
         service.send({
           level: 'warn',
           title: form ? `${items.length} questions from the agent` : 'question from the agent',
-          text: form ? items.map((q) => `- ${q.question}`).join('\n') : args.question,
+          text: form ? items.map((q: any) => `- ${q.question}`).join('\n') : args.question,
           session: ctx.session,
           source: 'agent',
           data: question,
         })
-        const answer = await new Promise((resolve) => {
+        const answer = await new Promise<AnswerPayload | null>((resolve) => {
           const timer = setTimeout(() => {
             waiting.delete(qid)
             resolve(null)
@@ -259,16 +295,26 @@ export default {
         if (!answer) {
           return { content: `no answer within ${timeout / 1000}s`, data: { qid, answered: false } }
         }
-        const show = (a) =>
-          a == null ? '(no answer)' : Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a
+        const show = (a: string | string[] | null | undefined): string =>
+          a == null
+            ? '(no answer)'
+            : Array.isArray(a)
+              ? a.length
+                ? a.join(', ')
+                : '(none selected)'
+              : a
         if (!form) {
           const a = answer.answer ?? Object.values(answer.answers || {})[0]
           return { content: show(a), data: { qid, answered: true, answer: a } }
         }
         // a form: answers by id (a channel may answer a form with one plain `answer`: the first)
-        const answers = answer.answers || { [items[0].id]: answer.answer }
+        const answers: Record<string, string | string[] | undefined> = answer.answers || {
+          [first.id]: answer.answer,
+        }
         return {
-          content: items.map((q) => `${q.id}. ${q.question}\n→ ${show(answers[q.id])}`).join('\n'),
+          content: items
+            .map((q: any) => `${q.id}. ${q.question}\n→ ${show(answers[q.id])}`)
+            .join('\n'),
           data: { qid, answered: true, answers },
         }
       },
@@ -276,17 +322,17 @@ export default {
 
     /**
      * Questions with defaults and unique ids.
-     *
-     * @param {object[]} list  [{id?, question, choices?, multi?, allow_other?, optional?}]
-     * @returns {object[]}
      */
-    function normalize(list) {
+    function normalize(list: Array<Record<string, unknown>>): Question[] {
       /** A choice as a label: models sometimes send {label, description} instead of a string. */
-      const label = (c) =>
+      const label = (c: unknown): string =>
         c && typeof c === 'object'
-          ? String(c.label ?? c.value ?? c.text ?? c.name ?? c.title ?? JSON.stringify(c))
+          ? (({ label, value, text, name, title }: Record<string, unknown>) =>
+              String(label ?? value ?? text ?? name ?? title ?? JSON.stringify(c)))(
+              c as Record<string, unknown>,
+            )
           : String(c)
-      const seen = new Set()
+      const seen = new Set<string>()
       return list.map((q, i) => {
         let id = String(q.id || `q${i + 1}`)
         while (seen.has(id)) {
@@ -299,7 +345,7 @@ export default {
           question: String(q.question),
           choices,
           multi: !!q.multi && choices.length > 0,
-          allow_other: q.allow_other ?? true,
+          allow_other: (q.allow_other as boolean | undefined) ?? true,
           optional: !!q.optional,
         }
       })
@@ -319,7 +365,7 @@ export default {
         },
       },
       /** Run the notify tool. */
-      run(args, ctx) {
+      run(args: { message: string; level?: 'info' | 'warn' | 'critical' }, ctx: ToolContext) {
         service.send({
           level: args.level || 'info',
           title: 'agent',

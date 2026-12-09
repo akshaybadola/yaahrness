@@ -67,7 +67,7 @@ Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, p
 
 The side pane folds to a strip of tab icons (state remembered in the browser); for each chat the active tab, last props and saved state of each panel survive a reload. The chat list on the left folds to a rail the same way.
 
-Examples: `plugins/notify/ui/question.js` (renderer with `foldKey`), `plugins/sandbox-files/ui/diff.ts`
+Examples: `plugins/notify/ui/question.ts` (renderer with `foldKey`), `plugins/sandbox-files/ui/diff.ts`
 (tool card), `plugins/sandbox-egress/ui/egress-event.js` (simplest renderer).
 
 ## Tool cards

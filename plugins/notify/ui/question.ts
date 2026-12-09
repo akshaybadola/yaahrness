@@ -15,25 +15,60 @@
  *                                                  [Answer]
  */
 
+import type { Mounted, RendererCtx, UiEvent } from '../../../sdk/ui.ts'
+
+/** One question as the card draws it. */
+export interface Item {
+  id: string
+  question: string
+  choices?: unknown[]
+  multi?: boolean
+  allow_other?: boolean
+  optional?: boolean
+}
+
+/** A `notify.question` payload (either shape). */
+interface QuestionPayload {
+  qid: string
+  question?: string
+  intro?: string
+  choices?: unknown[]
+  multi?: boolean
+  allow_other?: boolean
+  questions?: Item[]
+}
+
+type Answer = string | string[]
+/** A `notify.answer` payload. */
+interface AnswerPayload {
+  qid: string
+  answer?: Answer
+  answers?: Record<string, Answer>
+}
+
+type Ctx = RendererCtx<QuestionPayload>
+
 /** Group answers with their question. */
-export const foldKey = (event) => event.payload?.qid
+export const foldKey = (event: UiEvent): unknown => event.payload?.qid
 
 /** The questions of a payload, the single-question shape as a one-item list. */
-export const itemsOf = (p) =>
+export const itemsOf = (p: QuestionPayload): Item[] =>
   Array.isArray(p.questions) && p.questions.length
     ? p.questions
-    : [{ id: '_', question: p.question, choices: p.choices, multi: p.multi, allow_other: p.allow_other }]
+    : [
+        {
+          id: '_',
+          question: p.question ?? '',
+          ...(p.choices ? { choices: p.choices } : {}),
+          ...(p.multi !== undefined ? { multi: p.multi } : {}),
+          ...(p.allow_other !== undefined ? { allow_other: p.allow_other } : {}),
+        },
+      ]
 
 /** Show one answer value. */
-const show = (a) =>
+const show = (a: Answer | null | undefined): string =>
   a == null ? '(no answer)' : Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a
-
-/**
- * @param {HTMLElement} host
- * @param {{event: object, related?: object[], api: object}} ctx
- * @returns {{update: Function, destroy: Function}}
- */
-export function mount(host, ctx) {
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const q = ctx.event.payload
   const form = Array.isArray(q.questions) && q.questions.length > 0
   const items = itemsOf(q)
@@ -43,14 +78,16 @@ export function mount(host, ctx) {
   let sending = false
 
   /** Latest answer payload in the log, or null. */
-  const answerOf = (c) =>
+  const answerOf = (c: Ctx): AnswerPayload | null =>
     (c.related || []).filter((e) => e.kind === 'notify.answer').at(-1)?.payload ?? null
 
   /** Answers by question id from an answer payload (either shape). */
-  const byId = (p) => (p.answers ? p.answers : { [items[0].id]: p.answer })
+  const first = items[0] as Item
+  const byId = (p: AnswerPayload): Record<string, Answer | undefined> =>
+    p.answers ? p.answers : { [first.id]: p.answer }
 
   /** Draw the card for the given context. */
-  function render(c) {
+  function render(c: Ctx) {
     root.replaceChildren()
     if (form && q.intro) {
       const intro = document.createElement('div')
@@ -92,8 +129,8 @@ export function mount(host, ctx) {
       if (sending) {
         return
       }
-      const answers = {}
-      const missing = []
+      const answers: Record<string, Answer> = {}
+      const missing: string[] = []
       for (const f of fields) {
         const v = f.value()
         if (v == null) {
@@ -114,10 +151,10 @@ export function mount(host, ctx) {
       try {
         await ctx.api.postEvent(
           'notify.answer',
-          form ? { qid: q.qid, answers } : { qid: q.qid, answer: answers[items[0].id] },
+          form ? { qid: q.qid, answers } : { qid: q.qid, answer: answers[first.id] },
         )
       } catch (e) {
-        error.textContent = ` ${e.message}`
+        error.textContent = ` ${(e as Error).message}`
         button.disabled = false
       } finally {
         sending = false
@@ -128,12 +165,8 @@ export function mount(host, ctx) {
 
   /**
    * One question's inputs, appended to the form.
-   *
-   * @param {HTMLFormElement} el
-   * @param {object} it  {id, question, choices, multi, allow_other}
-   * @returns {{item: object, value: () => (string|string[]|null)}}  null = not answered
    */
-  function field(el, it) {
+  function field(el: HTMLFormElement, it: Item): { item: Item; value(): Answer | null } {
     const box = document.createElement('fieldset')
     box.className = 'pq-item'
     const title = document.createElement('legend')
@@ -142,10 +175,15 @@ export function mount(host, ctx) {
     box.appendChild(title)
     const name = `pq-${q.qid}-${it.id}`
     // old logged events may hold object choices: show their label
-    const label = (c) =>
-      c && typeof c === 'object'
-        ? String(c.label ?? c.value ?? c.text ?? c.name ?? c.title ?? JSON.stringify(c))
-        : String(c)
+    const label = (c: unknown): string => {
+      if (c && typeof c === 'object') {
+        const o = c as Record<string, unknown>
+        return String(
+          o['label'] ?? o['value'] ?? o['text'] ?? o['name'] ?? o['title'] ?? JSON.stringify(c),
+        )
+      }
+      return String(c)
+    }
     const inputs = (it.choices || []).map(label).map((choice) => {
       const label = document.createElement('label')
       label.className = 'pq-choice'
@@ -157,19 +195,20 @@ export function mount(host, ctx) {
       box.appendChild(label)
       return input
     })
-    let other = null
+    let other: HTMLInputElement | null = null
     if (it.allow_other !== false || !inputs.length) {
-      other = document.createElement('input')
-      other.type = 'text'
-      other.className = 'pq-other'
-      other.placeholder = inputs.length ? 'Other…' : 'Your answer'
-      box.appendChild(other)
+      const o = document.createElement('input')
+      o.type = 'text'
+      o.className = 'pq-other'
+      o.placeholder = inputs.length ? 'Other…' : 'Your answer'
+      box.appendChild(o)
       // typing an answer clears a single-choice selection, so the two never conflict
-      other.addEventListener('input', () => {
-        if (!it.multi && other.value.trim()) {
+      o.addEventListener('input', () => {
+        if (!it.multi && o.value.trim()) {
           inputs.forEach((i) => (i.checked = false))
         }
       })
+      other = o
     }
     el.appendChild(box)
     return {
@@ -181,7 +220,7 @@ export function mount(host, ctx) {
         if (!values.length) {
           return null
         }
-        return it.multi ? values : typed || picked[0]
+        return it.multi ? values : typed || (picked[0] as string)
       },
     }
   }
@@ -189,7 +228,7 @@ export function mount(host, ctx) {
   render(ctx)
   return {
     /** New related events (an answer arrived): redraw. */
-    update(c) {
+    update(c: Ctx) {
       const changed = JSON.stringify(answerOf(c)) !== JSON.stringify(answerOf(ctx))
       ctx = c
       if (changed) {
