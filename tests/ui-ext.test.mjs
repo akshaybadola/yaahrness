@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { boot, newSession, events, until } from './helpers.mjs'
 import { fold, msgTime } from '../plugins/ui-web/web/src/events.js'
-import { diffLines, hunks } from '../plugins/sandbox-files/ui/diff.js'
+import { diffLines, hunks } from '../plugins/sandbox-files/ui/diff.ts'
 import * as question from '../plugins/notify/ui/question.js'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
@@ -206,7 +206,7 @@ test('sandbox-files contributes its diff module to tool cards; assets serve one 
   try {
     const c = (await b.api('GET', '/contributions?point=ui.toolcard')).json.contributions
     assert.ok(c.some((x) => x.plugin === 'sandbox-files' && x.data.tools.includes('fs_edit')))
-    assert.equal((await b.api('GET', '/assets/sandbox-files/diff.js')).status, 200)
+    assert.equal((await b.api('GET', '/assets/sandbox-files/diff.ts')).status, 200)
     // nested asset: put a file in a subdirectory of the plugin's ui/ dir
     const dir = path.join(b.kernel.assetDirs.get('sandbox-files'), 'vendor-test')
     fs.mkdirSync(dir, { recursive: true })

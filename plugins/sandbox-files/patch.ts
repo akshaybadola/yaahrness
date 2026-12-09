@@ -12,8 +12,51 @@
 
 export class PatchError extends Error {}
 
+/** One exact replacement (fs_edit, SEARCH/REPLACE). */
+export interface Edit {
+  old_string: string
+  new_string: string
+  replace_all?: boolean
+}
+
+/** One applied change, for the diff in the tool result. */
+export interface Change {
+  line: number
+  removed: string[]
+  added: string[]
+}
+
+export interface Applied {
+  text: string
+  changes: Change[]
+  notes: string[]
+}
+
+/** A hunk line: `t` is ' ', '-' or '+'. */
+export interface HunkLine {
+  t: string
+  s: string
+}
+
+export interface Hunk {
+  oldStart: number | null
+  lines: HunkLine[]
+}
+
+/** One file of a parsed patch. */
+export interface PatchFile {
+  path: string
+  op: 'modify' | 'create' | 'delete'
+  hunks?: Hunk[]
+  edits?: Edit[]
+  /** create from an empty SEARCH block */
+  content?: string
+}
+
+type Norm = (s: string) => string
+
 /** Normalized forms used for tolerant matching, strictest first. */
-const NORMS = [
+const NORMS: Array<[string, Norm]> = [
   ['exact', (s) => s],
   ['trailing whitespace ignored', (s) => s.replace(/\s+$/, '')],
   ['indentation ignored', (s) => s.trim()],
@@ -21,20 +64,16 @@ const NORMS = [
 
 /**
  * Similarity of two strings in [0, 1] (shared character bigrams); used only for hints.
- *
- * @param {string} a
- * @param {string} b
- * @returns {number}
  */
-function similar(a, b) {
+function similar(a: string, b: string): number {
   a = a.trim()
   b = b.trim()
   if (!a || !b) {
     return a === b ? 1 : 0
   }
   /** Count of each character bigram in s. */
-  const grams = (s) => {
-    const m = new Map()
+  const grams = (s: string) => {
+    const m = new Map<string, number>()
     for (let i = 0; i < s.length - 1; i++) {
       const g = s.slice(i, i + 2)
       m.set(g, (m.get(g) || 0) + 1)
@@ -52,12 +91,8 @@ function similar(a, b) {
 
 /**
  * A hint naming the file line most similar to the first non-empty line of `block`.
- *
- * @param {string[]} lines  file lines
- * @param {string[]} block
- * @returns {string}
  */
-function closest(lines, block) {
+function closest(lines: string[], block: string[]): string {
   const probe = block.find((l) => l.trim()) || ''
   let best = -1
   let score = 0
@@ -69,25 +104,20 @@ function closest(lines, block) {
     }
   })
   return best >= 0 && score > 0.5
-    ? ` Closest line is ${best + 1}: ${JSON.stringify(lines[best].slice(0, 200))}.`
+    ? ` Closest line is ${best + 1}: ${JSON.stringify((lines[best] as string).slice(0, 200))}.`
     : ''
 }
 
 /**
  * Start indices where `block` occurs in `lines` (compared after `norm`).
- *
- * @param {string[]} lines
- * @param {string[]} block
- * @param {Function} norm
- * @returns {number[]}
  */
-function occurrences(lines, block, norm) {
-  const out = []
+function occurrences(lines: string[], block: string[], norm: Norm): number[] {
+  const out: number[] = []
   const b = block.map(norm)
   for (let i = 0; i + b.length <= lines.length; i++) {
     let ok = true
     for (let j = 0; j < b.length; j++) {
-      if (norm(lines[i + j]) !== b[j]) {
+      if (norm(lines[i + j] as string) !== b[j]) {
         ok = false
         break
       }
@@ -102,14 +132,9 @@ function occurrences(lines, block, norm) {
 /**
  * Re-indent `added` lines by the indentation difference between the matched file line and the
  * line the model wrote (used only when matching ignored indentation).
- *
- * @param {string[]} added
- * @param {string} fileLine
- * @param {string} modelLine
- * @returns {string[]}
  */
-function reindent(added, fileLine, modelLine) {
-  const ind = (s) => s.match(/^\s*/)[0]
+function reindent(added: string[], fileLine: string, modelLine: string): string[] {
+  const ind = (s: string) => (s.match(/^\s*/) as RegExpMatchArray)[0]
   const want = ind(fileLine)
   const had = ind(modelLine)
   if (want === had) {
@@ -130,14 +155,11 @@ function reindent(added, fileLine, modelLine) {
  * (unless replace_all). When it does not occur verbatim but its lines match uniquely after
  * ignoring trailing whitespace or indentation, that match is used (and reported in `notes`).
  *
- * @param {string} text
- * @param {{old_string: string, new_string: string, replace_all?: boolean}[]} edits
- * @returns {{text: string, changes: {line: number, removed: string[], added: string[]}[], notes: string[]}}
  * @throws {PatchError}
  */
-export function applyEdits(text, edits) {
-  const changes = []
-  const notes = []
+export function applyEdits(text: string, edits: Edit[]): Applied {
+  const changes: Change[] = []
+  const notes: string[] = []
   edits.forEach((e, n) => {
     const tag = edits.length > 1 ? `edit ${n + 1}: ` : ''
     const oldS = String(e.old_string ?? '')
@@ -150,7 +172,7 @@ export function applyEdits(text, edits) {
     if (oldS === newS) {
       throw new PatchError(`${tag}old_string and new_string are identical`)
     }
-    const hits = []
+    const hits: number[] = []
     for (let i = text.indexOf(oldS); i !== -1; i = text.indexOf(oldS, i + oldS.length)) {
       hits.push(i)
     }
@@ -180,13 +202,13 @@ export function applyEdits(text, edits) {
     for (const [label, norm] of NORMS.slice(1)) {
       const at = occurrences(lines, block, norm)
       if (at.length === 1) {
-        const i = at[0]
+        const i = at[0] as number
         let added = newS.replace(/\n$/, '').split('\n')
         if (label === 'indentation ignored') {
           // line j of the replacement takes the indentation fix of old line j (or the last one)
           added = added.map((l, j) => {
             const ref = Math.min(j, block.length - 1)
-            return reindent([l], lines[i + ref], block[ref])[0]
+            return reindent([l], lines[i + ref] as string, block[ref] as string)[0] as string
           })
         }
         changes.push({ line: i + 1, removed: lines.slice(i, i + block.length), added })
@@ -215,19 +237,16 @@ export function applyEdits(text, edits) {
  * removed lines must match the file (exactly, else ignoring trailing whitespace, else indentation);
  * among several matches the one nearest the hinted line wins; with no hint it must be unique.
  *
- * @param {string} text
- * @param {{oldStart: number|null, lines: {t: string, s: string}[]}[]} hunks
- * @returns {{text: string, changes: object[], notes: string[]}}
  * @throws {PatchError}
  */
-export function applyHunks(text, hunks) {
+export function applyHunks(text: string, hunks: Hunk[]): Applied {
   const lines = text.split('\n')
   const trailingNewline = text.endsWith('\n')
   if (trailingNewline) {
     lines.pop()
   }
-  const changes = []
-  const notes = []
+  const changes: Change[] = []
+  const notes: string[] = []
   let floor = 0 // hunks apply top to bottom; a hunk may not start before the previous one ended
   let shift = 0 // lines added minus removed so far (to move later hints)
   hunks.forEach((h, n) => {
@@ -252,7 +271,7 @@ export function applyHunks(text, hunks) {
             `${tag}: its context matches ${at.length} places (lines ${at.map((x) => x + 1).join(', ')}); add a line number to the @@ header or more context`,
           )
         }
-        start = at[0]
+        start = at[0] as number
       } else {
         const want = h.oldStart - 1 + shift
         start = at.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a))
@@ -277,13 +296,15 @@ export function applyHunks(text, hunks) {
       let k = 0
       for (const l of h.lines) {
         if (l.t === ' ') {
-          added.push(lines[start + k])
+          added.push(lines[start + k] as string)
           k++
         } else if (l.t === '-') {
           k++
         } else {
           const ref = Math.max(0, Math.min(k, oldBlock.length) - 1)
-          added.push(reindent([l.s], lines[start + ref], oldBlock[ref])[0])
+          added.push(
+            reindent([l.s], lines[start + ref] as string, oldBlock[ref] as string)[0] as string,
+          )
         }
       }
     }
@@ -301,17 +322,14 @@ export function applyHunks(text, hunks) {
 
 /**
  * Strip a/ b/ prefixes git adds; keep the path otherwise.
- *
- * @param {string} p
- * @returns {string|null}  null for /dev/null
  */
-function diffPath(p) {
-  p = p.replace(/\t.*$/, '').trim()
+function diffPath(raw: string): string | null {
+  let p = raw.replace(/\t.*$/, '').trim()
   if (p === '/dev/null') {
     return null
   }
   if (p.startsWith('"') && p.endsWith('"')) {
-    p = JSON.parse(p)
+    p = String(JSON.parse(p))
   }
   return p.replace(/^[ab]\//, '')
 }
@@ -319,12 +337,8 @@ function diffPath(p) {
 /**
  * Is line `i` a hunk body line (not a file header)? Used to keep blank context lines whose leading
  * space an editor or the model stripped.
- *
- * @param {string[]} lines
- * @param {number} i
- * @returns {boolean}
  */
-function isHunkLine(lines, i) {
+function isHunkLine(lines: string[], i: number): boolean {
   const l = lines[i]
   if (l === undefined) {
     return false
@@ -344,29 +358,28 @@ function isHunkLine(lines, i) {
  * `<<<<<<< SEARCH` / old lines / `=======` / new lines / `>>>>>>> REPLACE` (repeatable).
  * An empty SEARCH creates the file.
  *
- * @param {string} patch
- * @returns {{path: string, op: 'modify'|'create'|'delete', hunks?: object[], edits?: object[]}[]}
  * @throws {PatchError} on malformed input
  */
-export function parsePatch(patch) {
+export function parsePatch(patch: unknown): PatchFile[] {
   const text = String(patch ?? '').replace(/\r\n/g, '\n')
   if (/^<{5,9} SEARCH\s*$/m.test(text)) {
     return parseBlocks(text)
   }
   const lines = text.split('\n')
-  const files = []
-  let f = null
-  let h = null
+  const files: Array<PatchFile & { hunks: Hunk[] }> = []
+  let f: (PatchFile & { hunks: Hunk[] }) | null = null
+  let h: Hunk | null = null
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]
-    if (l.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+    const l = lines[i] as string
+    const next = lines[i + 1]
+    if (l.startsWith('--- ') && next?.startsWith('+++ ')) {
       const from = diffPath(l.slice(4))
-      const to = diffPath(lines[i + 1].slice(4))
+      const to = diffPath(next.slice(4))
       if (from === null && to === null) {
         throw new PatchError(`line ${i + 1}: both sides are /dev/null`)
       }
       f = {
-        path: to ?? from,
+        path: (to ?? from) as string,
         op: from === null ? 'create' : to === null ? 'delete' : 'modify',
         hunks: [],
       }
@@ -384,7 +397,7 @@ export function parsePatch(patch) {
       h = { oldStart: m ? Number(m[1]) : null, lines: [] }
       f.hunks.push(h)
     } else if (h && /^[ +-]/.test(l)) {
-      h.lines.push({ t: l[0], s: l.slice(1) })
+      h.lines.push({ t: l.charAt(0), s: l.slice(1) })
     } else if (h && l === '' && isHunkLine(lines, i + 1)) {
       h.lines.push({ t: ' ', s: '' }) // an empty context line whose leading space was stripped
     } else if (l.startsWith('\\')) {
@@ -418,21 +431,18 @@ export function parsePatch(patch) {
 
 /**
  * Parse SEARCH/REPLACE blocks (see parsePatch).
- *
- * @param {string} text
- * @returns {object[]}
  */
-function parseBlocks(text) {
+function parseBlocks(text: string): PatchFile[] {
   const lines = text.split('\n')
-  const byPath = new Map()
-  let last = null
+  const byPath = new Map<string, PatchFile & { edits: Edit[] }>()
+  let last: string | null = null
   for (let i = 0; i < lines.length; i++) {
-    if (!/^<{5,9} SEARCH\s*$/.test(lines[i])) {
+    if (!/^<{5,9} SEARCH\s*$/.test(lines[i] as string)) {
       continue
     }
-    let p = null
+    let p: string | null = null
     for (let j = i - 1; j >= 0; j--) {
-      const c = lines[j].trim().replace(/^```\w*$/, '')
+      const c = (lines[j] as string).trim().replace(/^```\w*$/, '')
       if (c) {
         p = c.replace(/^[#*`\s]+|[*`:\s]+$/g, '')
         break
@@ -456,7 +466,7 @@ function parseBlocks(text) {
     if (!byPath.has(p)) {
       byPath.set(p, { path: p, op: 'modify', edits: [] })
     }
-    const f = byPath.get(p)
+    const f = byPath.get(p) as PatchFile & { edits: Edit[] }
     if (!search.trim()) {
       if (f.edits.length) {
         throw new PatchError(`${p}: an empty SEARCH (create) must be the file's only block`)
@@ -477,27 +487,19 @@ function parseBlocks(text) {
 
 /**
  * New file content for a create, from its parsed form.
- *
- * @param {object} f  parsed file with op 'create'
- * @returns {string}
  */
-export function createdContent(f) {
+export function createdContent(f: PatchFile): string {
   if (f.content !== undefined) {
     return f.content
   }
-  const body = f.hunks.flatMap((h) => h.lines.map((l) => l.s))
+  const body = (f.hunks || []).flatMap((h) => h.lines.map((l) => l.s))
   return body.length ? body.join('\n') + '\n' : ''
 }
 
 /**
  * A compact diff of applied changes for the tool result (the model checks its own edit).
- *
- * @param {string} path
- * @param {{line: number, removed: string[], added: string[]}[]} changes
- * @param {number} [maxLines]
- * @returns {string}
  */
-export function renderChanges(path, changes, maxLines = 80) {
+export function renderChanges(path: string, changes: Change[], maxLines = 80): string {
   const out = [`--- ${path}`]
   for (const c of changes) {
     out.push(`@@ line ${c.line} @@`)

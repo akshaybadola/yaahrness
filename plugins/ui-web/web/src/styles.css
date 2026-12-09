@@ -1397,7 +1397,7 @@ aside .links a {
   font-size: 12px;
 }
 
-/* ---- sandbox-files: diff in tool cards (plugins/sandbox-files/ui/diff.js) */
+/* ---- sandbox-files: diff in tool cards (plugins/sandbox-files/ui/diff.ts) */
 .pdiff summary {
   cursor: pointer;
   color: var(--muted);

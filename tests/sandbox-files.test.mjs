@@ -8,8 +8,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events } from './helpers.mjs'
-import { applyEdits, applyHunks, parsePatch, PatchError } from '../plugins/sandbox-files/patch.js'
-import { Access, globToRegExp, normalizePath } from '../plugins/sandbox-files/access.js'
+import { applyEdits, applyHunks, parsePatch, PatchError } from '../plugins/sandbox-files/patch.ts'
+import { Access, globMatcher, normalizePath } from '../plugins/sandbox-files/access.ts'
 
 const SRC = 'def f(x):\n    return x\n\n\ndef g(y):\n    return y\n'
 
@@ -126,7 +126,20 @@ test('access rules: last match wins, basename globs, approve, path normalization
   assert.deepEqual(a.check('configs/x/train.yaml', 'w'), { ok: true, approve: true })
   assert.equal(a.check('configs/public.yaml', 'w').ok, false)
   assert.equal(new Access({ default: 'r' }).check('x', 'w').ok, false)
-  assert.ok(globToRegExp('**/*.py').test('a.py') && globToRegExp('**/*.py').test('a/b/c.py'))
+  assert.ok(globMatcher('**/*.py').test('a.py') && globMatcher('**/*.py').test('a/b/c.py'))
+  assert.ok(globMatcher('src/').test('src/a/b') && !globMatcher('src/').test('srcx/a'))
+  assert.ok(globMatcher('*.pem').test('k/x.pem') && !globMatcher('/*.pem').test('k/x.pem'))
+  assert.ok(globMatcher('a?c').test('abc') && !globMatcher('a?c').test('a/c'))
+  assert.ok(globMatcher('a*.(x)+').test('ab.(x)+'), 'regex metacharacters are literal')
+  // globs come from the model too: no exponential backtracking (a RegExp took seconds per path)
+  const t0 = Date.now()
+  for (const g of ['*'.repeat(40) + 'x', Array(30).fill('**').join('/') + '/x']) {
+    for (let i = 0; i < 200; i++) {
+      assert.equal(globMatcher(g).test('a/'.repeat(25) + 'a'.repeat(40)), false)
+    }
+  }
+  assert.ok(Date.now() - t0 < 2000, `slow glob matching: ${Date.now() - t0} ms`)
+  assert.throws(() => globMatcher('*'.repeat(1001)), /longer than/)
   assert.equal(normalizePath('/work/a/../b.txt', '/work'), 'b.txt')
   assert.equal(normalizePath('./x/', '/work'), 'x')
   assert.throws(() => normalizePath('../etc/passwd'), /outside/)
@@ -262,6 +275,12 @@ test('access: config rules deny in the policy, hide from list/search, approve as
     assert.equal(found.ok, true, found.content)
     assert.match(found.content, /data\/d.csv:2: TOKEN,1/)
     assert.doesNotMatch(found.content, /secret/)
+    const lower = await call('fs_search', { pattern: 'token', ignore_case: true })
+    assert.match(lower.content, /data\/d.csv:2: TOKEN,1/)
+    // a regex never runs in the kernel (catastrophic backtracking there would stall everything)
+    const rx = await call('fs_search', { pattern: '(?:a+)+b', regex: true })
+    assert.equal(rx.ok, false)
+    assert.match(rx.content, /regex search failed in the sandbox/)
 
     // approve: the call waits for a human; deny it
     const pending = call('fs_edit', {

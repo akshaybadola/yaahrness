@@ -12,17 +12,18 @@
  *   +    return x
  */
 
+import type { Mounted, ToolCardCtx, UiEvent } from '../../../sdk/ui.ts'
+
+/** A diff line: ' ' context, '-' removed, '+' added. */
+export type Op = [' ' | '-' | '+', string]
+
 const CONTEXT = 3
 const MAX_CELLS = 4e6 // LCS table limit (lines before × lines after, after trimming)
 
 /**
  * Line diff as a list of ops: [' ', line] | ['-', line] | ['+', line].
- *
- * @param {string[]} a
- * @param {string[]} b
- * @returns {Array<[string, string]>|null} null when the files are too large to diff here
  */
-export function diffLines(a, b) {
+export function diffLines(a: string[], b: string[]): Op[] | null {
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) {
     start += 1
@@ -43,38 +44,39 @@ export function diffLines(a, b) {
   const lcs = new Uint32Array((x.length + 1) * w)
   for (let i = x.length - 1; i >= 0; i -= 1) {
     for (let j = y.length - 1; j >= 0; j -= 1) {
+      const at = (n: number) => lcs[n] as number
       lcs[i * w + j] =
         x[i] === y[j]
-          ? lcs[(i + 1) * w + j + 1] + 1
-          : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1])
+          ? at((i + 1) * w + j + 1) + 1
+          : Math.max(at((i + 1) * w + j), at(i * w + j + 1))
     }
   }
-  const ops = a.slice(0, start).map((l) => [' ', l])
+  const ops: Op[] = a.slice(0, start).map((l): Op => [' ', l])
   let i = 0
   let j = 0
   while (i < x.length || j < y.length) {
     if (i < x.length && j < y.length && x[i] === y[j]) {
-      ops.push([' ', x[i]])
+      ops.push([' ', x[i] as string])
       i += 1
       j += 1
-    } else if (i < x.length && (j >= y.length || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) {
-      ops.push(['-', x[i]]) // deletions before insertions, as diff(1) prints them
+    } else if (
+      i < x.length &&
+      (j >= y.length || (lcs[(i + 1) * w + j] as number) >= (lcs[i * w + j + 1] as number))
+    ) {
+      ops.push(['-', x[i] as string]) // deletions before insertions, as diff(1) prints them
       i += 1
     } else {
-      ops.push(['+', y[j]])
+      ops.push(['+', y[j] as string])
       j += 1
     }
   }
-  return ops.concat(a.slice(endA).map((l) => [' ', l]))
+  return ops.concat(a.slice(endA).map((l): Op => [' ', l]))
 }
 
 /**
  * Lines of a file's text (null = absent; a final newline does not start an empty line).
- *
- * @param {string|null} text
- * @returns {string[]}
  */
-export function lines(text) {
+export function lines(text: string | null): string[] {
   if (text === null || text === '') {
     return []
   }
@@ -84,25 +86,22 @@ export function lines(text) {
 
 /**
  * Group ops into hunks with CONTEXT lines around each change.
- *
- * @param {Array<[string, string]>} ops
- * @returns {{header: string, lines: Array<[string, string]>}[]}
  */
-export function hunks(ops) {
-  const out = []
-  let cur = null
+export function hunks(ops: Op[]): Array<{ header: string; lines: Op[] }> {
+  const out: Array<{ a: number; b: number; na: number; nb: number; lines: Op[] }> = []
+  let cur: (typeof out)[number] | null = null
   let lineA = 1
   let lineB = 1
   let lastChange = -Infinity
   for (let k = 0; k < ops.length; k += 1) {
-    const [op] = ops[k]
+    const [op] = ops[k] as Op
     const near = ops.slice(k, k + CONTEXT + 1).some(([o]) => o !== ' ')
     if (op !== ' ' || near || k - lastChange <= CONTEXT) {
       if (!cur) {
         cur = { a: lineA, b: lineB, na: 0, nb: 0, lines: [] }
         out.push(cur)
       }
-      cur.lines.push(ops[k])
+      cur.lines.push(ops[k] as Op)
       if (op !== '+') {
         cur.na += 1
       }
@@ -124,22 +123,18 @@ export function hunks(ops) {
   }
   return out.map((h) => ({ header: `@@ -${h.a},${h.na} +${h.b},${h.nb} @@`, lines: h.lines }))
 }
+type Ctx = ToolCardCtx
 
-/**
- * @param {HTMLElement} host
- * @param {{call: object, related?: object[], api: object}} ctx
- * @returns {{update: Function, destroy: Function}}
- */
-export function mount(host, ctx) {
+export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const root = document.createElement('details')
   root.className = 'pdiff'
   root.open = true
   host.appendChild(root)
   let shown = ''
-  const cache = new Map() // sha -> text
+  const cache = new Map<string, string>() // sha -> text
 
   /** Text of a blob (null = file absent). */
-  async function text(sha) {
+  async function text(sha: string | null): Promise<string | null> {
     if (!sha) {
       return null
     }
@@ -147,12 +142,14 @@ export function mount(host, ctx) {
       const res = await fetch(ctx.api.url(`/api/blobs/${sha}`))
       cache.set(sha, res.ok ? await res.text() : '')
     }
-    return cache.get(sha)
+    return cache.get(sha) ?? ''
   }
 
   /** Draw the diffs of the call's changes. */
-  async function render(c) {
-    const changes = (c.related || []).filter((e) => e.kind === 'sandbox-files.change')
+  async function render(c: Ctx) {
+    const changes: UiEvent<{ path: string; before: string | null; after: string | null }>[] = (
+      c.related || []
+    ).filter((e) => e.kind === 'sandbox-files.change')
     const key = changes.map((e) => e.seq).join(',')
     if (key === shown) {
       return
@@ -203,10 +200,10 @@ export function mount(host, ctx) {
     }
   }
 
-  render(ctx)
+  void render(ctx)
   return {
     /** New related events (another change of this call): redraw. */
-    update(c) {
+    update(c: Ctx) {
       ctx = c
       render(c)
     },

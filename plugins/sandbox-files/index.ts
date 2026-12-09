@@ -11,7 +11,11 @@
  * Per session, a UI can append rules: POST /api/sessions/:id/events
  *   {"kind": "sandbox-files.rules", "payload": {"rules": [{"path": "data/**", "access": "r"}]}}
  */
-import { Access, globToRegExp, normalizePath } from './access.js'
+import type { IncomingMessage } from 'node:http'
+import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
+import { Access, globMatcher, normalizePath } from './access.ts'
+import type { RuleSpec } from './access.ts'
+import type { Change, PatchFile } from './patch.ts'
 import {
   PatchError,
   applyEdits,
@@ -19,10 +23,38 @@ import {
   createdContent,
   parsePatch,
   renderChanges,
-} from './patch.js'
+} from './patch.ts'
 
 const READ_TOOLS = ['fs_read', 'fs_list', 'fs_search', 'fs_rules']
 const WRITE_TOOLS = ['fs_write', 'fs_edit', 'fs_patch', 'fs_delete', 'fs_move', 'fs_undo']
+/** plugins.config["sandbox-files"] (limits over DEFAULTS, the access rules). */
+interface Config {
+  default?: string
+  rules?: RuleSpec[]
+  maxReadLines?: number
+  maxLineChars?: number
+  maxFileBytes?: number
+  maxListEntries?: number
+  maxSearchResults?: number
+  searchExclude?: string[]
+  maxUploadBytes?: number
+  uploadDir?: string
+  maxDiffLines?: number
+}
+
+/** A text file as read through the sandbox (`exists: false` for a missing one). */
+type TextFile = { exists: false } | { exists: true; raw: Buffer; text: string; crlf: boolean }
+
+/** One file of a change set, validated before anything is written. */
+interface PlanItem {
+  path: string
+  op: PatchFile['op']
+  before: TextFile
+  after: string | null
+  changes: Change[]
+  notes?: string[]
+}
+
 const DEFAULTS = {
   maxReadLines: 2000,
   maxLineChars: 2000,
@@ -36,12 +68,8 @@ const DEFAULTS = {
 
 /**
  * Read a raw request body into a Buffer, refusing more than `limit` bytes.
- *
- * @param {import('node:http').IncomingMessage} req
- * @param {number} limit
- * @returns {Promise<Buffer>}
  */
-function readBody(req, limit) {
+function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   const declared = Number(req.headers['content-length'] || 0)
   if (declared > limit) {
     return Promise.reject(
@@ -49,9 +77,9 @@ function readBody(req, limit) {
     )
   }
   return new Promise((resolve, reject) => {
-    const chunks = []
+    const chunks: Buffer[] = []
     let size = 0
-    req.on('data', (c) => {
+    req.on('data', (c: Buffer) => {
       size += c.length
       if (size > limit) {
         req.destroy()
@@ -67,14 +95,13 @@ function readBody(req, limit) {
 
 /**
  * A safe file name for an upload: the last path part, no control characters, not "." or "..".
- *
- * @param {string} name
- * @returns {string}
  */
-export function uploadName(name) {
-  const base = String(name || '')
-    .split(/[\\/]/)
-    .pop()
+export function uploadName(name: unknown): string {
+  const base = (
+    String(name || '')
+      .split(/[\\/]/)
+      .pop() ?? ''
+  )
     // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x1f]/g, '')
     .trim()
@@ -82,15 +109,13 @@ export function uploadName(name) {
 }
 
 /** A tool error result. */
-const fail = (content) => ({ isError: true, content })
+const fail = (content: string) => ({ isError: true, content })
 
 export default {
   /**
    * Register the tools, the access policy, the per-session rules event and the context block.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<Config>) {
     const sandbox = k.services.get('sandbox')
     const cfg = { ...DEFAULTS, ...(k.config || {}) }
     const base = new Access({ default: cfg.default || 'rw', rules: cfg.rules || [] })
@@ -99,7 +124,7 @@ export default {
     k.assets('ui')
     k.contribute('ui.toolcard', {
       tools: ['fs_write', 'fs_edit', 'fs_patch', 'fs_delete', 'fs_move', 'fs_undo'],
-      module: 'diff.js',
+      module: 'diff.ts',
     })
     k.settings.effective(() => ({ ...cfg, ...base.toJSON() }))
 
@@ -110,45 +135,51 @@ export default {
       'POST',
       '/sessions/:id/upload',
       async (req, res, { params, query }) => {
-        if (!k.log.open(params.id)) {
-          throw Object.assign(new Error(`no such session "${params.id}"`), { status: 404 })
+        const id = params['id'] ?? ''
+        if (!k.log.open(id)) {
+          throw Object.assign(new Error(`no such session "${id}"`), { status: 404 })
         }
         const name = uploadName(query.get('name'))
         const dir = String(cfg.uploadDir || 'uploads').replace(/^\/+|\/+$/g, '')
         const data = await readBody(req, cfg.maxUploadBytes)
-        const warm = await sandbox.exec({ session: params.id, argv: ['true'], timeoutMs: 120_000 })
+        const warm = await sandbox.exec({ session: id, argv: ['true'], timeoutMs: 120_000 })
         if (warm.exitCode !== 0) {
           throw new Error(`the sandbox did not start: ${(warm.stderr || warm.stdout || '').trim()}`)
         }
         const path = dir ? `${dir}/${name}` : name
-        await sandbox.writeFile(params.id, path, data)
-        k.logger.info('upload', { session: params.id, path, bytes: data.length })
+        await sandbox.writeFile(id, path, data)
+        k.logger.info('upload', { session: id, path, bytes: data.length })
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ path, size: data.length, workdir: workdir() }))
+        res.end(JSON.stringify({ path, size: data.length, workdir: await workdir() }))
       },
       'token',
     )
 
     /** The sandbox workdir (absolute paths under it are accepted). */
-    const workdir = () => sandbox.capabilities?.().workdir || '/work'
+    const workdir = async (): Promise<string> =>
+      (sandbox.capabilities ? (await sandbox.capabilities()).workdir : '') || '/work'
+    // the workdir does not change while the plugin runs (a config change restarts the kernel);
+    // the policy below is synchronous, so it is read once here
+    let wd = '/work'
+    void Promise.resolve()
+      .then(workdir)
+      .then((w) => (wd = w))
+      .catch(() => {}) // ignore: '/work' stays, the sandbox's own default
     /** Normalize a model-given path (throws outside the workspace). */
-    const rel = (p) => normalizePath(p, workdir())
+    const rel = (p: unknown) => normalizePath(p, wd)
 
     /**
      * Effective rules of a session: config rules, then the latest UI-posted `sandbox-files.rules`.
-     *
-     * @param {string} session
-     * @returns {Access}
      */
-    const acl = (session) => {
+    const acl = (session: string): Access => {
       const ev = k.log.latest(session, 'sandbox-files.rules')
       return ev ? base.extend(ev.payload.rules, ev.payload.default) : base
     }
 
     k.events.acceptUser('sandbox-files.rules', {
       /** Reject rule sets that would not compile. */
-      validate(p) {
-        if (!Array.isArray(p.rules)) {
+      validate(p: { rules?: unknown; default?: unknown }) {
+        if (!p || !Array.isArray(p.rules)) {
           throw new Error('payload needs rules: [{path, access: none|r|rw, approve?}]')
         }
         base.extend(p.rules, p.default)
@@ -159,21 +190,21 @@ export default {
     /**
      * Read a file as text. Missing files return {exists: false}.
      *
-     * @param {string} session
-     * @param {string} r  normalized path
-     * @returns {Promise<{exists: boolean, raw?: Buffer, text?: string, crlf?: boolean}>}
      * @throws {Error} for binary or oversized files and access errors from the sandbox
      */
-    async function readText(session, r) {
+    async function readText(session: string, r: string): Promise<TextFile> {
       let f
       try {
         f = await sandbox.readFile(session, r)
       } catch (e) {
-        if (e.status === 404) {
+        const status = (e as { status?: number }).status
+        if (status === 404) {
           return { exists: false }
         }
         throw new Error(
-          e.status === 413 ? `${r} is too large to read` : `cannot read ${r}: ${e.message}`,
+          status === 413
+            ? `${r} is too large to read`
+            : `cannot read ${r}: ${(e as Error).message}`,
         )
       }
       if (f.size > cfg.maxFileBytes) {
@@ -192,11 +223,11 @@ export default {
     }
 
     /** Write text back, restoring CRLF line endings if the file had them. */
-    const writeText = (session, r, text, crlf) =>
+    const writeText = (session: string, r: string, text: string, crlf: boolean) =>
       sandbox.writeFile(session, r, crlf ? text.replace(/\n/g, '\r\n') : text)
 
     /** Delete a file in the sandbox (no shell: argv only). */
-    async function remove(session, r) {
+    async function remove(session: string, r: string) {
       const out = await sandbox.exec({ session, argv: ['rm', '-f', '--', r], timeoutMs: 30_000 })
       if (out.exitCode !== 0) {
         throw new Error(`could not delete ${r}: ${out.stderr || out.stdout}`.trim())
@@ -205,13 +236,13 @@ export default {
 
     /**
      * Log one change with before/after content blobs (null = file absent), for audit and undo.
-     *
-     * @param {object} ctx  tool context
-     * @param {string} r
-     * @param {Buffer|string|null} before
-     * @param {Buffer|string|null} after
      */
-    function record(ctx, r, before, after) {
+    function record(
+      ctx: ToolContext,
+      r: string,
+      before: Buffer | string | null,
+      after: Buffer | string | null,
+    ) {
       k.log.append(ctx.session, 'sandbox-files.change', {
         path: r,
         before: before == null ? null : blobs.put(before),
@@ -222,12 +253,8 @@ export default {
 
     /**
      * Throw unless the session's rules allow `mode` on every path.
-     *
-     * @param {string} session
-     * @param {string[]} paths  normalized
-     * @param {'r'|'w'} mode
      */
-    function guard(session, paths, mode) {
+    function guard(session: string, paths: string[], mode: 'r' | 'w') {
       const a = acl(session)
       for (const p of paths) {
         const c = a.check(p, mode)
@@ -239,27 +266,26 @@ export default {
 
     /**
      * Normalized paths a call touches (for the policy), or throws on a bad path.
-     *
-     * @param {string} session
-     * @param {{name: string, args: object}} call
-     * @returns {{paths: string[], mode: 'r'|'w'}}
      */
-    function touched(session, call) {
+    function touched(
+      session: string,
+      call: { name: string; args?: Record<string, unknown> },
+    ): { paths: string[]; mode: 'r' | 'w' } {
       const a = call.args || {}
       switch (call.name) {
         case 'fs_read':
         case 'fs_write':
         case 'fs_edit':
         case 'fs_delete':
-          return { paths: [rel(a.path)], mode: call.name === 'fs_read' ? 'r' : 'w' }
+          return { paths: [rel(a['path'])], mode: call.name === 'fs_read' ? 'r' : 'w' }
         case 'fs_list':
         case 'fs_search':
-          return { paths: a.dir ? [rel(a.dir)] : [], mode: 'r' }
+          return { paths: a['dir'] ? [rel(a['dir'])] : [], mode: 'r' }
         case 'fs_move':
-          return { paths: [rel(a.from), rel(a.to)], mode: 'w' }
+          return { paths: [rel(a['from']), rel(a['to'])], mode: 'w' }
         case 'fs_patch':
           try {
-            return { paths: parsePatch(a.patch).map((f) => rel(f.path)), mode: 'w' }
+            return { paths: parsePatch(a['patch']).map((f) => rel(f.path)), mode: 'w' }
           } catch (e) {
             if (e instanceof PatchError) {
               return { paths: [], mode: 'w' } // the tool reports the parse error itself
@@ -267,7 +293,7 @@ export default {
             throw e
           }
         case 'fs_undo': {
-          const c = lastChange(session, a.path ? rel(a.path) : null)
+          const c = lastChange(session, a['path'] ? rel(a['path']) : null)
           return { paths: c ? [c.payload.path] : [], mode: 'w' }
         }
         default:
@@ -286,14 +312,14 @@ export default {
         try {
           t = touched(session, call)
         } catch (e) {
-          return { deny: e.message }
+          return { deny: (e as Error).message }
         }
         const a = acl(session)
-        const ask = []
+        const ask: string[] = []
         for (const p of t.paths) {
           const c = a.check(p, t.mode)
           if (!c.ok) {
-            return { deny: c.reason }
+            return { deny: c.reason ?? `access denied: ${p}` }
           }
           if (c.approve) {
             ask.push(p)
@@ -306,18 +332,14 @@ export default {
     // ---- undo bookkeeping (from the log)
     /**
      * The newest change event not yet undone (optionally for one path).
-     *
-     * @param {string} session
-     * @param {string|null} path
-     * @returns {object|null}  the event
      */
-    function lastChange(session, path) {
+    function lastChange(session: string, path: string | null): PluginEvent | null {
       const evs = k.log.readAll(session)
       const undone = new Set(
         evs.filter((e) => e.kind === 'sandbox-files.undo').map((e) => e.payload.change_seq),
       )
       for (let i = evs.length - 1; i >= 0; i--) {
-        const e = evs[i]
+        const e = evs[i] as PluginEvent
         if (
           e.kind === 'sandbox-files.change' &&
           !undone.has(e.seq) &&
@@ -349,7 +371,10 @@ export default {
         properties: { path: pathArg, start: { type: 'integer' }, end: { type: 'integer' } },
       },
       /** Numbered lines of a range. */
-      async run({ path: p, start, end }, ctx) {
+      async run(
+        { path: p, start, end }: { path: string; start?: number; end?: number },
+        ctx: ToolContext,
+      ) {
         const r = rel(p)
         guard(ctx.session, [r], 'r')
         const f = await readText(ctx.session, r)
@@ -358,12 +383,12 @@ export default {
         }
         const lines = f.text.endsWith('\n') ? f.text.slice(0, -1).split('\n') : f.text.split('\n')
         const total = f.text ? lines.length : 0
-        let a = Number.isInteger(start) ? start : 1
+        let a = Number.isInteger(start) ? (start as number) : 1
         if (a < 0) {
           a = Math.max(1, total + a + 1)
         }
         a = Math.max(1, a)
-        let b = Number.isInteger(end) && end !== -1 ? end : total
+        let b = Number.isInteger(end) && end !== -1 ? (end as number) : total
         b = Math.min(total, b, a + cfg.maxReadLines - 1)
         if (total === 0) {
           return { content: `${r}: empty file`, data: { path: r, start: 0, end: 0, total: 0 } }
@@ -397,11 +422,11 @@ export default {
         'List files in the workspace (recursively), optionally under dir and filtered by a glob such as "**/*.py".',
       parameters: { type: 'object', properties: { dir: pathArg, glob: str } },
       /** File list filtered by access and glob. */
-      async run({ dir, glob }, ctx) {
+      async run({ dir, glob }: { dir?: string; glob?: string }, ctx: ToolContext) {
         const d = dir ? rel(dir) : ''
         guard(ctx.session, d ? [d] : [], 'r')
         const a = acl(ctx.session)
-        const re = glob ? globToRegExp(glob) : null
+        const re = glob ? globMatcher(glob) : null
         const all = await sandbox.listFiles(ctx.session, d || '.')
         const files = all
           .map((f) => ({ ...f, path: String(f.path).replace(/^\.\//, '') }))
@@ -437,14 +462,31 @@ export default {
         },
       },
       /** grep inside the sandbox (fallback: read files through the sandbox), filtered by access. */
-      async run({ pattern, regex, ignore_case, dir, glob, max_results }, ctx) {
+      async run(
+        {
+          pattern,
+          regex,
+          ignore_case,
+          dir,
+          glob,
+          max_results,
+        }: {
+          pattern: string
+          regex?: boolean
+          ignore_case?: boolean
+          dir?: string
+          glob?: string
+          max_results?: number
+        },
+        ctx: ToolContext,
+      ) {
         const d = dir ? rel(dir) : ''
         guard(ctx.session, d ? [d] : [], 'r')
         const a = acl(ctx.session)
-        const re = glob ? globToRegExp(glob) : null
+        const re = glob ? globMatcher(glob) : null
         const max = Math.min(Number(max_results) || cfg.maxSearchResults, 1000)
-        const ok = (p) => a.of(p).access !== 'none' && (!re || re.test(p))
-        let hits = []
+        const ok = (p: string) => a.of(p).access !== 'none' && (!re || re.test(p))
+        let hits: Array<{ path: string; line: number; text: string }> = []
         const argv = ['grep', '-rnI', regex ? '-E' : '-F']
         if (ignore_case) {
           argv.push('-i')
@@ -459,24 +501,23 @@ export default {
           timeoutMs: 60_000,
           signal: ctx.signal,
         })
-        if (out.exitCode === 0 || out.exitCode === 1) {
+        // 2 with output: matches, plus an unreadable file somewhere ("Permission denied")
+        if (out.exitCode === 0 || out.exitCode === 1 || (out.exitCode === 2 && out.stdout)) {
           for (const line of out.stdout.split('\n')) {
             const m = line.match(/^(?:\.\/)?(.+?):(\d+):(.*)$/)
-            if (m && ok(m[1])) {
-              hits.push({ path: m[1], line: Number(m[2]), text: m[3] })
+            if (m && ok(m[1] as string)) {
+              hits.push({ path: m[1] as string, line: Number(m[2]), text: m[3] as string })
             }
           }
+        } else if (regex) {
+          // the model's regex runs only in the sandbox's grep: as a RegExp here it would run in the
+          // kernel's event loop, where a nested quantifier on a long line backtracks for minutes
+          const why = (out.stderr || out.stdout).trim().split('\n').slice(-2).join(' ')
+          return fail(`regex search failed in the sandbox (grep exit ${out.exitCode}): ${why}`)
         } else {
-          // no grep in the sandbox: read text files through the sandbox instead
-          let test
-          try {
-            const src = regex
-              ? String(pattern)
-              : String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            test = new RegExp(src, ignore_case ? 'i' : '')
-          } catch (e) {
-            return fail(`bad regex: ${e.message}`)
-          }
+          // no grep in the sandbox: read text files through the sandbox instead (literal only)
+          const needle = ignore_case ? String(pattern).toLowerCase() : String(pattern)
+          const test = { test: (l: string) => (ignore_case ? l.toLowerCase() : l).includes(needle) }
           for (const f of await sandbox.listFiles(ctx.session, d || '.')) {
             const p = String(f.path).replace(/^\.\//, '')
             if (
@@ -488,9 +529,11 @@ export default {
             }
             try {
               const t = await readText(ctx.session, p)
-              t.text
-                ?.split('\n')
-                .forEach((l, i) => test.test(l) && hits.push({ path: p, line: i + 1, text: l }))
+              if (t.exists) {
+                t.text
+                  .split('\n')
+                  .forEach((l, i) => test.test(l) && hits.push({ path: p, line: i + 1, text: l }))
+              }
             } catch {
               // binary or unreadable: skip
             }
@@ -518,7 +561,7 @@ export default {
         'Show the access rules for this session (which paths are read-only, hidden or need approval to change).',
       parameters: { type: 'object', properties: {} },
       /** The effective rules. */
-      async run(args, ctx) {
+      async run(args: unknown, ctx: ToolContext) {
         const j = acl(ctx.session).toJSON()
         return { content: JSON.stringify(j, null, 1), data: j }
       },
@@ -535,7 +578,7 @@ export default {
         properties: { path: pathArg, content: str },
       },
       /** Write a whole file. */
-      async run({ path: p, content }, ctx) {
+      async run({ path: p, content }: { path: string; content: string }, ctx: ToolContext) {
         const r = rel(p)
         if (!r) {
           return fail('path is the workspace itself')
@@ -545,12 +588,12 @@ export default {
         if (Buffer.byteLength(text) > cfg.maxFileBytes) {
           return fail(`content is over the ${cfg.maxFileBytes}-byte limit`)
         }
-        let old = null
+        let old: Buffer | null = null
         try {
           old = (await sandbox.readFile(ctx.session, r)).data
         } catch (e) {
-          if (e.status !== 404) {
-            return fail(`cannot check ${r}: ${e.message}`)
+          if ((e as { status?: number }).status !== 404) {
+            return fail(`cannot check ${r}: ${(e as Error).message}`)
           }
         }
         await sandbox.writeFile(ctx.session, r, text)
@@ -565,17 +608,13 @@ export default {
 
     /**
      * Apply a computed change set (all files validated before any is written) and log it.
-     *
-     * @param {object} ctx
-     * @param {{path: string, op: string, before: object, after: string|null, changes: object[], notes: string[]}[]} plan
-     * @returns {{content: string, data: object}}
      */
-    async function commit(ctx, plan) {
+    async function commit(ctx: ToolContext, plan: PlanItem[]) {
       for (const f of plan) {
         if (f.op === 'delete') {
           await remove(ctx.session, f.path)
         } else {
-          await writeText(ctx.session, f.path, f.after, f.before.crlf)
+          await writeText(ctx.session, f.path, f.after ?? '', f.before.exists && f.before.crlf)
         }
         record(
           ctx,
@@ -585,11 +624,12 @@ export default {
         )
       }
       const parts = plan.map((f) => {
+        const after = f.after ?? ''
         const head =
           f.op === 'delete'
             ? `deleted ${f.path}`
             : f.op === 'create'
-              ? `created ${f.path} (${f.after.split('\n').length - (f.after.endsWith('\n') ? 1 : 0)} lines)`
+              ? `created ${f.path} (${after.split('\n').length - (after.endsWith('\n') ? 1 : 0)} lines)`
               : `edited ${f.path}: ${f.changes.length} change(s), +${f.changes.reduce((s, c) => s + c.added.length, 0)} -${f.changes.reduce((s, c) => s + c.removed.length, 0)} lines`
         const notes = f.notes?.length ? `\nnote: ${f.notes.join('; ')}` : ''
         const diff =
@@ -599,7 +639,7 @@ export default {
       return {
         content: parts.join('\n\n'),
         data: {
-          files: plan.map((f) => ({ path: f.path, op: f.op, changes: f.changes?.length || 0 })),
+          files: plan.map((f) => ({ path: f.path, op: f.op, changes: f.changes.length })),
         },
       }
     }
@@ -628,7 +668,16 @@ export default {
         },
       },
       /** Apply exact replacements. */
-      async run(args, ctx) {
+      async run(
+        args: {
+          path: string
+          edits?: unknown
+          old_string?: string
+          new_string?: string
+          replace_all?: boolean
+        },
+        ctx: ToolContext,
+      ) {
         const r = rel(args.path)
         guard(ctx.session, [r], 'w')
         const edits =
@@ -645,7 +694,7 @@ export default {
           return fail(`${r} does not exist; create it with fs_write`)
         }
         try {
-          const res = applyEdits(before.text, edits)
+          const res = applyEdits(before.text, edits as Parameters<typeof applyEdits>[1])
           return await commit(ctx, [
             {
               path: r,
@@ -672,8 +721,8 @@ export default {
         'Apply a patch to one or more files, all or nothing. Formats: (1) unified diff ("--- a/path", "+++ b/path", "@@ -12,3 +12,4 @@" hunks with 2-3 context lines; line numbers are hints; /dev/null creates or deletes); (2) SEARCH/REPLACE blocks: the path on its own line, then "<<<<<<< SEARCH", the exact old lines, "=======", the new lines, ">>>>>>> REPLACE" (empty SEARCH creates the file).',
       parameters: { type: 'object', required: ['patch'], properties: { patch: str } },
       /** Validate every file's change in memory, then write them all. */
-      async run({ patch }, ctx) {
-        let files
+      async run({ patch }: { patch: string }, ctx: ToolContext) {
+        let files: PatchFile[]
         try {
           files = parsePatch(patch)
         } catch (e) {
@@ -682,8 +731,8 @@ export default {
           }
           throw e
         }
-        const plan = []
-        const seen = new Set()
+        const plan: PlanItem[] = []
+        const seen = new Set<string>()
         try {
           for (const f of files) {
             const r = rel(f.path)
@@ -712,7 +761,7 @@ export default {
             try {
               const res = f.hunks
                 ? applyHunks(before.text, f.hunks)
-                : applyEdits(before.text, f.edits)
+                : applyEdits(before.text, f.edits || [])
               plan.push({
                 path: r,
                 op: 'modify',
@@ -744,14 +793,18 @@ export default {
       description: 'Delete a file in the workspace (can be undone with fs_undo).',
       parameters: { type: 'object', required: ['path'], properties: { path: pathArg } },
       /** Delete one file. */
-      async run({ path: p }, ctx) {
+      async run({ path: p }: { path: string }, ctx: ToolContext) {
         const r = rel(p)
         guard(ctx.session, [r], 'w')
         let f
         try {
           f = await sandbox.readFile(ctx.session, r)
         } catch (e) {
-          return fail(e.status === 404 ? `${r} does not exist` : `cannot delete ${r}: ${e.message}`)
+          return fail(
+            (e as { status?: number }).status === 404
+              ? `${r} does not exist`
+              : `cannot delete ${r}: ${(e as Error).message}`,
+          )
         }
         await remove(ctx.session, r)
         record(ctx, r, f.data, null)
@@ -770,7 +823,10 @@ export default {
         properties: { from: pathArg, to: pathArg, overwrite: { type: 'boolean' } },
       },
       /** Copy through the sandbox, then delete the source (binary-safe; both sides logged). */
-      async run({ from, to, overwrite }, ctx) {
+      async run(
+        { from, to, overwrite }: { from: string; to: string; overwrite?: boolean },
+        ctx: ToolContext,
+      ) {
         const a = rel(from)
         const b = rel(to)
         if (!a || !b || a === b) {
@@ -781,14 +837,18 @@ export default {
         try {
           src = await sandbox.readFile(ctx.session, a)
         } catch (e) {
-          return fail(e.status === 404 ? `${a} does not exist` : `cannot read ${a}: ${e.message}`)
+          return fail(
+            (e as { status?: number }).status === 404
+              ? `${a} does not exist`
+              : `cannot read ${a}: ${(e as Error).message}`,
+          )
         }
         let dst = null
         try {
           dst = await sandbox.readFile(ctx.session, b)
         } catch (e) {
-          if (e.status !== 404) {
-            return fail(`cannot check ${b}: ${e.message}`)
+          if ((e as { status?: number }).status !== 404) {
+            return fail(`cannot check ${b}: ${(e as Error).message}`)
           }
         }
         if (dst && !overwrite) {
@@ -809,18 +869,18 @@ export default {
         'Undo the most recent change made by the fs_ tools (optionally the most recent one to path). Repeat to go further back. Refuses if the file was changed since by other means (e.g. bash), unless force is true.',
       parameters: { type: 'object', properties: { path: pathArg, force: { type: 'boolean' } } },
       /** Restore the before-content of the newest change not yet undone. */
-      async run({ path: p, force }, ctx) {
+      async run({ path: p, force }: { path?: string; force?: boolean }, ctx: ToolContext) {
         const c = lastChange(ctx.session, p ? rel(p) : null)
         if (!c) {
           return fail(p ? `no change to ${rel(p)} to undo` : 'nothing to undo')
         }
         const { path: r, before, after } = c.payload
         guard(ctx.session, [r], 'w')
-        let cur = null
+        let cur: Buffer | null = null
         try {
           cur = (await sandbox.readFile(ctx.session, r)).data
         } catch (e) {
-          if (e.status !== 404) {
+          if ((e as { status?: number }).status !== 404) {
             throw e
           }
         }
@@ -852,7 +912,7 @@ export default {
       id: 'sandbox-files',
       requiresTools: true,
       /** How to use the file tools, and the session's access rules. */
-      system: (session) => {
+      system: (session: string) => {
         const j = acl(session).toJSON()
         const special = j.rules.filter((r) => r.access !== 'rw' || r.approve)
         const rules = special.length
@@ -863,7 +923,7 @@ export default {
               )
               .join('; ')
           : 'no restrictions'
-        return `File tools for the workspace (${workdir()}): fs_read (line ranges), fs_list, fs_search, fs_write, fs_edit, fs_patch, fs_delete, fs_move, fs_undo, fs_rules.
+        return `File tools for the workspace (${wd}): fs_read (line ranges), fs_list, fs_search, fs_write, fs_edit, fs_patch, fs_delete, fs_move, fs_undo, fs_rules.
 - Read only the lines you need (fs_search to locate, then fs_read with start/end).
 - Change existing files with fs_edit (exact old_string copied from fs_read, without the line-number prefix) or fs_patch (unified diff or SEARCH/REPLACE blocks); use fs_write only for new files or full rewrites. Edits are all-or-nothing; on an error re-read the lines and retry.
 - Prefer these tools over sed/heredocs in bash. Default access: ${j.default}; ${rules}.`
