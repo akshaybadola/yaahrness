@@ -33,14 +33,14 @@ backend keeps what came before), `kill()` must end every process the terminal st
 terminal counts as use (no idle stop). `exec` (the default when `console` is absent): one request,
 one reply through `exec`; the console keeps cwd and env itself. Docker and other container backends
 fit the same contract (`docker exec -it`). Across the plugin pipe the kernel keeps the terminal
-(`kernel/remote.js`: callbacks in, `{id, write, resize, kill}` out) and a Node host rebuilds the
+(`kernel/remote.ts`: callbacks in, `{id, write, resize, kill}` out) and a Node host rebuilds the
 form above, like `spawn`. Terminals are for the user only: no tool exposes them to the agent.
 
 `spawn` is for processes a plugin keeps running and talks to over stdio (a language kernel, a
 console helper): no session lock, no timeout, no file tracking; it dies with the sandbox's
 processes (reset, release, restartAll). Backends: podman/docker `exec -i`, systemd-run `--pipe`.
 Callers may run anywhere. The kernel keeps the process; a remote caller (plugin host or process
-plugin) passes callbacks and gets a handle (`kernel/remote.js` `withRemoteSpawn`):
+plugin) passes callbacks and gets a handle (`kernel/remote.ts` `withRemoteSpawn`):
 `spawn(session, argv, {env, cwd, onStdout(bytes), onStderr(bytes), onExit(code)})` →
 `{id, write(data), end(), kill()}`. In a Node plugin host `k.services.get('sandbox')` turns that
 back into the stream form above (`kernel/host/remote-k.js` `localSpawn`), so plugin code is the

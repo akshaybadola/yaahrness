@@ -93,7 +93,7 @@ now owns both:
   Every plugin-written event also carries `origin: <plugin id>`, stamped by the kernel; events the
   kernel writes itself have none.
 - **Grants**: the approvals and guard plugins honour an `approval` event only when the kernel wrote
-  it (no `origin`, actor `user` or `kernel`; `isTrustedGrant` in kernel/log.js). Grants a plugin
+  it (no `origin`, actor `user` or `kernel`; `isTrustedGrant` in sdk/grants.ts). Grants a plugin
   wrote into older logs are ignored.
 - These three checks (`Capabilities.strict`) ignore `capabilities.undeclared` and `mode: warn`. A
   plugin that does not run in-process (plugin host, process plugin) also needs each entry from the

@@ -1,0 +1,37 @@
+# TypeScript
+
+The port is incremental: `.js` and `.ts` live side by side. Node (>= 22.18) runs `.ts` by
+stripping types, so there is **no build step and no `dist/`**. Only erasable syntax is allowed
+(`erasableSyntaxOnly`): no `enum`, `namespace`, parameter properties or `import =`.
+
+| file | role |
+|---|---|
+| `sdk/types.ts` | shared types: branded ids (`SessionId`, `PluginId`, `CallId`, `OwnSessionId`), `Actor`, `LogEvent`, `Decision`, `Policy`, `ToolSpec`, `Capabilities`, `Manifest`, the plugin API `PluginApi` (`k`) |
+| `sdk/grants.ts` | `isTrustedGrant` (type guard): the one definition of a trusted grant, used by the kernel, approvals and guard |
+| `tsconfig.json` | strict settings; type-checks `.ts` files (`npm run typecheck`) |
+| `tsconfig.tcb.json` | the trusted computing base, still mostly `.js`, checked with `checkJs` |
+| `tsc-baseline.json` + `scripts/typecheck.mjs` | ratchet: `npm run typecheck:tcb` fails if any TCB file gains errors; after fixing some, `npm run typecheck:tcb -- --update` |
+
+Order: TCB first (decision core → approvals → confinement → edges), then the rest; new code is
+written in TypeScript. Imports keep their extension (`'../sdk/grants.ts'`).
+
+In JS files, use the types from JSDoc:
+
+```js
+/** @param {import('../sdk/types.ts').SessionId} session */
+```
+
+## Progress
+
+| step | files | state |
+|---|---|---|
+| 0 tooling | tsconfig, ratchet, `sdk/types.ts` | done |
+| 1 shared | `sdk/grants.ts` (`isTrustedGrant`, `GrantCache`) | done |
+| 2 decision core | `kernel/caps.ts`, `tools.ts` (`decide()`), `log.ts`, `session-grants.ts`, `rpc.ts`, `remote.ts` | done |
+| 3 approvals | `plugins/approvals/index.ts`, `plugins/guard/index.ts` | done |
+| 4 confinement | `kernel/netproxy.ts`, `confine.ts`, `plugins.ts` (`hosts` comes with the bwrap-hosts change) | done |
+| 5 edges | `guard.js`, `auth.js`, `settings.js` env, auth and `/config` routes | next |
+| 6 rest | kernel `index.js`/`routes.js`, other plugins, ui-web | |
+
+Policies get `settingsOf(owner)` (the plugin's own view, never used to loosen a check) and
+`configOf(owner)` (the operator's `plugins.config.<id>`, which may).

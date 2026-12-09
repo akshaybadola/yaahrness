@@ -1,0 +1,14 @@
+{
+  // The trusted computing base: checked with checkJs while it is still JS, strict as each file
+  // becomes .ts. `npm run typecheck:tcb`. Widen "include" as files are ported.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "checkJs": true },
+  "include": [
+    "sdk/**/*.ts",
+    "kernel/caps.ts", "kernel/tools.ts", "kernel/log.ts", "kernel/session-grants.ts",
+    "kernel/remote.ts", "kernel/rpc.ts", "kernel/confine.ts", "kernel/hosts.js",
+    "kernel/netproxy.ts", "kernel/plugins.ts", "kernel/guard.js", "kernel/auth.js",
+    "kernel/settings.js", "kernel/util.js", "kernel/errors.js",
+    "plugins/approvals/index.ts", "plugins/guard/index.ts"
+  ]
+}

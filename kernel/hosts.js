@@ -16,14 +16,14 @@
  *   kernel.hosts.plan(new Map([['contrib', [manifestA, manifestB]]]))
  *   await kernel.hosts.load('contrib', manifestA, k, config)
  */
-import { requestedMounts, refusedMount } from './confine.js'
+import { requestedMounts, refusedMount } from './confine.ts'
 import { fork } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { Peer, lines } from './rpc.js'
-import { kernelMethods } from './remote.js'
-import { declared } from './caps.js'
+import { Peer, lines } from './rpc.ts'
+import { kernelMethods } from './remote.ts'
+import { declared } from './caps.ts'
 import { pluginEnv } from './sandboxenv.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))

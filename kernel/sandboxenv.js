@@ -8,7 +8,7 @@
  *   pluginEnv(kernel, { id: 'telegram', capabilities: { secrets: ['TELEGRAM_BOT_TOKEN'] } })
  *   // {PATH, HOME, LANG, TELEGRAM_BOT_TOKEN: '…', HTTPS_PROXY: 'http://telegram:…@127.0.0.1:…'}
  */
-import { declared } from './caps.js'
+import { declared } from './caps.ts'
 
 /**
  * Build the environment for one plugin (or the union for several plugins sharing a host).

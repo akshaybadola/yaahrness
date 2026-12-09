@@ -9,7 +9,7 @@
  *    "params":{"plugin":"train-ops","entry":"/…/train-ops/index.js","init":{…}}}
  */
 import { pathToFileURL } from 'node:url'
-import { Peer } from '../rpc.js'
+import { Peer } from '../rpc.ts'
 import { remoteK } from './remote-k.js'
 import { describeError } from '../errors.js'
 

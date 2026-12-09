@@ -48,7 +48,67 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
-import { declared } from './caps.js'
+import { declared } from './caps.ts'
+import type { CapManifest } from './caps.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export type RequireLevel = 'off' | 'process' | 'strict'
+export type MountMode = 'ro' | 'rw'
+export interface Mount {
+  path: string
+  mode: MountMode
+  source: string
+}
+export interface MountRequest extends Mount {
+  approved: boolean
+}
+export interface Approval {
+  path: string
+  mode: MountMode
+}
+
+/** A plugin manifest as the confinement code reads it. */
+export interface ConfineManifest extends CapManifest {
+  id: string
+  dir?: string | undefined
+  mode?: string | undefined
+  confine?: string | undefined
+  mounts?: { ro?: unknown[]; rw?: unknown[] } | undefined
+  grants?: Record<string, any> | undefined
+  [k: string]: unknown
+}
+
+/** Kernel config keys read here (plugins.*). */
+interface PluginsConfig {
+  confine?: {
+    mode?: string
+    plugins?: Record<string, string>
+    ro?: string[]
+    bwrap?: string
+    python?: boolean
+    require?: string
+  }
+  trusted?: string[]
+  hostPermissions?: boolean
+  config?: Record<string, any>
+  approvedMounts?: Record<string, unknown>
+}
+
+/** The kernel parts this module uses. */
+export interface ConfineKernel {
+  root: string
+  home: string
+  config: { plugins?: PluginsConfig }
+  caps: { undeclared: string; mode: string }
+  confineProbe?: Promise<{ ok: boolean; why?: string }>
+  interpreterProbes?: Map<string, Promise<RunResult>>
+}
+
+interface RunResult {
+  code: number | null
+  out: string
+  err: string
+}
 
 /** System folders bound read-only when they exist (merged-/usr symlinks are bound as they are). */
 const SYSTEM_RO = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', '/nix/store']
@@ -57,53 +117,44 @@ const SYSTEM_RO = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', 
 const MODES = new Set(['auto', 'bwrap', 'none'])
 
 /** Values of `plugins.confine.require`, weakest first. */
-const REQUIRE = ['off', 'process', 'strict']
+const REQUIRE: readonly RequireLevel[] = ['off', 'process', 'strict']
 
 /**
  * The configured `plugins.confine.require` level.
  *
- * @param {object} kernel
- * @returns {'off'|'process'|'strict'}
  * @throws {Error} on an unknown value (a typo must not switch the check off)
  */
-export function requireLevel(kernel) {
+export function requireLevel(kernel: ConfineKernel): RequireLevel {
   const v = kernel.config.plugins?.confine?.require ?? 'off'
-  if (!REQUIRE.includes(v)) {
+  if (!(REQUIRE as readonly string[]).includes(v)) {
     throw new Error(`plugins.confine.require: "${v}" is not one of ${REQUIRE.join(', ')}`)
   }
-  return v
+  return v as RequireLevel
 }
 
 /** The harness's own plugins folder (the only one `strict` lets run in-process). */
-export const ownPluginDir = (kernel) => path.resolve(kernel.root, 'plugins')
+export const ownPluginDir = (kernel: Pick<ConfineKernel, 'root'>): string => path.resolve(kernel.root, 'plugins')
 
 /**
  * Is the plugin one of the harness's own (its folder directly in <root>/plugins)?
- *
- * @param {object} kernel
- * @param {{dir: string}} m  manifest
- * @returns {boolean}
  */
-export const isOwnPlugin = (kernel, m) =>
-  Boolean(m.dir) && path.dirname(path.resolve(m.dir)) === ownPluginDir(kernel)
+export const isOwnPlugin = (kernel: Pick<ConfineKernel, 'root'>, m: { dir?: string | undefined }): boolean =>
+  !!m.dir && path.dirname(path.resolve(m.dir)) === ownPluginDir(kernel)
 
 /**
  * Kernel-wide settings that break `plugins.confine.require` (checked before any plugin loads).
  *
  * Example: requireViolations(kernel)
  *   // ['plugins.confine.mode is "none" (plugins.confine.require: "process")']
- *
- * @param {object} kernel
- * @returns {string[]}  one line per violation (empty: fine)
  */
-export function requireViolations(kernel) {
+export function requireViolations(kernel: ConfineKernel): string[] {
   const level = requireLevel(kernel)
   if (level === 'off') {
     return []
   }
   const cfg = kernel.config.plugins || {}
   const at = `(plugins.confine.require: "${level}")`
-  const out = []
+  const out: string[] = []
   if (cfg.confine?.mode === 'none') {
     out.push(`plugins.confine.mode is "none" ${at}`)
   }
@@ -135,12 +186,8 @@ export function requireViolations(kernel) {
 /**
  * Why one plugin may not load under `plugins.confine.require: "strict"` (null: it may). Process
  * plugins are checked when they start (confinement()).
- *
- * @param {object} kernel
- * @param {object} m  manifest with `mode` set (runtimeOf) and operator grants merged
- * @returns {string|null}
  */
-export function pluginViolation(kernel, m) {
+export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): string | null {
   if (requireLevel(kernel) !== 'strict') {
     return null
   }
@@ -156,12 +203,8 @@ export function pluginViolation(kernel, m) {
 
 /**
  * Find an executable on PATH (absolute and relative paths are returned resolved).
- *
- * @param {string} cmd
- * @param {string} cwd  folder a relative command is resolved against
- * @returns {string|null}
  */
-export function which(cmd, cwd) {
+export function which(cmd: string, cwd: string): string | null {
   if (cmd.includes('/')) {
     const p = path.resolve(cwd, cmd)
     return fs.existsSync(p) ? p : null
@@ -181,17 +224,13 @@ export function which(cmd, cwd) {
 /**
  * Folders the command needs to run: its install prefix (e.g. /opt/node22 for /opt/node22/bin/node,
  * ~/.pyenv/versions/3.12 for a pyenv python). Empty for commands under the system folders.
- *
- * @param {string} cmd
- * @param {string} cwd
- * @returns {string[]}
  */
-export function commandRoots(cmd, cwd) {
+export function commandRoots(cmd: string, cwd: string): string[] {
   const found = which(cmd, cwd)
   if (!found) {
     return []
   }
-  const out = new Set()
+  const out = new Set<string>()
   for (const p of [found, fs.realpathSync(found)]) {
     if (SYSTEM_RO.some((s) => p === s || p.startsWith(s + '/'))) {
       continue
@@ -205,11 +244,6 @@ export function commandRoots(cmd, cwd) {
 
 /**
  * The bwrap command line for one confined process.
- *
- * @param {{cmd: string, args?: string[], cwd: string, ro?: string[], rw?: string[], net?: boolean,
- *   home?: string, bin?: string}} o  `home`: value of $HOME inside (a writable folder; default the
- *   first rw); `bin`: the bwrap binary
- * @returns {{cmd: string, args: string[]}}
  */
 export function bwrapCommand({
   cmd,
@@ -220,7 +254,16 @@ export function bwrapCommand({
   net = false,
   home,
   bin = 'bwrap',
-}) {
+}: {
+  cmd: string
+  args?: string[]
+  cwd: string
+  ro?: string[]
+  rw?: string[]
+  net?: boolean
+  home?: string | undefined
+  bin?: string
+}): { cmd: string; args: string[] } {
   const a = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL']
   if (net) {
     a.push('--share-net')
@@ -248,18 +291,15 @@ export function bwrapCommand({
 }
 
 /** Existing, de-duplicated absolute paths (missing ones are skipped: bwrap would fail on them). */
-function uniq(list) {
+function uniq(list: string[]): string[] {
   return [...new Set(list.map((p) => path.resolve(p)))].filter((p) => fs.existsSync(p))
 }
 
 /**
  * Does bwrap confine processes on this machine? Runs once per kernel: spawns `sh` in a sandbox
  * built like a plugin's and checks that a canary file in the harness data dir is not visible.
- *
- * @param {object} kernel
- * @returns {Promise<{ok: boolean, why?: string}>}
  */
-export function probe(kernel) {
+export function probe(kernel: ConfineKernel): Promise<{ ok: boolean; why?: string }> {
   if (kernel.confineProbe) {
     return kernel.confineProbe
   }
@@ -289,7 +329,7 @@ export function probe(kernel) {
       })
       const out = await run(cmd, args)
       if (out.code !== 0) {
-        return { ok: false, why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || out.code}` }
+        return { ok: false, why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || String(out.code)}` }
       }
       if (out.out.trim() !== 'HIDDEN') {
         return { ok: false, why: 'probe: a file outside the sandbox was visible inside it' }
@@ -305,20 +345,17 @@ export function probe(kernel) {
 
 /**
  * The bwrap binary to use (`plugins.confine.bwrap`, default "bwrap" on PATH).
- *
- * @param {object} kernel
- * @returns {string}
  */
-export const bwrapBin = (kernel) => kernel.config.plugins?.confine?.bwrap || 'bwrap'
+export const bwrapBin = (kernel: ConfineKernel): string => kernel.config.plugins?.confine?.bwrap || 'bwrap'
 
 /** Run a command and collect its output (never rejects; killed after 20 s). */
-function run(cmd, args, opts = {}) {
+function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
   return new Promise((resolve) => {
     let out = ''
     let err = ''
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000, ...opts })
-    child.stdout.on('data', (d) => (out += d))
-    child.stderr.on('data', (d) => (err += d))
+    child.stdout.on('data', (d: Buffer) => (out += d))
+    child.stderr.on('data', (d: Buffer) => (err += d))
     child.on('error', (e) => resolve({ code: -1, out, err: e.message }))
     child.on('close', (code) => resolve({ code, out, err }))
   })
@@ -327,12 +364,12 @@ function run(cmd, args, opts = {}) {
 /**
  * Decide how one process plugin runs.
  *
- * @param {object} kernel
- * @param {object} manifest
- * @returns {Promise<{mode: 'bwrap'|'none', why?: string}>}
  * @throws {Error} when confinement is required (manifest or config) but bwrap does not work
  */
-export async function confinement(kernel, manifest) {
+export async function confinement(
+  kernel: ConfineKernel,
+  manifest: ConfineManifest,
+): Promise<{ mode: 'bwrap' | 'none'; why?: string }> {
   const cfg = kernel.config.plugins?.confine || {}
   const required = manifest.confine === 'required'
   let mode = cfg.plugins?.[manifest.id] || cfg.mode || 'auto'
@@ -360,15 +397,16 @@ export async function confinement(kernel, manifest) {
   if (p.ok) {
     return { mode: 'bwrap' }
   }
+  const pwhy = p.why ?? 'unknown'
   if (required || mode === 'bwrap') {
     const why = required
       ? 'manifest "confine": "required"'
       : level !== 'off'
         ? `plugins.confine.require is "${level}"`
         : 'plugins.confine is "bwrap"'
-    throw new Error(`cannot confine the plugin and it may not run unconfined (${why}): ${p.why}`)
+    throw new Error(`cannot confine the plugin and it may not run unconfined (${why}): ${pwhy}`)
   }
-  return { mode: 'none', why: p.why }
+  return { mode: 'none', why: pwhy }
 }
 
 /**
@@ -384,41 +422,39 @@ export async function confinement(kernel, manifest) {
  * Example:
  *   requestedMounts(kernel, manifest, { config: { roots: ['~/papers'] }, approvals: [] })
  *   // [{path: '/home/joe/papers', mode: 'ro', source: 'config', approved: false}]
- *
- * @param {object} kernel
- * @param {object} manifest  (with operator grants merged into `capabilities`, raw ones in `grants`)
- * @param {{config?: object, approvals?: {path: string, mode: string}[]}} [o]  default: the
- *   kernel's config for this plugin and its approvals
- * @returns {{path: string, mode: 'ro'|'rw', source: string, approved: boolean}[]}
  */
-export function requestedMounts(kernel, manifest, o = {}) {
+export function requestedMounts(
+  kernel: ConfineKernel,
+  manifest: ConfineManifest,
+  o: { config?: Record<string, any>; approvals?: unknown } = {},
+): MountRequest[] {
   const pc = kernel.config.plugins || {}
   const config = o.config ?? pc.config?.[manifest.id] ?? {}
   const approvals = normaliseApprovals(kernel, o.approvals ?? pc.approvedMounts?.[manifest.id])
-  const abs = (p) => path.resolve(kernel.root, expandHome(p))
-  const granted = {
-    ro: (manifest.grants?.fs?.read || []).map(abs),
-    rw: (manifest.grants?.fs?.write || []).map(abs),
+  const abs = (p: unknown) => path.resolve(kernel.root, expandHome(String(p)))
+  const granted: Record<MountMode, string[]> = {
+    ro: (manifest.grants?.['fs']?.read || []).map(abs),
+    rw: (manifest.grants?.['fs']?.write || []).map(abs),
   }
   /**
    * Expand "config:<key>" (the path(s) in that setting) and "config-dir:<key>" (the folder holding
    * the file named in that setting) entries of `mounts` from the plugin config.
    */
-  const fromConfig = (list) =>
+  const fromConfig = (list: unknown[] | undefined): Array<{ p: unknown; source: string }> =>
     (list || []).flatMap((e) => {
       const m = /^config(-dir)?:([\w.-]+)$/.exec(String(e))
-      if (!m) {
+      if (!m?.[2]) {
         return [{ p: e, source: 'manifest' }]
       }
-      const v = m[2].split('.').reduce((x, key) => (x == null ? x : x[key]), config)
+      const v = m[2].split('.').reduce<any>((x, key) => (x == null ? x : x[key]), config)
       return (Array.isArray(v) ? v : v ? [v] : [])
-        .map((x) => (typeof x === 'object' ? x?.path : x))
+        .map((x: any) => (typeof x === 'object' ? x?.path : x))
         .filter(Boolean)
-        .map((x) => ({ p: m[1] ? path.dirname(abs(x)) : x, source: 'config' }))
+        .map((x: unknown) => ({ p: m[1] ? path.dirname(abs(x)) : x, source: 'config' }))
     })
-  const out = new Map()
+  const out = new Map<string, MountRequest>()
   /** Add one request (an rw request of the same path replaces a ro one). */
-  const add = (p, mode, source) => {
+  const add = (p: unknown, mode: MountMode, source: string) => {
     const a = abs(p)
     const prev = out.get(a)
     if (prev && (prev.mode === 'rw' || mode === 'ro')) {
@@ -428,10 +464,11 @@ export function requestedMounts(kernel, manifest, o = {}) {
     const src = isGrant ? 'grant' : source
     out.set(a, { path: a, mode, source: src, approved: isGrant || covers(approvals, a, mode) })
   }
-  for (const p of manifest.capabilities?.fs?.read || []) {
+  const fsCaps = (manifest.capabilities?.['fs'] || {}) as { read?: unknown[]; write?: unknown[] }
+  for (const p of fsCaps.read || []) {
     add(p, 'ro', 'manifest')
   }
-  for (const p of manifest.capabilities?.fs?.write || []) {
+  for (const p of fsCaps.write || []) {
     add(p, 'rw', 'manifest')
   }
   for (const e of fromConfig(manifest.mounts?.ro)) {
@@ -445,26 +482,17 @@ export function requestedMounts(kernel, manifest, o = {}) {
 
 /**
  * Approval entries as absolute paths; anything malformed is dropped.
- *
- * @param {object} kernel
- * @param {any} list
- * @returns {{path: string, mode: 'ro'|'rw'}[]}
  */
-export function normaliseApprovals(kernel, list) {
+export function normaliseApprovals(kernel: Pick<ConfineKernel, 'root'>, list: unknown): Approval[] {
   return (Array.isArray(list) ? list : [])
-    .filter((x) => x && typeof x.path === 'string' && ['ro', 'rw'].includes(x.mode))
+    .filter((x): x is Approval => x && typeof x.path === 'string' && (x.mode === 'ro' || x.mode === 'rw'))
     .map((x) => ({ path: path.resolve(kernel.root, expandHome(x.path)), mode: x.mode }))
 }
 
 /**
  * Is a request covered by an approval (same folder or a parent; rw covers ro)?
- *
- * @param {{path: string, mode: string}[]} approvals
- * @param {string} p  absolute path
- * @param {'ro'|'rw'} mode
- * @returns {boolean}
  */
-export function covers(approvals, p, mode) {
+export function covers(approvals: readonly Approval[], p: string, mode: MountMode): boolean {
   return approvals.some(
     (a) =>
       (a.mode === 'rw' || mode === 'ro') &&
@@ -479,31 +507,42 @@ export function covers(approvals, p, mode) {
  * Sources: `plugin` (its folder), `sdk`, `command` (the interpreter's install prefix), `operator`
  * (plugins.confine.ro), `data` (its data dir), `interpreter` (sys.path / editable installs, see
  * interpreterMounts) and, for approved requests, theirs (`manifest`, `config`, `grant`).
- *
- * @param {object} kernel
- * @param {object} manifest
- * @param {{dataDir: string, sdk: string, cmd: string, config?: object,
- *   interpreter?: {mounts: string[]}}} o  `config`: plugin config; `interpreter`: probe result
- * @returns {{ro: string[], rw: string[], net: boolean, pending: object[],
- *   list: {path: string, mode: 'ro'|'rw', source: string}[]}}  `pending`: requests not mounted
- *   because the user has not approved them; `list`: every mount (existing folders, de-duplicated)
  */
-export function mounts(kernel, manifest, { dataDir, sdk, cmd, config = {}, interpreter }) {
+export function mounts(
+  kernel: ConfineKernel,
+  manifest: ConfineManifest,
+  {
+    dataDir,
+    sdk,
+    cmd,
+    config = {},
+    interpreter,
+  }: {
+    dataDir: string
+    sdk: string
+    cmd: string
+    config?: Record<string, any>
+    interpreter?: { mounts: string[] } | null | undefined
+  },
+): { ro: string[]; rw: string[]; net: boolean; pending: MountRequest[]; list: Mount[] } {
   const cfg = kernel.config.plugins?.confine || {}
-  const abs = (p) => path.resolve(kernel.root, expandHome(p))
+  const abs = (p: string) => path.resolve(kernel.root, expandHome(p))
   const req = requestedMounts(kernel, manifest, { config })
   const ok = req.filter((r) => r.approved)
-  const list = []
-  const seen = new Set()
+  const list: Mount[] = []
+  const seen = new Set<string>()
   /** Add a mount once (first source wins; an rw entry of a path upgrades a ro one). */
-  const add = (p, mode, source) => {
+  const add = (p: string | undefined, mode: MountMode, source: string) => {
+    if (!p) {
+      return
+    }
     const a = path.resolve(p)
     if (!fs.existsSync(a)) {
       return
     }
     if (seen.has(a)) {
       const prev = list.find((x) => x.path === a)
-      if (mode === 'rw' && prev.mode === 'ro') {
+      if (prev && mode === 'rw' && prev.mode === 'ro') {
         Object.assign(prev, { mode, source })
       }
       return
@@ -513,7 +552,7 @@ export function mounts(kernel, manifest, { dataDir, sdk, cmd, config = {}, inter
   }
   add(manifest.dir, 'ro', 'plugin')
   add(sdk, 'ro', 'sdk')
-  commandRoots(cmd, manifest.dir).forEach((p) => add(p, 'ro', 'command'))
+  commandRoots(cmd, manifest.dir ?? '.').forEach((p) => add(p, 'ro', 'command'))
   ;(cfg.ro || []).map(abs).forEach((p) => add(p, 'ro', 'operator'))
   ok.filter((r) => r.mode === 'ro').forEach((r) => add(r.path, 'ro', r.source))
   ;(interpreter?.mounts || []).forEach((p) => add(p, 'ro', 'interpreter'))
@@ -522,7 +561,7 @@ export function mounts(kernel, manifest, { dataDir, sdk, cmd, config = {}, inter
   return {
     ro: list.filter((x) => x.mode === 'ro').map((x) => x.path),
     rw: list.filter((x) => x.mode === 'rw').map((x) => x.path),
-    net: (declared(manifest, 'net') || []).length > 0,
+    net: ((d) => Array.isArray(d) && d.length > 0)(declared(manifest, 'net')),
     pending: req.filter((r) => !r.approved),
     list,
   }
@@ -545,14 +584,10 @@ print(json.dumps({"executable": sys.executable, "version": sys.version.split()[0
 
 /**
  * Is this command a Python interpreter (python, python3, python3.12, ... possibly via a symlink)?
- *
- * @param {string} cmd
- * @param {string} cwd
- * @returns {boolean}
  */
-export function isPython(cmd, cwd) {
+export function isPython(cmd: string, cwd: string): boolean {
   const found = which(cmd, cwd)
-  const names = [cmd, found, found && fs.realpathSync(found)].filter(Boolean)
+  const names = [cmd, found, found ? fs.realpathSync(found) : null].filter((n): n is string => !!n)
   return names.some((n) => /^python[0-9.]*$/.test(path.basename(n)))
 }
 
@@ -571,37 +606,44 @@ export function isPython(cmd, cwd) {
  *   // {python: '/opt/conda/bin/python', mounts: ['/home/joe/src/trainer/src'],
  *   //  editable: {trainer_client: '/home/joe/src/trainer/src/trainer_client'},
  *   //  refused: [{path: '/home/joe', why: 'it is your home folder'}]}
- *
- * @param {object} kernel
- * @param {object} manifest
- * @param {{cmd: string, env: object, skip?: string[]}} o  `skip`: folders mounted anyway
- * @returns {Promise<{python?: string, version?: string, mounts: string[],
- *   editable: object, refused: {path: string, why: string}[], error?: string}|null>}  null when
- *   not a Python plugin or switched off
  */
-export async function interpreterMounts(kernel, manifest, { cmd, env, skip = [] }) {
-  if (kernel.config.plugins?.confine?.python === false || !isPython(cmd, manifest.dir)) {
+export async function interpreterMounts(
+  kernel: ConfineKernel,
+  manifest: ConfineManifest,
+  { cmd, env, skip = [] }: { cmd: string; env?: NodeJS.ProcessEnv; skip?: string[] },
+): Promise<{
+  python?: string
+  version?: string
+  mounts: string[]
+  editable: Record<string, string>
+  refused: Array<{ path: string; why: string }>
+  error?: string
+} | null> {
+  const dir = manifest.dir ?? '.'
+  if (kernel.config.plugins?.confine?.python === false || !isPython(cmd, dir)) {
     return null
   }
-  const exe = which(cmd, manifest.dir)
-  const key = [exe && fs.realpathSync(exe), manifest.dir, env?.PYTHONPATH || ''].join('|')
+  const exe = which(cmd, dir)
+  const key = [exe && fs.realpathSync(exe), dir, env?.['PYTHONPATH'] || ''].join('|')
   kernel.interpreterProbes ||= new Map()
-  if (!kernel.interpreterProbes.has(key)) {
-    kernel.interpreterProbes.set(key, run(cmd, ['-c', PY_PROBE], { cwd: manifest.dir, env }))
+  let probeRun = kernel.interpreterProbes.get(key)
+  if (!probeRun) {
+    probeRun = run(cmd, ['-c', PY_PROBE], { cwd: dir, ...(env ? { env } : {}) })
+    kernel.interpreterProbes.set(key, probeRun)
   }
-  const out = await kernel.interpreterProbes.get(key)
-  let info
+  const out = await probeRun
+  let info: { executable?: string; version?: string; path?: unknown[]; editable?: Record<string, string> }
   try {
-    info = JSON.parse(out.out.trim().split('\n').at(-1))
+    info = JSON.parse(out.out.trim().split('\n').at(-1) ?? '')
   } catch {
     const err = (out.err || '').trim().split('\n').at(-1) || `exit ${out.code}`
     return { mounts: [], editable: {}, refused: [], error: `interpreter probe failed: ${err}` }
   }
   const covered = [...SYSTEM_RO, ...skip.map((p) => path.resolve(p))]
-  const inside = (p, d) => p === d || p.startsWith(d.endsWith('/') ? d : d + '/')
+  const inside = (p: string, d: string) => p === d || p.startsWith(d.endsWith('/') ? d : d + '/')
   const userHome = path.resolve(os.homedir())
-  const mounts = []
-  const refused = []
+  const mounts: string[] = []
+  const refused: Array<{ path: string; why: string }> = []
   const cands = [...(info.path || []), ...Object.values(info.editable || {})]
   for (const raw of cands) {
     if (typeof raw !== 'string' || !path.isAbsolute(raw) || !fs.existsSync(raw)) {
@@ -622,15 +664,15 @@ export async function interpreterMounts(kernel, manifest, { cmd, env, skip = [] 
     }
     // a parent replaces the sub-folders already listed
     for (let i = mounts.length - 1; i >= 0; i -= 1) {
-      if (inside(mounts[i], p)) {
+      if (inside(mounts[i] as string, p)) {
         mounts.splice(i, 1)
       }
     }
     mounts.push(p)
   }
   return {
-    python: info.executable,
-    version: info.version,
+    ...(info.executable ? { python: info.executable } : {}),
+    ...(info.version ? { version: info.version } : {}),
     mounts,
     editable: info.editable || {},
     refused,
@@ -643,32 +685,36 @@ export async function interpreterMounts(kernel, manifest, { cmd, env, skip = [] 
  * data), except the plugin's own data dir.
  *
  * Example: refusedMount(kernel, '/')   // 'it contains the harness data dir'
- *
- * @param {object} kernel
- * @param {string} p
- * @param {string} [dataDir]  the plugin's own data dir
- * @returns {string|null}
  */
-export function refusedMount(kernel, p, dataDir) {
-  const home = path.resolve(kernel.home)
-  const abs = path.resolve(p)
-  const own = dataDir ? path.resolve(dataDir) : null
-  if (own && (abs === own || abs.startsWith(own + path.sep))) {
-    return null
+export function refusedMount(kernel: Pick<ConfineKernel, 'home'>, p: string, dataDir?: string): string | null {
+  // bwrap binds what a path points to: judge the real path as well as the written one, so a
+  // symlink to (or into) the harness data dir is refused like the folder itself
+  const real = (x: string) => {
+    try {
+      return fs.realpathSync(x)
+    } catch {
+      return path.resolve(x) // missing: nothing to follow (bwrap skips missing --ro-bind-try)
+    }
   }
-  if (abs === '/' || abs === home || home.startsWith(abs + path.sep)) {
-    return 'it contains the harness data dir'
-  }
-  if (abs.startsWith(home + path.sep)) {
-    return 'it is inside the harness data dir'
+  const homes = [...new Set([path.resolve(kernel.home), real(kernel.home)])]
+  const owns = dataDir ? [...new Set([path.resolve(dataDir), real(dataDir)])] : []
+  for (const abs of new Set([path.resolve(p), real(p)])) {
+    if (owns.some((own) => abs === own || abs.startsWith(own + path.sep))) {
+      continue
+    }
+    for (const home of homes) {
+      if (abs === '/' || abs === home || home.startsWith(abs + path.sep)) {
+        return 'it contains the harness data dir'
+      }
+      if (abs.startsWith(home + path.sep)) {
+        return 'it is inside the harness data dir'
+      }
+    }
   }
   return null
 }
 
 /**
  * Expand a leading "~" to $HOME.
- *
- * @param {string} p
- * @returns {string}
  */
-export const expandHome = (p) => String(p).replace(/^~(?=$|\/)/, process.env.HOME || '/')
+export const expandHome = (p: string): string => String(p).replace(/^~(?=$|\/)/, process.env.HOME || '/')

@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
-import { discover, runtimeOf } from '../kernel/plugins.js'
+import { discover, runtimeOf } from '../kernel/plugins.ts'
 
 const root = process.cwd()
 const args = new Set(process.argv.slice(2))

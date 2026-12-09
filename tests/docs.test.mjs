@@ -116,7 +116,7 @@ test('contract docs exist and mention every k.* API and every reserved route', (
 test('every core event kind used by the kernel and agent-loop is documented in EVENTS.md', () => {
   const ev = fs.readFileSync(path.join(REPO, 'docs/EVENTS.md'), 'utf8')
   const src = [
-    'kernel/tools.js',
+    'kernel/tools.ts',
     'kernel/index.js',
     'kernel/routes.js',
     'plugins/agent-loop/index.js',

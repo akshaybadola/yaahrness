@@ -15,11 +15,11 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { boot, newSession, tmp, REPO } from './helpers.mjs'
-import { bwrapCommand, commandRoots } from '../kernel/confine.js'
-import { kernelMethods } from '../kernel/remote.js'
+import { bwrapCommand, commandRoots } from '../kernel/confine.ts'
+import { kernelMethods } from '../kernel/remote.ts'
 import { createHost } from '../kernel/host.js'
 import http from 'node:http'
-import { requestedMounts, covers } from '../kernel/confine.js'
+import { requestedMounts, covers } from '../kernel/confine.ts'
 
 let works = process.platform === 'linux'
 try {
@@ -359,7 +359,7 @@ test(
 )
 
 test('mounts: every mount carries its source; rw upgrades ro; missing folders dropped', async () => {
-  const { mounts } = await import('../kernel/confine.js')
+  const { mounts } = await import('../kernel/confine.ts')
   const root = tmp('mnt-')
   const mk = (p) => (fs.mkdirSync(path.join(root, p), { recursive: true }), path.join(root, p))
   const [dir, sdk, data, ops, corpus, src] = ['plug', 'sdk', 'data', 'ops', 'corpus', 'src'].map(mk)
@@ -392,7 +392,7 @@ test('mounts: every mount carries its source; rw upgrades ro; missing folders dr
 })
 
 test('interpreterMounts: sys.path and editable targets, minus covered and refused folders', async () => {
-  const { interpreterMounts, isPython } = await import('../kernel/confine.js')
+  const { interpreterMounts, isPython } = await import('../kernel/confine.ts')
   const root = fs.realpathSync(tmp('interp-'))
   const mk = (p) => (fs.mkdirSync(path.join(root, p), { recursive: true }), path.join(root, p))
   const dir = mk('plug')
@@ -475,4 +475,22 @@ test('describe_import_error: unconfined, unmounted editable, refused, not on the
   )
   assert.match(py({ ...base, interpreter: { editable: {} } }), /probably not installed/)
   assert.match(py(base), /did not probe/)
+})
+
+test('refusedMount follows symlinks: a link to or into the harness data dir is refused', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const p = await import('node:path')
+  const { refusedMount } = await import('../kernel/confine.ts')
+  const base = fs.mkdtempSync(p.join(os.tmpdir(), 'rm-'))
+  const home = p.join(base, 'harness-data')
+  fs.mkdirSync(p.join(home, 'sessions'), { recursive: true })
+  fs.symlinkSync(home, p.join(base, 'innocent'))
+  fs.symlinkSync(p.join(home, 'sessions'), p.join(base, 'papers'))
+  fs.mkdirSync(p.join(base, 'ok'))
+  const kernel = { home }
+  assert.match(refusedMount(kernel, p.join(base, 'innocent')), /contains the harness data dir/)
+  assert.match(refusedMount(kernel, p.join(base, 'papers')), /inside the harness data dir/)
+  assert.equal(refusedMount(kernel, p.join(base, 'ok')), null)
+  fs.rmSync(base, { recursive: true, force: true })
 })

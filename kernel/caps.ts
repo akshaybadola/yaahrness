@@ -46,7 +46,7 @@ import fs from 'node:fs'
 import { serviceNames } from './deps.js'
 
 /** Capability names and how their value is matched: a glob list, a boolean, or a word list. */
-export const CAPS = {
+export const CAPS = Object.freeze({
   'events.append': 'list',
   'events.subscribe': 'list',
   'events.emit': 'list',
@@ -73,6 +73,48 @@ export const CAPS = {
   blobs: 'bool',
   'services.use': 'list',
   'services.provide': 'list',
+} as const)
+
+/** A capability name (key of CAPS). */
+export type Cap = keyof typeof CAPS
+/** A declared value: a glob/word list, a boolean, or null (nothing declared). */
+export type Declared = string[] | boolean | null
+
+/** The parts of a plugin manifest the capability checks read (as loaded from plugin.json). */
+export interface CapManifest {
+  capabilities?: Record<string, unknown> | undefined
+  /** legacy: ["llm", "http:root"] */
+  permissions?: string[] | undefined
+  settings?: { env?: Array<{ key: string }> } | undefined
+  /** raw operator grants (kernel config plugins.grants.<id>) */
+  grants?: Record<string, unknown> | undefined
+  requires?: unknown
+  optional?: unknown
+  provides?: unknown
+}
+
+export type Outcome = 'denied' | 'warned' | 'undeclared'
+export interface Denial {
+  cap: string
+  value: string
+  outcome: Outcome
+  ts: number
+}
+interface UsageRecord {
+  used: Map<string, Map<string, number>>
+  denied: Denial[]
+}
+export type Undeclared = 'deny' | 'warn' | 'allow'
+export type Mode = 'enforce' | 'warn'
+
+/** Is `cap` a known capability name? */
+export const isCap = (cap: string): cap is Cap => Object.hasOwn(CAPS, cap)
+
+/** Unknown capability names are a programming error: throw rather than allow. */
+function assertCap(cap: string): asserts cap is Cap {
+  if (!isCap(cap)) {
+    throw new Error(`unknown capability "${cap}"`)
+  }
 }
 
 /**
@@ -81,7 +123,7 @@ export const CAPS = {
  * @param {string} g
  * @returns {RegExp}
  */
-export function globRe(g) {
+export function globRe(g: string): RegExp {
   const esc = String(g)
     .split('*')
     .map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
@@ -95,7 +137,8 @@ export function globRe(g) {
  * @param {string} value
  * @returns {boolean}
  */
-export const matchAny = (list, value) => (list || []).some((g) => globRe(g).test(String(value)))
+export const matchAny = (list: readonly string[] | null | undefined, value: unknown): boolean =>
+  (list || []).some((g) => globRe(g).test(String(value)))
 
 /**
  * The declared value of one capability, normalised from a manifest (null: nothing declared).
@@ -104,7 +147,7 @@ export const matchAny = (list, value) => (list || []).some((g) => globRe(g).test
  * @param {string} cap  a key of CAPS
  * @returns {string[]|boolean|null}
  */
-export function declared(manifest, cap) {
+export function declared(manifest: CapManifest, cap: Cap | string): Declared {
   const perms = manifest.permissions || []
   if (cap === 'services.use') {
     const n = serviceNames(manifest)
@@ -126,13 +169,16 @@ export function declared(manifest, cap) {
     if (!c) {
       return own.length ? own : null
     }
-    return [...new Set([...(c.secrets || []), ...own])]
+    const secrets = Array.isArray(c['secrets']) ? c['secrets'].map(String) : []
+    return [...new Set([...secrets, ...own])]
   }
   if (!c) {
     return null
   }
-  const v = cap.split('.').reduce((o, key) => (o == null ? o : o[key]), c)
-  if (CAPS[cap] === 'bool') {
+  const v = cap
+    .split('.')
+    .reduce<unknown>((o, key) => (o == null || typeof o !== 'object' ? undefined : (o as Record<string, unknown>)[key]), c)
+  if (isCap(cap) && CAPS[cap] === 'bool') {
     return Boolean(v)
   }
   return Array.isArray(v) ? v.map(String) : []
@@ -148,16 +194,18 @@ export function declared(manifest, cap) {
  * @param {object|undefined} grant
  * @returns {object|undefined}
  */
-export function mergeCaps(base, grant) {
+type CapTree = Record<string, unknown>
+export function mergeCaps(base: CapTree | undefined, grant: CapTree | undefined): CapTree | undefined {
   if (!grant) {
     return base
   }
-  const out = { ...(base || {}) }
+  const out: CapTree = { ...(base || {}) }
   for (const [key, v] of Object.entries(grant)) {
     if (Array.isArray(v)) {
       out[key] = [...new Set([...(Array.isArray(out[key]) ? out[key] : []), ...v])]
     } else if (v && typeof v === 'object') {
-      out[key] = mergeCaps(out[key] && typeof out[key] === 'object' ? out[key] : {}, v)
+      const cur = out[key]
+      out[key] = mergeCaps(cur && typeof cur === 'object' ? (cur as CapTree) : {}, v as CapTree)
     } else {
       out[key] = Boolean(out[key]) || Boolean(v)
     }
@@ -166,12 +214,12 @@ export function mergeCaps(base, grant) {
 }
 
 /** Normalised view of a manifest's whole declaration (for GET /plugins/:id/capabilities). */
-export function declaration(manifest) {
-  const out = {}
-  for (const cap of Object.keys(CAPS)) {
+export function declaration(manifest: CapManifest): Partial<Record<Cap, string[] | true>> {
+  const out: Partial<Record<Cap, string[] | true>> = {}
+  for (const cap of Object.keys(CAPS) as Cap[]) {
     const v = declared(manifest, cap)
     if (v !== null && v !== false && !(Array.isArray(v) && !v.length)) {
-      out[cap] = v
+      out[cap] = v as string[] | true
     }
   }
   return out
@@ -179,23 +227,29 @@ export function declaration(manifest) {
 
 /** The per-plugin capability checker and usage record. */
 export class Capabilities {
+  readonly undeclared: Undeclared
+  readonly mode: Mode
+  readonly log: (line: string) => void
+  readonly records = new Map<string, UsageRecord>()
+
   /**
    * @param {{undeclared?: 'warn'|'allow'|'deny', mode?: 'enforce'|'warn'}} [cfg]
    * @param {(line: string) => void} [log]
    * @throws {Error} on an unknown `undeclared` or `mode` value (a typo must not loosen the checks)
    */
-  constructor(cfg = {}, log = () => {}) {
-    this.undeclared = cfg.undeclared || 'deny'
-    this.mode = cfg.mode || 'enforce'
-    if (!['deny', 'warn', 'allow'].includes(this.undeclared)) {
-      throw new Error(`capabilities.undeclared: "${this.undeclared}" is not deny, warn or allow`)
+  constructor(cfg: { undeclared?: string; mode?: string } = {}, log: (line: string) => void = () => {}) {
+    // config comes from a file: check the strings, a typo must not loosen the checks
+    const undeclared = cfg.undeclared || 'deny'
+    const mode = cfg.mode || 'enforce'
+    if (undeclared !== 'deny' && undeclared !== 'warn' && undeclared !== 'allow') {
+      throw new Error(`capabilities.undeclared: "${undeclared}" is not deny, warn or allow`)
     }
-    if (!['enforce', 'warn'].includes(this.mode)) {
-      throw new Error(`capabilities.mode: "${this.mode}" is not enforce or warn`)
+    if (mode !== 'enforce' && mode !== 'warn') {
+      throw new Error(`capabilities.mode: "${mode}" is not enforce or warn`)
     }
+    this.undeclared = undeclared
+    this.mode = mode
     this.log = log
-    /** @type {Map<string, {used: Map<string, Map<string, number>>, denied: object[]}>} */
-    this.records = new Map()
   }
 
   /**
@@ -210,14 +264,20 @@ export class Capabilities {
    * @param {{inproc?: boolean, literal?: boolean}} [opts]
    * @throws {Error}
    */
-  strict(id, manifest, cap, value, { inproc = true, literal = true } = {}) {
-    if (!CAPS[cap]) {
-      throw new Error(`unknown capability "${cap}"`)
-    }
+  strict(
+    id: string,
+    manifest: CapManifest,
+    cap: string,
+    value: string,
+    { inproc = true, literal = true }: { inproc?: boolean; literal?: boolean } = {},
+  ): void {
+    assertCap(cap)
     const r = this.rec(id)
-    /** Does a declared list admit the value (literally, or as a glob)? */
-    const hit = (list) =>
-      literal ? (list || []).includes(String(value)) : matchAny(list || [], value)
+    /** Does a declared list admit the value (literally, or as a glob)? A boolean never does. */
+    const hit = (list: Declared): boolean => {
+      const l = Array.isArray(list) ? list : []
+      return literal ? l.includes(String(value)) : matchAny(l, value)
+    }
     const declaredOk = hit(declared(manifest, cap))
     const grantedOk = hit(declared({ capabilities: manifest.grants || {} }, cap))
     const per = r.used.get(cap) || new Map()
@@ -236,11 +296,13 @@ export class Capabilities {
   }
 
   /** Usage record of a plugin (created on first use). */
-  rec(id) {
-    if (!this.records.has(id)) {
-      this.records.set(id, { used: new Map(), denied: [] })
+  rec(id: string): UsageRecord {
+    let r = this.records.get(id)
+    if (!r) {
+      r = { used: new Map(), denied: [] }
+      this.records.set(id, r)
     }
-    return this.records.get(id)
+    return r
   }
 
   /**
@@ -251,7 +313,8 @@ export class Capabilities {
    * @param {string} [value]
    * @returns {boolean|null}  null: the plugin declares no capabilities
    */
-  allows(manifest, cap, value) {
+  allows(manifest: CapManifest, cap: string, value?: string): boolean | null {
+    assertCap(cap)
     if (!manifest.capabilities && !(cap === 'llm' || cap === 'http.root')) {
       return null
     }
@@ -259,16 +322,17 @@ export class Capabilities {
     if (CAPS[cap] === 'bool') {
       return d === true
     }
+    const list = Array.isArray(d) ? d : []
     if (cap === 'net') {
       // "host:port" entries: the host part decides here; the egress proxy checks the port
       return matchAny(
-        (d || []).map((e) =>
+        list.map((e) =>
           e.replace(/^\[([^\]]+)\](:(\d+|\*))?$/, '$1').replace(/^([^:]+):(\d+|\*)$/, '$1'),
         ),
         value ?? '',
       )
     }
-    return matchAny(d || [], value ?? '')
+    return matchAny(list, value ?? '')
   }
 
   /**
@@ -280,14 +344,13 @@ export class Capabilities {
    * @param {string} [value]  the thing used (event kind, tool name, env name, host...)
    * @throws {Error} `capability "<cap>" (<value>) not declared by <id>`
    */
-  gate(id, manifest, cap, value = '') {
-    if (!CAPS[cap]) {
-      throw new Error(`unknown capability "${cap}"`)
-    }
+  gate(id: string, manifest: CapManifest, cap: string, value: string = ''): void {
+    assertCap(cap)
     const r = this.rec(id)
-    if (process.env.HARNESS_CAPS_DUMP) {
+    const dump = process.env['HARNESS_CAPS_DUMP']
+    if (dump) {
       // development aid: record every use to draft a plugin's declaration (scripts/caps-draft.mjs)
-      fs.appendFileSync(process.env.HARNESS_CAPS_DUMP, JSON.stringify({ id, cap, value }) + '\n')
+      fs.appendFileSync(dump, JSON.stringify({ id, cap, value }) + '\n')
     }
     const ok = this.allows(manifest, cap, value)
     let deny = false
@@ -307,7 +370,7 @@ export class Capabilities {
     per.set(String(value), (per.get(String(value)) || 0) + 1)
     r.used.set(cap, per)
     if (deny) {
-      const legacy = { llm: 'llm', 'http.root': 'http:root' }[cap]
+      const legacy = cap === 'llm' ? 'llm' : cap === 'http.root' ? 'http:root' : undefined
       const hint = legacy ? ` (needs permission "${legacy}" in plugin.json)` : ''
       const msg = `capability "${cap}"${value ? ` (${value})` : ''} not declared by ${id}${hint}`
       this.log(msg)
@@ -316,7 +379,7 @@ export class Capabilities {
   }
 
   /** Remember a denial or warning (newest 50 per plugin). */
-  note(r, cap, value, outcome) {
+  note(r: UsageRecord, cap: string, value: unknown, outcome: Outcome): void {
     if (outcome === 'undeclared' && r.denied.some((d) => d.cap === cap && d.value === value)) {
       return
     }
@@ -333,15 +396,15 @@ export class Capabilities {
    * @param {object} manifest
    * @returns {{declared: object|null, used: object, denied: object[], unused: object, policy: string}}
    */
-  report(id, manifest) {
+  report(id: string, manifest: CapManifest) {
     const r = this.rec(id)
-    const used = {}
+    const used: Record<string, Record<string, number>> = {}
     for (const [cap, per] of r.used) {
       used[cap] = Object.fromEntries(per)
     }
     const decl = manifest.capabilities || manifest.permissions ? declaration(manifest) : null
-    const unused = {}
-    for (const [cap, v] of Object.entries(decl || {})) {
+    const unused: Record<string, string[] | true> = {}
+    for (const [cap, v] of Object.entries(decl || {}) as Array<[string, string[] | true]>) {
       if (cap.startsWith('services.')) {
         continue
       }

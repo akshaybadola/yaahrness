@@ -14,23 +14,45 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 
-/** Valid session ids (also used as file names, so no path characters). */
-/**
- * Is this event a remembered "always allow" grant the policies may honour? Only the kernel writes
- * `approval` events (the user's answer: actor "user"; k.approvals.grant: actor "kernel"); a plugin
- * cannot (KERNEL_KINDS in index.js). Older logs may hold plugin-written approvals: those carry
- * another actor and are ignored.
- *
- * @param {object} e  an event
- * @returns {boolean}
- */
-export const isTrustedGrant = (e) =>
-  e?.kind === 'approval' &&
-  !e.origin &&
-  (e.actor === 'user' || e.actor === 'kernel') &&
-  e.payload?.granted === true &&
-  e.payload?.remember === true
+// the one definition of a trusted grant lives in the SDK (shared with approvals and guard)
+export { isTrustedGrant } from '../sdk/grants.ts'
 
+/** One stored event: a line of a session's .jsonl file. */
+export interface StoredEvent {
+  seq: number
+  ts: number
+  session: string
+  kind: string
+  payload: Record<string, unknown>
+  parent: number | null
+  actor: string
+  /** the plugin whose API call wrote it (kernel-stamped); absent: the kernel wrote it */
+  origin?: string
+  v: number
+}
+
+/** Where a fork branches off its parent. */
+export interface ForkPoint {
+  parent: string
+  at: number
+}
+
+export interface SessionSummary {
+  id: string
+  title: string
+  created: number
+  updated: number
+  lastSeq: number
+  fork: ForkPoint | null
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+const asFork = (v: unknown): ForkPoint | null =>
+  v && typeof v === 'object' && typeof (v as ForkPoint).parent === 'string' && typeof (v as ForkPoint).at === 'number'
+    ? { parent: (v as ForkPoint).parent, at: (v as ForkPoint).at }
+    : null
+
+/** Valid session ids (also used as file names, so no path characters). */
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 /** Valid blob ids: a lowercase sha256 hex digest. */
 export const SHA_RE = /^[a-f0-9]{64}$/
@@ -38,28 +60,32 @@ export const SHA_RE = /^[a-f0-9]{64}$/
 export const LOG_VERSION = 1
 /**
  * Create a new session id: time (base 36) plus 10 random hex characters.
- *
- * @returns {string}
  */
-export const newId = () => Date.now().toString(36) + crypto.randomBytes(5).toString('hex')
+export const newId = (): string => Date.now().toString(36) + crypto.randomBytes(5).toString('hex')
 
 /** Content-addressed blob store: large payloads live here, the log only holds their sha256. */
+export interface BlobWriter {
+  write(buf: Buffer): void
+  commit(): string
+  abort(): void
+  size: number
+}
+
 export class Blobs {
+  readonly dir: string
   /**
-   * @param {string} dir  directory for the blob files (created if missing)
+   * @param dir  directory for the blob files (created if missing)
    */
-  constructor(dir) {
+  constructor(dir: string) {
     this.dir = dir
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   }
   /**
    * File path of a blob.
    *
-   * @param {string} sha
-   * @returns {string}
    * @throws {Error} when the id is not a sha256 hex string
    */
-  path(sha) {
+  path(sha: string): string {
     if (!SHA_RE.test(sha)) {
       throw new Error('invalid blob id')
     }
@@ -67,17 +93,16 @@ export class Blobs {
   }
   /**
    * Store data (idempotent) and return its id.
-   *
-   * @param {Buffer | string} data
-   * @returns {string} sha256 hex digest
    */
-  put(data) {
+  put(data: Buffer | string): string {
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')
     const sha = crypto.createHash('sha256').update(buf).digest('hex')
     const p = this.path(sha)
     if (!fs.existsSync(p)) {
-      fs.writeFileSync(p + '.tmp', buf)
-      fs.renameSync(p + '.tmp', p)
+      // unique temporary name, created 0600 and never through an existing file (review §11)
+      const tmp = path.join(this.dir, `.put-${crypto.randomBytes(8).toString('hex')}`)
+      fs.writeFileSync(tmp, buf, { mode: 0o600, flag: 'wx' })
+      fs.renameSync(tmp, p)
     }
     return sha
   }
@@ -90,19 +115,16 @@ export class Blobs {
    *   const w = blobs.writer()
    *   w.write(Buffer.from('he')); w.write(Buffer.from('llo'))
    *   w.commit()   // same id as blobs.put('hello')
-   *
-   * @param {{maxBytes?: number}} [opts]  write() throws once more than maxBytes arrived
-   * @returns {{write: (buf: Buffer) => void, commit: () => string, abort: () => void, size: number}}
    */
-  writer({ maxBytes = Infinity } = {}) {
+  writer({ maxBytes = Infinity }: { maxBytes?: number } = {}): BlobWriter {
     const tmp = path.join(this.dir, `.upload-${crypto.randomBytes(8).toString('hex')}`)
     const fd = fs.openSync(tmp, 'wx', 0o600)
     const hash = crypto.createHash('sha256')
     let open = true
-    const w = {
+    const w: BlobWriter = {
       size: 0,
       /** Append one chunk. */
-      write: (buf) => {
+      write: (buf: Buffer) => {
         if (!open) {
           throw new Error('blob upload is closed')
         }
@@ -143,84 +165,76 @@ export class Blobs {
   }
   /**
    * Does the blob exist?
-   *
-   * @param {string} sha
-   * @returns {boolean}
    */
-  has(sha) {
+  has(sha: string): boolean {
     return SHA_RE.test(sha) && fs.existsSync(this.path(sha))
   }
   /**
    * Read a blob.
-   *
-   * @param {string} sha
-   * @returns {Buffer}
    */
-  get(sha) {
+  get(sha: string): Buffer {
     return fs.readFileSync(this.path(sha))
   }
   /**
    * Read a blob as UTF-8 text.
-   *
-   * @param {string} sha
-   * @returns {string}
    */
-  getText(sha) {
+  getText(sha: string): string {
     return this.get(sha).toString('utf8')
   }
   /**
    * Store the bytes of a base64 data URL.
    *
-   * @param {string} url  e.g. "data:image/png;base64,iVBOR..."
-   * @returns {{blob: string, mime: string}}
    * @throws {Error} when the URL is not a base64 data URL
    */
-  putDataUrl(url) {
+  putDataUrl(url: string): { blob: string; mime: string } {
     const m = /^data:([\w/+.-]+);base64,(.*)$/s.exec(String(url))
-    if (!m) {
+    if (!m || m[1] === undefined || m[2] === undefined) {
       throw new Error('not a base64 data URL')
     }
     return { blob: this.put(Buffer.from(m[2], 'base64')), mime: m[1] }
   }
   /**
    * Rebuild a data URL from a stored blob.
-   *
-   * @param {{blob: string, mime: string}} ref
-   * @returns {string}
    */
-  getDataUrl({ blob, mime }) {
+  getDataUrl({ blob, mime }: { blob: string; mime: string }): string {
     return `data:${mime};base64,${this.get(blob).toString('base64')}`
   }
 }
 
 /** One session: an append-only list of events backed by a JSONL file. */
 export class Session {
+  readonly store: SessionStore
+  readonly id: string
+  file: string
+  /** own events only (a fork's inherited prefix is read from the parent) */
+  readonly events: StoredEvent[] = []
+  fd: number | null = null
+  /** the `session` event (first line), null until written or loaded */
+  header: StoredEvent | null = null
+  /** fork point of a session being created (numbers its header before the header exists) */
+  private forkHint: ForkPoint | null = null
+
   /**
-   * @param {SessionStore} store  owner (receives an 'event' for every append)
-   * @param {string} id
-   * @param {string | null} file  path of the .jsonl file
+   * @param store  owner (receives an 'event' for every append)
+   * @param file  path of the .jsonl file
    */
-  constructor(store, id, file) {
+  constructor(store: SessionStore, id: string, file: string, forkHint: ForkPoint | null = null) {
     this.store = store
     this.id = id
     this.file = file
-    this.events = [] // own events only (a fork's inherited prefix is read from the parent)
-    this.fd = null
-    this.header = null
+    this.forkHint = forkHint
   }
   /**
    * Load the existing events from disk (a torn last line is ignored).
-   *
-   * @returns {Session} this
    */
-  _load() {
+  _load(): this {
     const text = fs.existsSync(this.file) ? fs.readFileSync(this.file, 'utf8') : ''
     for (const line of text.split('\n')) {
       if (!line.trim()) {
         continue
       }
       try {
-        this.events.push(JSON.parse(line))
+        this.events.push(JSON.parse(line) as StoredEvent)
       } catch {
         /* torn last line after a crash: ignore */
       }
@@ -229,56 +243,57 @@ export class Session {
     return this
   }
   /** Sequence number of the newest event (0 when empty). */
-  get lastSeq() {
+  get lastSeq(): number {
     return this.events.at(-1)?.seq ?? 0
   }
   /** `{parent, at}` when this session is a fork, otherwise null. */
-  get fork() {
-    return this.header?.payload?.fork || null
+  get fork(): ForkPoint | null {
+    return asFork(this.header?.payload?.['fork']) ?? this.forkHint
   }
   /** Current title: the newest `meta` event with a title, else the header's, else "New chat". */
-  get title() {
+  get title(): string {
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i]
-      if (e.kind === 'meta' && e.payload?.title) {
-        return e.payload.title
+      const t = e?.kind === 'meta' ? str(e.payload?.['title']) : undefined
+      if (t) {
+        return t
       }
     }
-    return this.header?.payload?.title || 'New chat'
+    return str(this.header?.payload?.['title']) || 'New chat'
   }
   /**
    * A feed: a session plugins write to (event streams, notifications), not a chat. The newest
    * `meta` event with a boolean `feed` decides, else the header's (`create({meta: {feed: true}})`).
    */
-  get feed() {
+  get feed(): boolean {
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i]
-      if (e.kind === 'meta' && typeof e.payload?.feed === 'boolean') {
-        return e.payload.feed
+      const f = e?.kind === 'meta' ? e.payload?.['feed'] : undefined
+      if (typeof f === 'boolean') {
+        return f
       }
     }
-    return this.header?.payload?.feed === true
+    return this.header?.payload?.['feed'] === true
   }
 
   /**
    * Append one event: a single line, written and fsync'd, never rewritten.
-   *
-   * @param {string} kind  e.g. "user_message", "tool_call"
-   * @param {object} [payload]
-   * @param {{actor?: string}} [opts]
-   * @returns {object} the stored event `{seq, ts, session, kind, payload, parent, actor, v}`
    */
-  append(kind, payload = {}, { actor = 'system', origin } = {}) {
+  append(
+    kind: string,
+    payload: object = {},
+    { actor = 'system', origin }: { actor?: string; origin?: string | undefined } = {},
+  ): StoredEvent {
     if (typeof kind !== 'string' || !/^[a-z][\w.:-]{0,47}$/i.test(kind)) {
       throw new Error(`invalid event kind "${kind}"`)
     }
     const prev = this.events.at(-1)
-    const ev = {
+    const ev: StoredEvent = {
       seq: (prev?.seq ?? (this.fork ? this.fork.at : 0)) + 1,
       ts: Date.now() / 1000,
       session: this.id,
       kind,
-      payload,
+      payload: payload as Record<string, unknown>,
       parent: prev?.seq ?? (this.fork ? this.fork.at : null),
       actor,
       // the plugin that wrote it (stamped by the kernel); absent: the kernel wrote it
@@ -313,20 +328,14 @@ export class Session {
   }
   /**
    * Own events after a sequence number, optionally filtered by kind.
-   *
-   * @param {{since?: number, kinds?: string[]}} [opts]
-   * @returns {object[]}
    */
-  read({ since = 0, kinds } = {}) {
+  read({ since = 0, kinds }: { since?: number; kinds?: string[] | undefined } = {}): StoredEvent[] {
     return this.events.filter((e) => e.seq > since && (!kinds || kinds.includes(e.kind)))
   }
   /**
    * Events as seen along this branch: the parent's events up to the fork point, then our own.
-   *
-   * @param {number} [until]  highest sequence number to include
-   * @returns {object[]}
    */
-  readAll(until = Infinity) {
+  readAll(until: number = Infinity): StoredEvent[] {
     const own = this.events.filter((e) => e.seq <= until)
     if (!this.fork) {
       return own
@@ -337,14 +346,12 @@ export class Session {
   }
   /**
    * Newest event of a kind (searching the parent's prefix for forks).
-   *
-   * @param {string} kind
-   * @returns {object | null}
    */
-  latest(kind) {
+  latest(kind: string): StoredEvent | null {
     for (let i = this.events.length - 1; i >= 0; i--) {
-      if (this.events[i].kind === kind) {
-        return this.events[i]
+      const e = this.events[i]
+      if (e?.kind === kind) {
+        return e
       }
     }
     return this.fork
@@ -354,7 +361,7 @@ export class Session {
       : null
   }
   /** Close the file handle (it is reopened by the next append). */
-  close() {
+  close(): void {
     if (this.fd !== null) {
       fs.closeSync(this.fd)
       this.fd = null
@@ -364,14 +371,16 @@ export class Session {
 
 /** All sessions of a kernel. Emits `event` for every appended event of every session. */
 export class SessionStore extends EventEmitter {
+  readonly dir: string
+  readonly sessions = new Map<string, Session>()
+
   /**
-   * @param {{dir: string}} options  directory holding one <id>.jsonl per session
+   * @param options  directory holding one <id>.jsonl per session
    */
-  constructor({ dir }) {
+  constructor({ dir }: { dir: string }) {
     super()
     this.setMaxListeners(0)
     this.dir = dir
-    this.sessions = new Map()
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     for (const f of fs.readdirSync(dir)) {
       const id = f.replace(/\.jsonl$/, '')
@@ -382,11 +391,13 @@ export class SessionStore extends EventEmitter {
   }
   /**
    * Create a session (writes its `session` header event).
-   *
-   * @param {{id?: string, title?: string, meta?: object, actor?: string}} [opts]
-   * @returns {Session}
    */
-  create({ id = newId(), title = 'New chat', meta = {}, actor = 'system' } = {}) {
+  create({
+    id = newId(),
+    title = 'New chat',
+    meta = {},
+    actor = 'system',
+  }: { id?: string; title?: string; meta?: object; actor?: string } = {}): Session {
     if (!ID_RE.test(id)) {
       throw new Error('invalid session id')
     }
@@ -400,22 +411,18 @@ export class SessionStore extends EventEmitter {
   }
   /**
    * Find a session.
-   *
-   * @param {string} id
-   * @returns {Session | null}
    */
-  open(id) {
+  open(id: unknown): Session | null {
     return this.sessions.get(String(id)) || null
   }
   /**
    * Fork = a new file whose header points at (parent, seq). Nothing is copied.
-   *
-   * @param {string} id  parent session
-   * @param {number} at  last parent event to include
-   * @param {{title?: string, actor?: string}} [opts]
-   * @returns {Session}
    */
-  fork(id, at, { title, actor = 'user' } = {}) {
+  fork(
+    id: string,
+    at: number,
+    { title, actor = 'user' }: { title?: string | undefined; actor?: string } = {},
+  ): Session {
     const parent = this.open(id)
     if (!parent) {
       throw new Error('no such session')
@@ -424,10 +431,10 @@ export class SessionStore extends EventEmitter {
     if (!upto.length) {
       throw new Error('fork point is before the first event')
     }
-    const newSeq = upto.at(-1).seq
-    const s = new Session(this, newId(), null)
-    s.file = path.join(this.dir, s.id + '.jsonl')
-    s.header = { payload: { fork: { parent: id, at: newSeq } } } // lets append() number from the fork point
+    const newSeq = upto[upto.length - 1]!.seq
+    const sid = newId()
+    // the fork hint lets append() number the header from the fork point
+    const s = new Session(this, sid, path.join(this.dir, sid + '.jsonl'), { parent: id, at: newSeq })
     this.sessions.set(s.id, s)
     s.append(
       'session',
@@ -438,10 +445,8 @@ export class SessionStore extends EventEmitter {
   }
   /**
    * Summaries of all sessions, newest activity first.
-   *
-   * @returns {{id: string, title: string, created: number, updated: number, lastSeq: number, fork: object|null, feed: boolean}[]}
    */
-  list() {
+  list(): Array<SessionSummary & { feed: boolean }> {
     return [...this.sessions.values()]
       .map((s) => ({
         id: s.id,
@@ -456,11 +461,8 @@ export class SessionStore extends EventEmitter {
   }
   /**
    * Delete a session and its file.
-   *
-   * @param {string} id
-   * @returns {boolean} false when it did not exist
    */
-  delete(id) {
+  delete(id: string): boolean {
     const s = this.open(id)
     if (!s) {
       return false
@@ -472,17 +474,14 @@ export class SessionStore extends EventEmitter {
   }
 
   /** Folder of archived session logs (`<dir>/archive`; not loaded, not listed). */
-  get archiveDir() {
+  get archiveDir(): string {
     return path.join(this.dir, 'archive')
   }
 
   /**
    * Archive a session: move its log to `archive/` and drop it from the live sessions.
-   *
-   * @param {string} id
-   * @returns {boolean} false when it did not exist
    */
-  archive(id) {
+  archive(id: string): boolean {
     const s = this.open(id)
     if (!s) {
       return false
@@ -496,17 +495,16 @@ export class SessionStore extends EventEmitter {
 
   /**
    * Archived sessions, newest activity first (read from disk on each call).
-   *
-   * @returns {{id: string, title: string, created: number, updated: number, lastSeq: number, fork: object|null}[]}
    */
-  listArchived() {
-    let files = []
+  listArchived(): SessionSummary[] {
+    let files: string[] = []
     try {
       files = fs.readdirSync(this.archiveDir)
     } catch {
+      // ignore: no archive folder yet (or unreadable): nothing archived to list
       return []
     }
-    const out = []
+    const out: SessionSummary[] = []
     for (const f of files) {
       const id = f.replace(/\.jsonl$/, '')
       if (!f.endsWith('.jsonl') || !ID_RE.test(id)) {
@@ -532,11 +530,9 @@ export class SessionStore extends EventEmitter {
   /**
    * Move an archived session back to the live sessions.
    *
-   * @param {string} id
-   * @returns {Session}
    * @throws {Error} unknown id, or a live session with that id exists
    */
-  unarchive(id) {
+  unarchive(id: string): Session {
     if (!ID_RE.test(id)) {
       throw new Error('invalid session id')
     }
@@ -556,22 +552,19 @@ export class SessionStore extends EventEmitter {
 
   /**
    * The fork header of an archived session (null when not a fork), without loading it.
-   *
-   * @param {string} id
-   * @returns {{parent: string, at: number}|null}
    */
-  archivedFork(id) {
+  archivedFork(id: string): ForkPoint | null {
+    if (!ID_RE.test(id)) {
+      throw new Error('invalid session id')
+    }
     const s = new Session(this, id, path.join(this.archiveDir, `${id}.jsonl`))._load()
     return s.fork
   }
 
   /**
    * Delete an archived session's log.
-   *
-   * @param {string} id
-   * @returns {boolean} false when it did not exist
    */
-  deleteArchived(id) {
+  deleteArchived(id: string): boolean {
     if (!ID_RE.test(id)) {
       return false
     }

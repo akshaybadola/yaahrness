@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Daily budgets per resource (LLM tokens recorded here; VM hours etc. recorded by other plugins through the budget service) and per-plugin approval modes (allow_all / always_ask), enforced as a dispatcher policy.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "provides": {
     "budget": "1.0.0",
     "approval-modes": "1.0.0"

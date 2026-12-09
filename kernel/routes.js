@@ -13,16 +13,16 @@ import {
   refusedMount,
   expandHome,
   requireLevel,
-} from './confine.js'
+} from './confine.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { compileRoute } from './router.js'
-import { declared } from './caps.js'
-import { ID_RE, SHA_RE } from './log.js'
+import { declared } from './caps.ts'
+import { ID_RE, SHA_RE } from './log.ts'
 import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.js'
 import { readConfig, writeConfig } from './configfile.js'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.js'
-import { KERNEL_VERSION, runtimeOf } from './plugins.js'
+import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
 import {
   applyValues,
   checkSchema,

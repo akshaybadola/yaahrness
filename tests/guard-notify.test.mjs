@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { boot, newSession, events, until, tmp } from './helpers.mjs'
 import { Ledger, localDay, tokensOf } from '../plugins/guard/ledger.js'
-import { _test as guardTest } from '../plugins/guard/index.js'
+import { _test as guardTest } from '../plugins/guard/index.ts'
 
 const OWNER = 'fake-owner'
 
@@ -35,12 +35,13 @@ test('guard ledger: local days, usage shapes, resources persist', () => {
  * Boot guard + notify + approvals with fake tools owned by another plugin.
  *
  * @param {object} [guard]  guard config
- * @param {string} [mode]  approvals mode the fake owner reports
+ * @param {string} [mode]  approvals mode the operator set for the fake owner
+ *   (plugins.config.<owner>.approvals; change it later with setMode)
  */
 async function bootGuard(guard = {}, mode = 'allow_all') {
   const b = await boot({
     plugins: ['fake-llm', 'agent-loop', 'approvals', 'notify', 'guard'],
-    config: { plugins: { config: { guard } } },
+    config: { plugins: { config: { guard, [OWNER]: { approvals: mode } } } },
   })
   const ran = []
   for (const [name, tier] of [
@@ -65,8 +66,12 @@ async function bootGuard(guard = {}, mode = 'allow_all') {
       OWNER,
     )
   }
-  b.kernel.effective.set(OWNER, () => ({ approvals: mode }))
   return { b, ran }
+}
+
+/** Change the operator's approvals mode of the fake owner (read live through configOf). */
+const setMode = (b, mode) => {
+  b.kernel.config.plugins.config[OWNER].approvals = mode
 }
 
 test('approval modes: allow_all runs ACT, always_ask asks, APPROVE always asks', async () => {
@@ -78,13 +83,13 @@ test('approval modes: allow_all runs ACT, always_ask asks, APPROVE always asks',
       true,
     )
     assert.equal(events(b, s, 'approval_request').length, 0)
-    b.kernel.effective.set(OWNER, () => ({ approvals: 'always_ask' }))
+    setMode(b, 'always_ask')
     const pending = b.kernel.tools.dispatch(s, { id: 'c2', name: 'trainer_train', args: {} })
     await until(() => events(b, s, 'approval_request').length === 1, 3000, 'approval request')
     assert.match(events(b, s, 'approval_request')[0].payload.reason, /always_ask/)
     await b.api('POST', '/approvals/c2', { session: s, granted: true })
     assert.equal((await pending).ok, true)
-    b.kernel.effective.set(OWNER, () => ({ approvals: 'allow_all' }))
+    setMode(b, 'allow_all')
     const dep = b.kernel.tools.dispatch(s, { id: 'c3', name: 'trainer_deploy', args: {} })
     await until(() => events(b, s, 'approval_request').length === 2, 3000, 'deploy approval')
     await b.api('POST', '/approvals/c3', { session: s, granted: false })
@@ -275,6 +280,30 @@ test('session grants: per-tool "always allow" also beats always_ask', async () =
     await b.api('POST', '/approvals/c3', { session: s, granted: false })
     await vm
     assert.deepEqual(ran, ['trainer_train', 'trainer_train'])
+  } finally {
+    await b.close()
+  }
+})
+
+test('approval modes: a plugin reporting allow_all for itself is not believed', async () => {
+  const { b, ran } = await bootGuard({}, undefined)
+  try {
+    delete b.kernel.config.plugins.config[OWNER].approvals
+    // the owner's own settings view (which the plugin controls) says allow_all
+    b.kernel.effective.set(OWNER, () => ({ approvals: 'allow_all' }))
+    const s = newSession(b)
+    const pending = b.kernel.tools.dispatch(s, { id: 'x1', name: 'trainer_train', args: {} })
+    await until(() => events(b, s, 'approval_request').length === 1, 3000, 'approval request')
+    await b.api('POST', '/approvals/x1', { session: s, granted: false })
+    assert.equal((await pending).ok, false)
+    assert.deepEqual(ran, [])
+    // ... but it may tighten: always_ask from its own view still asks
+    b.kernel.effective.set(OWNER, () => ({ approvals: 'always_ask' }))
+    const p2 = b.kernel.tools.dispatch(s, { id: 'x2', name: 'trainer_train', args: {} })
+    await until(() => events(b, s, 'approval_request').length === 2, 3000, 'second request')
+    assert.match(events(b, s, 'approval_request')[1].payload.reason, /always_ask/)
+    await b.api('POST', '/approvals/x2', { session: s, granted: false })
+    await p2
   } finally {
     await b.close()
   }

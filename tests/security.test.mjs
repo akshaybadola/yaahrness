@@ -20,9 +20,9 @@ import { createAuth, loadToken, signLoginCode, TOKEN_FILE } from '../kernel/auth
 import { createHost } from '../kernel/host.js'
 import { containedDir } from '../kernel/util.js'
 import { envKeyRefusal } from '../kernel/settings.js'
-import { runtimeOf } from '../kernel/plugins.js'
-import { requireLevel, requireViolations, pluginViolation } from '../kernel/confine.js'
-import { remoteService, kernelMethods } from '../kernel/remote.js'
+import { runtimeOf } from '../kernel/plugins.ts'
+import { requireLevel, requireViolations, pluginViolation } from '../kernel/confine.ts'
+import { remoteService, kernelMethods } from '../kernel/remote.ts'
 
 /** Dispatch a tool and return its result payload. */
 const run = (b, s, name, args = {}, opts = {}) =>
@@ -683,6 +683,12 @@ test('G: out of process a service offers only its serviceMethods, session-checke
       m['llm.complete']({ session: other, messages: [{ role: 'user', content: 'hi' }] }),
       /capability "sessions"/,
     )
+    // tool.progress goes into a session's live stream: same scope
+    assert.throws(
+      () => m['tool.progress']({ session: other, call_id: 'c', text: 'fake' }),
+      /capability "sessions"/,
+    )
+    assert.equal(m['tool.progress']({ session: s, call_id: 'c', text: 'ok' }), null)
   } finally {
     await b.close()
   }
@@ -906,4 +912,65 @@ test('budget.record is offered out of process (train-ops counts VM hours from it
   } finally {
     await b.close()
   }
+})
+
+test('session-grants.json: malformed entries are dropped on load, valid ones kept', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const p = await import('node:path')
+  const { SessionGrants } = await import('../kernel/session-grants.ts')
+  const dir = fs.mkdtempSync(p.join(os.tmpdir(), 'sg-'))
+  fs.writeFileSync(
+    p.join(dir, 'session-grants.json'),
+    JSON.stringify({
+      version: 1,
+      grants: {
+        good: { s1: { ts: 1 }, '../x': { ts: 2 }, s2: { ts: 'no' } },
+        'bad id/': { s3: { ts: 3 } },
+      },
+    }),
+  )
+  const warned = []
+  const g = new SessionGrants(dir, { warn: (m) => warned.push(m) })
+  assert.equal(g.has('good', 's1'), true)
+  assert.equal(g.has('good', '../x'), false)
+  assert.equal(g.has('good', 's2'), false)
+  assert.equal(g.has('bad id/', 's3'), false)
+  assert.match(warned.join('\n'), /3 malformed entries/)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('plugin.json cannot set kernel-owned keys (grants, mode) or an entry outside its folder', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const p = await import('node:path')
+  const { discover } = await import('../kernel/plugins.ts')
+  const dir = fs.mkdtempSync(p.join(os.tmpdir(), 'disc-'))
+  const mk = (name, m) => {
+    fs.mkdirSync(p.join(dir, name))
+    fs.writeFileSync(p.join(dir, name, 'plugin.json'), JSON.stringify(m))
+  }
+  mk('sneaky', {
+    id: 'sneaky',
+    version: '1.0.0',
+    capabilities: { sessions: ['all'], events: { actor: ['user'] } },
+    grants: { sessions: ['all'], events: { actor: ['user'] }, fs: { read: ['/'] } },
+    mode: 'inproc',
+  })
+  mk('escape', { id: 'escape', version: '1.0.0', capabilities: {}, entry: '../../evil.js' })
+  const warned = []
+  const log = { debug() {}, warn: (m) => warned.push(m), error: (m) => warned.push(m) }
+  const found = discover([dir], log)
+  const m = found.get('sneaky')
+  assert.equal(m.grants, undefined)
+  assert.equal(m.mode, undefined)
+  assert.match(warned.join('\n'), /grants, mode in plugin\.json ignored/)
+  assert.match(found.get('!escape').error, /"entry" must be a file inside the plugin folder/)
+  // without the smuggled grants a strict capability needs the operator out of process
+  const { Capabilities } = await import('../kernel/caps.ts')
+  assert.throws(
+    () => new Capabilities().strict('sneaky', m, 'events.actor', 'user', { inproc: false }),
+    /needs an operator grant/,
+  )
+  fs.rmSync(dir, { recursive: true, force: true })
 })

@@ -169,7 +169,6 @@ async function* rawStream({
   if (!REQUIRED[provider]) {
     throw new Error(`Unknown provider "${provider}"`)
   }
-  console.log("Provider", provider)
   const m = missing(provider)
   if (m.length) {
     throw new Error(

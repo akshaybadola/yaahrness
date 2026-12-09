@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createLogger } from '../kernel/logger.js'
-import { discover } from '../kernel/plugins.js'
+import { discover } from '../kernel/plugins.ts'
 import { boot, tmp } from './helpers.mjs'
 
 /** A logger that records (level, text) pairs instead of writing anywhere. */

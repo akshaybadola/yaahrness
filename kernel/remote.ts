@@ -14,7 +14,49 @@
  *    "params":{"name":"notify","method":"addSender","args":[{"$fn":"py:1"}]}}
  */
 import crypto from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { readJson, sendJson } from './util.js'
+import type { Peer } from './rpc.ts'
+import type { BlobWriter } from './log.ts'
+import type { CapManifest } from './caps.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** A plugin's `k` object (kernel/index.js api(); JS for now, so loosely typed). */
+type K = any
+/** Request params from a plugin process: untrusted, checked field by field. */
+type Params = Record<string, any>
+
+/** The kernel parts this module uses. */
+export interface RemoteKernel {
+  caps: {
+    gate(id: string, manifest: CapManifest, cap: string, value?: string): void
+    allows(manifest: CapManifest, cap: string, value?: string): boolean | null
+  }
+  blobs: {
+    put(data: Buffer | string): string
+    writer(opts: { maxBytes?: number }): BlobWriter
+    has(sha: string): boolean
+    get(sha: string): Buffer
+  }
+  services: { get(name: string): { plugin?: string; impl?: any } | undefined }
+  plugins: { get(id: string): { manifest?: { serviceMethods?: Record<string, unknown> } } | undefined }
+  store: { open(id: string): { append(kind: string, payload: object, opts?: { actor?: string }): { seq: number } } | null }
+  config: { plugins?: { blobs?: { maxBytes?: unknown } } }
+  logger: { scope(id: string): { debug(m: string, f?: object): void; warn(m: string): void } }
+  stoppers: Array<() => unknown>
+  remoteProcs?: Map<string, { proc: { kill(): unknown }; plugin: string }>
+  remoteProcsStopper?: boolean
+  checkSession(pluginId: string, manifest: CapManifest, session: string): void
+  emit(session: string, type: string, data: unknown): void
+}
+
+/** The plugin a request comes from. */
+export interface Caller {
+  id: string
+  k: K
+  manifest: CapManifest
+  config: Record<string, any>
+}
 
 /** Largest blob one `blobs.put` may carry (bigger ones: blobs.begin / write / commit). */
 export const BLOB_PUT_MAX = 16 << 20
@@ -24,7 +66,7 @@ export const BLOB_MAX = 512 << 20
 const UPLOAD_IDLE_MS = 10 * 60_000
 
 /** `k` paths a remote plugin may call with `k.call`. */
-export const REMOTE_PATHS = new Set([
+export const REMOTE_PATHS: ReadonlySet<string> = new Set([
   'log.append',
   'log.read',
   'log.readAll',
@@ -57,7 +99,7 @@ export const REMOTE_PATHS = new Set([
 ])
 
 /** Plain view of a tool spec handed to a remote policy. */
-const specView = (s) => ({
+const specView = (s: Params) => ({
   name: s.name,
   tier: s.tier,
   owner: s.owner,
@@ -68,14 +110,8 @@ const specView = (s) => ({
 /**
  * Wrap the arguments of a few `k` calls whose callbacks receive kernel objects (tool ctx, policy
  * args, HTTP req/res, settings snapshots) so only plain data crosses the process boundary.
- *
- * @param {string} path
- * @param {any[]} args  decoded args (remote functions are async callbacks)
- * @param {object} peer  the rpc Peer of the plugin process/host
- * @param {string} pluginId
- * @returns {any[]}
  */
-function adapt(path, args, peer, pluginId) {
+function adapt(path: string, args: any[], peer: Peer, pluginId: string): any[] {
   if (path === 'tools.register') {
     const spec = args[0] || {}
     const run = spec.run
@@ -83,7 +119,7 @@ function adapt(path, args, peer, pluginId) {
       {
         ...spec,
         /** Run the remote tool; aborts are forwarded as `tool.cancel`. */
-        run: async (a, ctx) => {
+        run: async (a: unknown, ctx: { callId: string; session: string; actor: string; signal?: AbortSignal }) => {
           /** Forward the abort to the remote plugin. */
           const onAbort = () =>
             peer.notify('tool.cancel', {
@@ -108,7 +144,7 @@ function adapt(path, args, peer, pluginId) {
       {
         ...p,
         /** Ask the remote policy with plain data only. */
-        check: (a) =>
+        check: (a: Params) =>
           check({ session: a.session, call: a.call, spec: specView(a.spec), actor: a.actor }),
       },
     ]
@@ -119,8 +155,8 @@ function adapt(path, args, peer, pluginId) {
       method,
       p,
       /** Forward the request as plain data and write the remote handler's reply. */
-      async (req, res, ctx) => {
-        const hasBody = !['GET', 'HEAD'].includes(req.method)
+      async (req: IncomingMessage, res: ServerResponse, ctx: { params: Record<string, string>; query: URLSearchParams }) => {
+        const hasBody = !['GET', 'HEAD'].includes(req.method ?? '')
         const out =
           (await handler({
             method: req.method,
@@ -151,13 +187,12 @@ function adapt(path, args, peer, pluginId) {
 
 /**
  * Sanitise results that would otherwise hand a remote plugin live kernel objects.
- *
- * @param {string} path
- * @param {any} v
- * @param {{kernel: object, pluginId: string}} ctx
- * @returns {any}
  */
-function plain(path, v, ctx) {
+function plain(
+  path: string,
+  v: any,
+  ctx: { kernel: RemoteKernel; pluginId: string; caller: Caller; args: any[] },
+): any {
   if (path === 'log.create' || path === 'log.fork') {
     return v ? { id: v.id, title: v.title, parent: v.parent ?? null } : null
   }
@@ -183,30 +218,30 @@ function plain(path, v, ctx) {
  *   `session`: where the call's session id is: an argument index, or "<index>.<field>" for a
  *   field of an object argument. A missing value (an optional session) is not checked.
  *
- * @param {object} kernel
- * @param {{id: string, manifest: object}} caller  the calling plugin
- * @param {string} name  service name
- * @param {object} impl  the service implementation
- * @returns {object}  the listed methods, wrapped
  * @throws {Error} when the provider lists no methods for out-of-process callers
  */
-export function remoteService(kernel, caller, name, impl) {
+export function remoteService(
+  kernel: RemoteKernel,
+  caller: Pick<Caller, 'id' | 'manifest'>,
+  name: string,
+  impl: any,
+): Record<string, (...args: any[]) => unknown> {
   const provider = kernel.services.get(name)?.plugin
-  const methods = kernel.plugins.get(provider)?.manifest?.serviceMethods?.[name]
+  const methods = provider ? kernel.plugins.get(provider)?.manifest?.serviceMethods?.[name] : undefined
   if (!methods || typeof methods !== 'object') {
     throw new Error(
       `service "${name}" offers no methods to out-of-process plugins ` +
         `(serviceMethods.${name} in the plugin.json of ${provider || 'its provider'})`,
     )
   }
-  const out = {}
-  for (const [method, rule] of Object.entries(methods)) {
-    if (typeof impl[method] !== 'function') {
+  const out: Record<string, (...args: any[]) => unknown> = {}
+  for (const [method, rule] of Object.entries(methods as Record<string, { session?: unknown } | null>)) {
+    if (typeof impl?.[method] !== 'function') {
       continue
     }
     const at = rule?.session
     const [index, field] = at === undefined || at === null ? [] : String(at).split('.')
-    out[method] = (...args) => {
+    out[method] = (...args: any[]) => {
       if (index !== undefined) {
         const a = args[Number(index)]
         const session = field ? a?.[field] : a
@@ -232,13 +267,9 @@ export function remoteService(kernel, caller, name, impl) {
  * Output callbacks are called in order and not awaited (no backpressure: meant for interactive
  * traffic such as a language kernel). The process is killed when the kernel stops, or when a
  * callback fails because the plugin's connection is gone.
- *
- * @param {object} svc  the service implementation
- * @param {{kernel: object, pluginId: string}} ctx
- * @returns {object}
  */
-export function withRemoteSpawn(svc, { kernel, pluginId }) {
-  const out = {}
+export function withRemoteSpawn(svc: any, { kernel, pluginId }: { kernel: RemoteKernel; pluginId: string }): any {
+  const out: Record<string, any> = {}
   for (let o = svc; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const key of Object.getOwnPropertyNames(o)) {
       if (key !== 'constructor' && !(key in out)) {
@@ -247,7 +278,7 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
       }
     }
   }
-  const procs = (kernel.remoteProcs ||= new Map())
+  const procs = (kernel.remoteProcs ||= new Map<string, { proc: { kill(): unknown }; plugin: string }>())
   if (!kernel.remoteProcsStopper) {
     kernel.remoteProcsStopper = true
     kernel.stoppers.push(() => {
@@ -265,7 +296,7 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
    * fails because the plugin is gone.
    */
   if (typeof svc.pty === 'function') {
-    out.pty = async (session, o = {}) => {
+    out.pty = async (session: string, o: Params = {}) => {
       const { onData, onExit, ...opts } = o || {}
       const term = await svc.pty(session, opts)
       const id = `${pluginId}:pty-${crypto.randomBytes(4).toString('hex')}`
@@ -273,9 +304,9 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
       const log = kernel.logger.scope(pluginId)
       log.debug('remote pty', { id, session, argv: (opts.argv || []).join(' ') })
       /** Forward a callback; a failure means the plugin is gone, so the terminal goes too. */
-      const fire = (fn, ...a) => {
+      const fire = (fn: unknown, ...a: unknown[]) => {
         if (typeof fn === 'function') {
-          Promise.resolve(fn(...a)).catch((e) => {
+          Promise.resolve(fn(...a)).catch((e: Error) => {
             if (procs.has(id)) {
               log.warn(`terminal ${id} killed: its plugin stopped answering (${e.message})`)
               procs.delete(id)
@@ -284,20 +315,20 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
           })
         }
       }
-      term.onData((d) => fire(onData, d))
-      term.onExit((code) => {
+      term.onData((d: unknown) => fire(onData, d))
+      term.onExit((code: unknown) => {
         procs.delete(id)
         fire(onExit, code ?? null)
       })
       return {
         id,
         /** Write keystrokes / pasted text. */
-        write: async (data) => {
+        write: async (data: unknown) => {
           await term.write(data)
           return null
         },
         /** Change the terminal size. */
-        resize: async (cols, rows) => {
+        resize: async (cols: number, rows: number) => {
           await term.resize(cols, rows)
           return null
         },
@@ -311,7 +342,7 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
     }
   }
   /** Spawn for a remote caller: callbacks in, a small handle out. */
-  out.spawn = async (session, argv, o = {}) => {
+  out.spawn = async (session: string, argv: string[], o: Params = {}) => {
     const { onStdout, onStderr, onExit, ...opts } = o || {}
     if (typeof svc.spawn !== 'function') {
       throw new Error('this sandbox backend has no spawn (it cannot keep a process running)')
@@ -322,9 +353,9 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
     const log = kernel.logger.scope(pluginId)
     log.debug('remote spawn', { id, session, argv: argv.join(' ') })
     /** Forward a callback; a failure means the plugin is gone, so the process goes too. */
-    const fire = (fn, ...a) => {
+    const fire = (fn: unknown, ...a: unknown[]) => {
       if (typeof fn === 'function') {
-        Promise.resolve(fn(...a)).catch((e) => {
+        Promise.resolve(fn(...a)).catch((e: Error) => {
           if (procs.has(id)) {
             log.warn(`spawned process ${id} killed: its plugin stopped answering (${e.message})`)
             procs.delete(id)
@@ -333,18 +364,18 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
         })
       }
     }
-    proc.stdout?.on('data', (d) => fire(onStdout, d))
-    proc.stderr?.on('data', (d) => fire(onStderr, d))
-    Promise.resolve(proc.exited).then((code) => {
+    proc.stdout?.on('data', (d: Buffer) => fire(onStdout, d))
+    proc.stderr?.on('data', (d: Buffer) => fire(onStderr, d))
+    Promise.resolve(proc.exited).then((code: unknown) => {
       procs.delete(id)
       fire(onExit, code ?? null)
     })
     return {
       id,
       /** Write to the process's stdin (string or bytes). */
-      write: (data) =>
+      write: (data: string | Buffer) =>
         new Promise((resolve, reject) =>
-          proc.stdin.write(data, (e) => (e ? reject(e) : resolve(null))),
+          proc.stdin.write(data, (e: Error | null | undefined) => (e ? reject(e) : resolve(null))),
         ),
       /** Close its stdin. */
       end: () => {
@@ -364,35 +395,47 @@ export function withRemoteSpawn(svc, { kernel, pluginId }) {
 /**
  * Request handlers for one remote connection.
  *
- * @param {{kernel: object, resolve: (params: object) => {id: string, k: object, manifest: object, config: object}}} opts
- *   `resolve` maps a request to the plugin it comes from (process plugins: always the same one;
- *   plugin hosts: `params.plugin`).
- * @returns {object} method name -> handler `(params, peer) => result`
+ * `resolve` maps a request to the plugin it comes from (process plugins: always the same one;
+ * plugin hosts: `params.plugin`).
  */
-export function kernelMethods({ kernel, resolve }) {
+export function kernelMethods({
+  kernel,
+  resolve,
+}: {
+  kernel: RemoteKernel
+  resolve: (params: Params) => Caller
+}): Record<string, (p: Params, peer: Peer) => unknown> {
   /** Throw when a request parameter is missing. */
-  const need = (p, key) => {
+  const need = (p: Params, key: string) => {
     if (p?.[key] === undefined) {
       throw new Error(`missing "${key}"`)
     }
   }
+  /** A string parameter (session ids, kinds, names): anything else is refused. */
+  const str = (p: Params, key: string): string => {
+    const v = p?.[key]
+    if (typeof v !== 'string' || !v) {
+      throw new Error(`"${key}" must be a non-empty string`)
+    }
+    return v
+  }
   /** Open streamed uploads of this connection: id -> {writer, plugin, ts}. */
-  const uploads = new Map()
+  const uploads = new Map<string, { writer: BlobWriter; plugin: string; ts: number }>()
   /** Check capability "blobs" for the calling plugin and return it. */
-  const blobCaller = (p) => {
+  const blobCaller = (p: Params) => {
     const r = resolve(p)
     kernel.caps.gate(r.id, r.manifest, 'blobs')
     return r
   }
   /** Decode a base64 chunk (plain strings are rejected: binary must not be mangled). */
-  const b64 = (p) => {
+  const b64 = (p: Params) => {
     if (typeof p?.base64 !== 'string') {
       throw new Error('missing "base64"')
     }
     return Buffer.from(p.base64, 'base64')
   }
   /** The open upload `p.upload` of the calling plugin. */
-  const upload = (p, id) => {
+  const upload = (p: Params, id: string) => {
     const u = uploads.get(String(p?.upload))
     if (!u || u.plugin !== id) {
       throw new Error(`no open upload "${p?.upload}"`)
@@ -477,10 +520,11 @@ export function kernelMethods({ kernel, resolve }) {
         throw new Error(`k.${p.path} is not available to remote plugins`)
       }
       const parts = p.path.split('.')
-      const owner = parts.slice(0, -1).reduce((o, key) => o[key], k)
-      const fn = owner[parts.at(-1)]
-      return Promise.resolve(fn(...adapt(p.path, p.args || [], peer, id))).then((v) =>
-        plain(p.path, v, { kernel, pluginId: id, caller: resolve(p), args: p.args || [] }),
+      const owner = parts.slice(0, -1).reduce((o: any, key: string) => o[key], k)
+      const fn = owner[parts[parts.length - 1] as string]
+      const args = Array.isArray(p.args) ? p.args : []
+      return Promise.resolve(fn(...adapt(p.path, args, peer, id))).then((v) =>
+        plain(p.path, v, { kernel, pluginId: id, caller: resolve(p), args }),
       )
     },
     /** Call a method of a service the plugin may use: `{name, method, args}`. */
@@ -500,11 +544,15 @@ export function kernelMethods({ kernel, resolve }) {
         // a process cannot cross the pipe: callbacks and a handle instead (withRemoteSpawn)
         impl = withRemoteSpawn(impl, { kernel, pluginId: r.id })
       }
-      return impl[p.method](...(p.args || []))
+      return impl[p.method]!(...(Array.isArray(p.args) ? p.args : []))
     },
     /** Progress line of a running tool call (shown live, not logged). */
     'tool.progress': (p) => {
-      kernel.emit(p.session, 'progress', {
+      // into a session the plugin reaches (its tool runs there), not any session's live stream
+      const r = resolve(p)
+      const session = str(p, 'session')
+      kernel.checkSession(r.id, r.manifest, session)
+      kernel.emit(session, 'progress', {
         call_id: p.call_id,
         stream: p.stream || 'stdout',
         text: String(p.text ?? ''),
@@ -515,7 +563,9 @@ export function kernelMethods({ kernel, resolve }) {
     /** A log line from the plugin. */
     log: (p) => {
       const logger = resolve(p).k.logger
-      const level = ['debug', 'info', 'warn', 'error'].includes(p?.level) ? p.level : 'info'
+      const level: 'debug' | 'info' | 'warn' | 'error' = ['debug', 'info', 'warn', 'error'].includes(p?.level)
+        ? p.level
+        : 'info'
       logger[level](String(p?.message ?? ''), ...(p?.fields ? [p.fields] : []))
       return null
     },
@@ -557,13 +607,13 @@ const LLM_TIMEOUT_MS = 300_000
  * Example params: {session, messages:[{role:'user', content:'…'}], purpose:'judge', model?, provider?}
  * Defaults for provider/model/temperature/effort come from the plugin config key `llm`.
  *
- * @param {object} kernel
- * @param {{id: string, k: object, manifest: object, config: object}} r  the calling plugin
- * @param {object} p  request params
- * @returns {Promise<{content: string, usage: object, seq: number}>}
  * @throws {Error} without capability "llm", without an "llm" service, or on an upstream error
  */
-export async function llmComplete(kernel, r, p) {
+export async function llmComplete(
+  kernel: RemoteKernel,
+  r: Caller,
+  p: Params,
+): Promise<{ content: string; usage: unknown; seq: number }> {
   const { manifest, config } = r
   if (!kernel.caps.allows(manifest, 'llm')) {
     throw new Error('permission "llm" is not granted in plugin.json (capability "llm")')
@@ -588,7 +638,7 @@ export async function llmComplete(kernel, r, p) {
   const purpose = String(p.purpose || '').slice(0, 80)
   const signal = AbortSignal.timeout(Number(d.timeoutMs) || LLM_TIMEOUT_MS)
   let content = ''
-  let usage = null
+  let usage: unknown = null
   const s = kernel.store.open(p.session)
   if (!s) {
     throw new Error(`no such session "${p.session}"`)
@@ -602,7 +652,7 @@ export async function llmComplete(kernel, r, p) {
       content += delta.content || ''
     }
   } catch (e) {
-    s.append('llm_call', { purpose, request, error: e.message }, { actor: r.id })
+    s.append('llm_call', { purpose, request, error: (e as Error).message }, { actor: r.id })
     throw e
   }
   const ev = s.append(

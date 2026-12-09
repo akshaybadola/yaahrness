@@ -11,8 +11,8 @@ import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Peer, lines } from './rpc.js'
-import { kernelMethods } from './remote.js'
+import { Peer, lines } from './rpc.ts'
+import { kernelMethods } from './remote.ts'
 import { pluginEnv } from './sandboxenv.js'
 import {
   confinement,
@@ -22,7 +22,7 @@ import {
   refusedMount,
   interpreterMounts,
   commandRoots,
-} from './confine.js'
+} from './confine.ts'
 
 /** The Python SDK shipped with the kernel (put on PYTHONPATH of every process plugin). */
 const PY_SDK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdk', 'python')

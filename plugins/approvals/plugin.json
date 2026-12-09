@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Approval policy: ACT-tier tools need a click when the session's tool mode is 'ask' (with per-session 'always allow'). APPROVE-tier tools are enforced by the kernel itself.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "settings": {
     "fields": [
       {

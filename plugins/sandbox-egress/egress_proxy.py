@@ -149,13 +149,31 @@ def parse_hostport(s, default_port):
     return host, int(port) if port else default_port
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def is_public(addr):
+    """Global address, also after unwrapping IPv6 forms that carry an IPv4 address
+    (mapped, NAT64 64:ff9b::/96, 6to4, IPv4-compatible ::a.b.c.d): each must be global."""
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is None and ip in _NAT64:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is None and int(ip) >> 32 == 0 and int(ip) > 1:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None and not inner.is_global:
+            return False
+    return ip.is_global
+
+
 async def resolve(host, port, allow_private):
     """Resolve host; drop non-global addresses unless allow_private. Returns a list of IPs."""
     infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addrs = list(dict.fromkeys(info[4][0] for info in infos))
     if allow_private:
         return addrs
-    return [a for a in addrs if ipaddress.ip_address(a.split("%", 1)[0]).is_global]
+    return [a for a in addrs if is_public(a)]
 
 
 async def open_any(addrs, port):

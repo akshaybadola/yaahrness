@@ -29,13 +29,55 @@ import { newRecord } from './router.js'
 import { startProcessPlugin } from './procplugin.js'
 import { env } from './util.js'
 import { depGraph, serviceNames } from './deps.js'
-import { mergeCaps } from './caps.js'
-import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.js'
+import { mergeCaps } from './caps.ts'
+import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
 import { describeError } from './errors.js'
 import { redact } from './logger.js'
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** The kernel object (kernel/index.js, still JS): orchestration code here touches most of it. */
+type Kernel = any
+
+/** A discovered plugin manifest (plugin.json plus what discover fills in). */
+export interface Manifest {
+  id: string
+  version?: string
+  runtime: string
+  entry: string
+  dir: string
+  command?: string[]
+  default?: boolean
+  capabilities?: Record<string, unknown> | undefined
+  /** set by the kernel only: operator grants (never read from plugin.json) */
+  grants?: Record<string, unknown>
+  /** set by the kernel only */
+  mode?: string
+  modeError?: string
+  [k: string]: unknown
+}
+
+interface Logger {
+  debug(msg: string, fields?: object): void
+  info(msg: string, fields?: object): void
+  warn(msg: string, fields?: object): void
+  error(msg: string, fields?: unknown): void
+}
+
+/**
+ * Manifest keys only the kernel sets. Read from plugin.json they would let a plugin grant itself
+ * what needs the operator (`grants`: session reach, strict capabilities, auto-approved mounts) or
+ * claim a runtime (`mode`): they are dropped with a warning.
+ */
+export const KERNEL_KEYS: readonly string[] = ['grants', 'mode', 'modeError', 'confinement', 'error']
+
+/** Is `entry` a file inside `dir` (no "..", no absolute path)? */
+function inside(dir: string, entry: string): boolean {
+  const abs = path.resolve(dir, entry)
+  return abs.startsWith(path.resolve(dir) + path.sep)
+}
+
 /** The kernel's own version (package.json), matched against manifests' `engines.harness`. */
-export const KERNEL_VERSION = JSON.parse(
+export const KERNEL_VERSION: string = JSON.parse(
   fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 ).version
 
@@ -47,18 +89,15 @@ const IGNORED = /^(\.|node_modules$|__pycache__$|dist$)/
 /**
  * A hint for a folder without plugin.json: where plugins one or two levels down are, so the user
  * can point pluginDirs at the right folder (e.g. a repo whose plugins live in <repo>/plugins).
- *
- * @param {string} folder
- * @returns {string}  "" or "; it has plugins in X: add that folder to pluginDirs instead"
  */
-function nestedHint(folder) {
-  const parents = new Set()
-  const look = (dir, depth) => {
-    let ents = []
+function nestedHint(folder: string): string {
+  const parents = new Set<string>()
+  const look = (dir: string, depth: number) => {
+    let ents: fs.Dirent[] = []
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true })
     } catch {
-      return
+      return // ignore: an unreadable folder just gives no hint
     }
     for (const e of ents) {
       if (!e.isDirectory() || IGNORED.test(e.name)) {
@@ -82,22 +121,22 @@ function nestedHint(folder) {
 /**
  * Scan plugin directories for folders containing plugin.json.
  * Broken manifests are returned under a "!<folder>" key so they can be shown as failed.
- *
- * @param {string[]} dirs
- * @param {object} [log]  logger (warn: folders that are not plugins; error: broken manifests)
- * @param {{optional?: string[]}} [o]  dirs that may be missing without a warning (the default one)
- * @returns {Map<string, object>} id -> manifest (with runtime, entry and dir filled in)
  */
-export function discover(dirs, log = null, { optional = [] } = {}) {
-  const found = new Map()
+export function discover(
+  dirs: string[],
+  log: Logger | null = null,
+  { optional = [] }: { optional?: string[] } = {},
+): Map<string, Manifest | { id: string; error: string }> {
+  const found = new Map<string, Manifest | { id: string; error: string }>()
   for (const dir of dirs) {
-    let ents = []
+    let ents: fs.Dirent[] = []
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true })
     } catch (e) {
-      const quiet = e.code === 'ENOENT' && optional.includes(dir)
+      const err = e as NodeJS.ErrnoException
+      const quiet = err.code === 'ENOENT' && optional.includes(dir)
       log?.[quiet ? 'debug' : 'warn'](
-        `plugin dir skipped: cannot read ${dir} (${e.code || e.message})`,
+        `plugin dir skipped: cannot read ${dir} (${err.code || err.message})`,
       )
       continue
     }
@@ -127,6 +166,16 @@ export function discover(dirs, log = null, { optional = [] } = {}) {
         if ((m.runtime || 'node') === 'process' && !Array.isArray(m.command)) {
           throw new Error('process plugins need "command": [...]')
         }
+        if (m.entry !== undefined && (typeof m.entry !== 'string' || !inside(sub, m.entry))) {
+          throw new Error(`"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`)
+        }
+        const smuggled = KERNEL_KEYS.filter((key) => Object.hasOwn(m, key))
+        if (smuggled.length) {
+          log?.warn(`plugin "${m.id}": ${smuggled.join(', ')} in plugin.json ignored (only the kernel sets them)`)
+          for (const key of smuggled) {
+            delete m[key]
+          }
+        }
         found.set(m.id, {
           ...m,
           runtime: m.runtime || 'node',
@@ -140,8 +189,9 @@ export function discover(dirs, log = null, { optional = [] } = {}) {
           dir: path.join(dir, e.name),
         })
       } catch (err) {
-        log?.error(`broken plugin manifest ${mf}: ${err.message}`)
-        found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${err.message}` })
+        const msg = err instanceof Error ? err.message : String(err)
+        log?.error(`broken plugin manifest ${mf}: ${msg}`)
+        found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${msg}` })
       }
     }
   }
@@ -153,12 +203,8 @@ export function discover(dirs, log = null, { optional = [] } = {}) {
  * e.g. `{"net": ["127.0.0.1"]}` for a test server or `{"fs": {"read": ["docs"]}}`.)
  *
  * Where a plugin runs: "process", "inproc" or "host:<group>".
- *
- * @param {object} kernel
- * @param {object} m  manifest
- * @returns {string}
  */
-export function runtimeOf(kernel, m) {
+export function runtimeOf(kernel: Kernel, m: { runtime?: string; id: string; dir: string }): string {
   if (m.runtime === 'process') {
     return 'process'
   }
@@ -170,7 +216,7 @@ export function runtimeOf(kernel, m) {
     }
     return chosen
   }
-  const trusted = (cfg.trusted || [path.join(kernel.root, 'plugins')]).map((d) =>
+  const trusted = ((cfg.trusted as string[] | undefined) || [path.join(kernel.root, 'plugins')]).map((d) =>
     path.resolve(kernel.root, d),
   )
   // exact parent: a repo copied into plugins/ does not bring its own plugins/ folder in with it
@@ -182,11 +228,8 @@ export function runtimeOf(kernel, m) {
 /**
  * Load every enabled plugin in dependency order (services a plugin `requires` load first).
  * Plugins with a missing or failed dependency are marked failed instead of aborting start-up.
- *
- * @param {object} kernel
- * @returns {Promise<void>}
  */
-export async function loadPlugins(kernel) {
+export async function loadPlugins(kernel: Kernel): Promise<void> {
   const cfg = kernel.config.plugins || {}
   const violations = requireViolations(kernel)
   if (violations.length) {
@@ -204,8 +247,8 @@ export async function loadPlugins(kernel) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-    : cfg.enabled
-  const log = kernel.log
+    : (cfg.enabled as string[] | undefined)
+  const log: Logger = kernel.log
   const found = discover(kernel.pluginDirs, log, {
     optional: kernel.defaultPluginDir ? [kernel.defaultPluginDir] : [],
   })
@@ -227,17 +270,18 @@ export async function loadPlugins(kernel) {
     }
   }
 
-  const todo = new Map()
-  for (const [key, m] of found) {
-    if (key.startsWith('!')) {
-      kernel.plugins.set(m.id, {
-        manifest: { id: m.id },
+  const todo = new Map<string, Manifest>()
+  for (const [key, entry] of found) {
+    if (key.startsWith('!') || 'error' in entry) {
+      kernel.plugins.set(entry.id, {
+        manifest: { id: entry.id },
         status: 'failed',
-        error: m.error,
+        error: (entry as { error: string }).error,
         rec: newRecord(),
       })
       continue
     }
+    const m = entry as Manifest
     const on = enabledList ? enabledList.includes(m.id) : m.default !== false
     if (!on) {
       log.debug('plugin disabled', { id: m.id })
@@ -248,10 +292,10 @@ export async function loadPlugins(kernel) {
   }
 
   // versions, ranges, engines and duplicate providers are checked before anything loads
-  const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m)
-  const graph = depGraph(manifests, KERNEL_VERSION)
+  const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m as Manifest)
+  const graph = depGraph(manifests, KERNEL_VERSION) as { check(id: string, enabled: Set<string>): string[] }
   const enabledSet = new Set(todo.keys())
-  const plan = new Map()
+  const plan = new Map<string, Manifest[]>()
   for (const m of todo.values()) {
     const grant = cfg.grants?.[m.id]
     if (grant) {
@@ -276,8 +320,8 @@ export async function loadPlugins(kernel) {
       }
     } catch (e) {
       m.mode = 'invalid'
-      m.modeError = e.message
-      log.debug('invalid runtime', { id: m.id, error: e.message })
+      m.modeError = (e as Error).message
+      log.debug('invalid runtime', { id: m.id, error: m.modeError })
       continue
     }
     if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
@@ -311,8 +355,8 @@ export async function loadPlugins(kernel) {
     }
   }
 
-  const provided = new Set()
-  const providers = new Map() // service -> plugin id (declared)
+  const provided = new Set<string>()
+  const providers = new Map<string, string>() // service -> plugin id (declared)
   for (const m of todo.values()) {
     for (const s of serviceNames(m).provides) {
       providers.set(s, m.id)
@@ -381,16 +425,16 @@ export async function loadPlugins(kernel) {
 /**
  * Load one plugin: import it (or spawn it), run setup and verify it provided what it promised.
  * On failure everything it registered is rolled back and the plugin is marked failed.
- *
- * @param {object} kernel
- * @param {object} m  the plugin manifest
- * @param {object} config  plugin config from harness.config.json
- * @returns {Promise<void>}
  */
-async function loadOne(kernel, m, config) {
+async function loadOne(kernel: Kernel, m: Manifest, config: Record<string, unknown>): Promise<void> {
   const rec = newRecord()
   const k = kernel.api(m.id, { manifest: m, rec, config })
-  const entry = { manifest: m, status: 'loading', rec, mode: m.mode || 'inproc' }
+  const entry: { manifest: Manifest; status: string; rec: unknown; mode: string; error?: string } = {
+    manifest: m,
+    status: 'loading',
+    rec,
+    mode: m.mode || 'inproc',
+  }
   kernel.plugins.set(m.id, entry)
   const t0 = Date.now()
   if (config && Object.keys(config).length) {
@@ -407,7 +451,7 @@ async function loadOne(kernel, m, config) {
     } else {
       // `npm run bundle` pre-registers in-process plugins (scripts/bundle.mjs); else import from disk
       const mod =
-        globalThis.__HARNESS_BUNDLED__?.[`${m.id}/${m.entry}`] ||
+        (globalThis as { __HARNESS_BUNDLED__?: Record<string, any> }).__HARNESS_BUNDLED__?.[`${m.id}/${m.entry}`] ||
         (await import(pathToFileURL(path.join(m.dir, m.entry)).href))
       const def = mod.default
       const setup = typeof def === 'function' ? def : def?.setup
@@ -439,7 +483,7 @@ async function loadOne(kernel, m, config) {
           redact(await (typeof eff === 'function' ? eff() : eff)),
         )
       } catch (e) {
-        kernel.log.warn(`plugin "${m.id}" effective config unavailable: ${e.message}`)
+        kernel.log.warn(`plugin "${m.id}" effective config unavailable: ${(e as Error).message}`)
       }
     }
   } catch (e) {
@@ -452,21 +496,19 @@ async function loadOne(kernel, m, config) {
 
 /**
  * Roll back everything a plugin registered (used when its setup throws).
- *
- * @param {object} kernel
- * @param {string} id  plugin id
  */
-function unload(kernel, id) {
+function unload(kernel: Kernel, id: string): void {
   for (const [name, s] of [...kernel.tools.specs]) {
     if (s.owner === id) {
       kernel.tools.specs.delete(name)
     }
   }
-  kernel.tools.policies = kernel.tools.policies.filter((p) => p.owner !== id)
-  kernel.routes = kernel.routes.filter((r) => r.plugin !== id)
-  kernel.contexts = kernel.contexts.filter((c) => c.plugin !== id)
-  kernel.subs = kernel.subs.filter((s) => s.plugin !== id)
-  kernel.contributions = kernel.contributions.filter((c) => c.plugin !== id)
+  const notOwn = (x: { owner?: string; plugin?: string }) => (x.owner ?? x.plugin) !== id
+  kernel.tools.policies = kernel.tools.policies.filter(notOwn)
+  kernel.routes = kernel.routes.filter(notOwn)
+  kernel.contexts = kernel.contexts.filter(notOwn)
+  kernel.subs = kernel.subs.filter(notOwn)
+  kernel.contributions = kernel.contributions.filter(notOwn)
   kernel.effective.delete(id)
   kernel.onConfig.delete(id)
   for (const [kind, u] of [...kernel.userKinds]) {
@@ -482,7 +524,7 @@ function unload(kernel, id) {
   for (const [n, list] of kernel.lifecycle) {
     kernel.lifecycle.set(
       n,
-      list.filter((h) => h.plugin !== id),
+      list.filter((h: { plugin?: string }) => h.plugin !== id),
     )
   }
 }

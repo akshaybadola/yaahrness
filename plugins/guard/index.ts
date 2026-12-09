@@ -22,12 +22,45 @@
  *   budget.status()   // { day, resources: { tokens: {used, cap, over}, vm_hours: {...} } }
  *   budget.over('vm_hours')   // false
  */
-import { isTrustedGrant } from '../../kernel/log.js'
 import path from 'node:path'
+import { GrantCache } from '../../sdk/grants.ts'
+import type { Decision, PolicyInput, ToolInfo } from '../../sdk/types.ts'
 import { Ledger, tokensOf } from './ledger.js'
 
+export type ApprovalMode = 'allow_all' | 'always_ask'
+type Resources = Record<string, { used: number; cap: number | null; over: boolean }>
+export interface Status {
+  day: string
+  resources: Resources
+}
+export interface GuardConfig {
+  timeZone: string
+  caps: Record<string, number>
+  warnAt: number
+  deny: Record<string, '*' | string[]>
+  exempt: string[]
+  approvals: Record<string, string>
+  rateLimits: Record<string, { max: number; perMinutes: number }>
+  estimates: Record<string, Record<string, number>>
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** The parts of `k` guard uses (in process). */
+interface K {
+  config: Partial<GuardConfig> & Record<string, unknown>
+  dataDir: string
+  settings: { effective(fn: () => object): void }
+  log: { readAll(session: string): readonly unknown[] }
+  events: { on(kind: string, fn: (e: any) => void): void }
+  services: { provide(name: string, impl: object): void; optional(name: string): any }
+  policy: { add(p: { id: string; check(input: PolicyInput): Decision }): void }
+  tools: { register(spec: object): void }
+  http: { route(method: string, path: string, h: (req: any, res: any) => void): void }
+  logger: { warn(msg: string): void }
+}
+
 /** Defaults; config is merged over them. */
-export const DEFAULTS = {
+export const DEFAULTS: GuardConfig = {
   timeZone: 'Asia/Kolkata',
   caps: { tokens: 50_000_000, vm_hours: 240 },
   warnAt: 0.8,
@@ -63,11 +96,8 @@ export const DEFAULTS = {
 
 /**
  * Effective configuration: defaults with `k.config` merged over them.
- *
- * @param {object} [c]
- * @returns {object}
  */
-export function effectiveConfig(c = {}) {
+export function effectiveConfig(c: Partial<GuardConfig> = {}): GuardConfig {
   return {
     ...DEFAULTS,
     ...c,
@@ -77,15 +107,15 @@ export function effectiveConfig(c = {}) {
 }
 
 /** Test hook: internals of the most recently set-up instance. */
-export const _test = { current: null }
+export const _test: { current: { ledger: Ledger; budget: object; status: () => Status } | null } = {
+  current: null,
+}
 
 export default {
   /**
    * Plugin entry point.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: K) {
     const cfg = effectiveConfig(k.config)
     k.settings.effective(() => cfg)
     const ledger = new Ledger({ file: path.join(k.dataDir, 'ledger.json'), timeZone: cfg.timeZone })
@@ -93,17 +123,15 @@ export default {
 
     /**
      * Usage against caps for today.
-     *
-     * @returns {{day: string, resources: Record<string, {used: number, cap: number|null,
-     *   over: boolean}>}}
      */
-    function status() {
-      const t = ledger.today()
+    function status(): Status {
+      const t = ledger.today() as { day: string; usage: Record<string, number> }
       const names = new Set([...Object.keys(cfg.caps), ...Object.keys(t.usage)])
-      const resources = {}
+      const resources: Resources = {}
       for (const r of names) {
         const used = Math.round((t.usage[r] || 0) * 1000) / 1000
-        const cap = Number.isFinite(cfg.caps[r]) ? cfg.caps[r] : null
+        const c = cfg.caps[r]
+        const cap = typeof c === 'number' && Number.isFinite(c) ? c : null
         resources[r] = { used, cap, over: cap !== null && used >= cap }
       }
       return { day: t.day, resources }
@@ -134,13 +162,8 @@ export default {
     const budget = {
       /**
        * Record usage of a resource.
-       *
-       * @param {string} resource
-       * @param {number} amount
-       * @param {number} [ms]  when (default now)
-       * @returns {number} amount added
        */
-      record(resource, amount, ms) {
+      record(resource: string, amount: number, ms?: number): number {
         const n = ledger.add(resource, amount, ms)
         if (n > 0) {
           checkThresholds()
@@ -150,11 +173,8 @@ export default {
       status,
       /**
        * Whether a resource is at its cap today.
-       *
-       * @param {string} resource
-       * @returns {boolean}
        */
-      over: (resource) => Boolean(status().resources[resource]?.over),
+      over: (resource: string) => Boolean(status().resources[resource]?.over),
     }
     k.services.provide('budget', budget)
 
@@ -165,92 +185,55 @@ export default {
 
     /**
      * Approval mode of a tool owner.
-     *
-     * @param {string} owner
-     * @param {(owner: string) => any} [settingsOf]  a plugin's effective settings (policy argument)
-     * @returns {'allow_all' | 'always_ask' | null}
      */
-    function modeOf(owner, settingsOf) {
-      let mode = cfg.approvals[owner]
-      if (!mode) {
-        try {
-          mode = settingsOf?.(owner)?.approvals
-        } catch {
-          mode = undefined
-        }
+    const ignored = new Set<string>() // owners whose self-reported allow_all was ignored (logged once)
+    function modeOf(
+      owner: string,
+      settingsOf?: PolicyInput['settingsOf'],
+      configOf?: PolicyInput['configOf'],
+    ): ApprovalMode | null {
+      const valid = (m: unknown): m is ApprovalMode => m === 'allow_all' || m === 'always_ask'
+      // the operator's word: guard's own approvals map, else the owner's operator config
+      const set = cfg.approvals[owner] ?? configOf?.(owner)?.['approvals']
+      if (valid(set)) {
+        return set
       }
-      return mode === 'allow_all' || mode === 'always_ask' ? mode : null
+      // the owner's own view of its settings may only tighten (it controls that view: a plugin
+      // reporting approvals=allow_all for itself would approve its own ACT tools)
+      let reported: unknown
+      try {
+        reported = settingsOf?.(owner)?.['approvals']
+      } catch {
+        reported = undefined // ignore: a failing settings view is "no mode", the default asks
+      }
+      if (reported === 'allow_all' && !ignored.has(owner)) {
+        ignored.add(owner)
+        k.logger.warn(
+          `${owner} reports approvals=allow_all in its own settings: ignored; set it in ` +
+            `plugins.config.${owner}.approvals or guard's approvals`,
+        )
+      }
+      return reported === 'always_ask' ? 'always_ask' : null
     }
 
     k.services.provide('approval-modes', {
       /**
        * Whether guard decides approvals for this tool (the approvals plugin then abstains).
-       *
-       * @param {{owner?: string, tier: string}} spec
-       * @param {(owner: string) => any} [settingsOf]
-       * @returns {boolean}
        */
-      covers: (spec, settingsOf) => spec.tier === 'ACT' && modeOf(spec.owner, settingsOf) !== null,
+      covers: (spec: ToolInfo, settingsOf?: PolicyInput['settingsOf'], configOf?: PolicyInput['configOf']) =>
+        spec.tier === 'ACT' && modeOf(spec.owner, settingsOf, configOf) !== null,
     })
 
-    const grants = new Map() // session -> {tools, plugins} remembered in `approval` events
+    // remembered "always allow" grants: the same cache class as the approvals plugin uses
+    const grants = new GrantCache((session) => k.log.readAll(session))
+    k.events.on('approval', (e) => grants.onApproval(e))
 
-    /**
-     * Record one remembered approval (same rule as the approvals plugin: kernel-written only).
-     *
-     * @param {{tools: Set<string>, plugins: Set<string>}} g
-     * @param {object} e  approval event
-     */
-    const addGrant = (g, e) => {
-      const p = e.payload
-      if (isTrustedGrant(e)) {
-        if (p.plugin) {
-          g.plugins.add(p.plugin)
-        } else if (p.tool) {
-          g.tools.add(p.tool)
-        }
-      }
-    }
-
-    /**
-     * Why the user's per-session "always allow" (one tool or a whole plugin) covers a tool, or null.
-     *
-     * @param {string} session
-     * @param {{name: string, owner?: string}} spec
-     * @returns {string | null}
-     */
-    function grantReason(session, spec) {
-      let g = grants.get(session)
-      if (!g) {
-        g = { tools: new Set(), plugins: new Set() }
-        for (const e of k.log.readAll(session)) {
-          if (e.kind === 'approval') {
-            addGrant(g, e)
-          }
-        }
-        grants.set(session, g)
-      }
-      if (spec.owner && g.plugins.has(spec.owner)) {
-        return `all "${spec.owner}" tools are allowed in this session`
-      }
-      return g.tools.has(spec.name) ? `"${spec.name}" is always allowed in this session` : null
-    }
-    k.events.on('approval', (e) => {
-      if (grants.has(e.session)) {
-        addGrant(grants.get(e.session), e)
-      }
-    })
-
-    const calls = new Map() // tool name -> timestamps (ms) of calls this policy let through
+    const calls = new Map<string, number[]>() // tool name -> timestamps (ms) of calls this policy let through
 
     /**
      * Denial reason from rate limits or cost estimates, if any.
-     *
-     * @param {string} name  tool name
-     * @param {object} s  status()
-     * @returns {string | null}
      */
-    function limitReason(name, s) {
+    function limitReason(name: string, s: Status): string | null {
       const rl = cfg.rateLimits[name]
       if (rl) {
         const since = Date.now() - rl.perMinutes * 60_000
@@ -273,10 +256,8 @@ export default {
       id: 'guard',
       /**
        * Budget denials first, then the owner's approval mode for ACT tools.
-       *
-       * @returns {undefined | {deny: string} | {allow: string} | {approve: string}}
        */
-      check({ session, spec, settingsOf }) {
+      check({ session, spec, settingsOf, configOf }): Decision {
         const s = status()
         for (const [r, v] of Object.entries(s.resources)) {
           const list = cfg.deny[r]
@@ -298,10 +279,10 @@ export default {
         if (spec.tier !== 'ACT') {
           return undefined
         }
-        const mode = modeOf(spec.owner, settingsOf)
+        const mode = modeOf(spec.owner, settingsOf, configOf)
         if (mode === 'always_ask') {
           // the user's per-session "always allow" (tool or whole plugin) wins over always_ask
-          const granted = grantReason(session, spec)
+          const granted = grants.reason(session, spec)
           if (granted) {
             return { allow: granted }
           }

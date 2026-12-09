@@ -19,43 +19,79 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+/** Ids accepted from the file (a hand edit must not smuggle in odd keys). */
+const ID = /^[A-Za-z0-9._-]{1,64}$/
+
+interface Entry {
+  ts: number
+}
+
+const errInfo = (e: unknown): { code?: string | undefined; message: string } =>
+  e instanceof Error ? { code: (e as NodeJS.ErrnoException).code, message: e.message } : { message: String(e) }
+
 export class SessionGrants {
+  readonly file: string
+  readonly log: { warn(msg: string): void } | undefined
+  /** plugin id -> session id -> entry */
+  readonly grants = new Map<string, Map<string, Entry>>()
+
   /**
-   * @param {string} dir  folder of the file (created 0700 on first write)
-   * @param {{warn: Function}} [log]
+   * @param dir  folder of the file (created 0700 on first write)
    */
-  constructor(dir, log) {
+  constructor(dir: string, log?: { warn(msg: string): void }) {
     this.file = path.join(dir, 'session-grants.json')
     this.log = log
-    /** @type {Map<string, Map<string, {ts: number}>>} plugin id -> session id -> entry */
-    this.grants = new Map()
     this.load()
   }
 
   /** Read the file; a missing file is empty, a broken one is reported and ignored. */
-  load() {
-    let raw
+  load(): void {
+    let raw: string
     try {
       raw = fs.readFileSync(this.file, 'utf8')
     } catch (e) {
-      if (e.code !== 'ENOENT') {
-        this.log?.warn(`session grants not read (${this.file}): ${e.message}`)
+      const { code, message } = errInfo(e)
+      if (code !== 'ENOENT') {
+        this.log?.warn(`session grants not read (${this.file}): ${message}`)
       }
       return
     }
+    let j: unknown
     try {
-      const j = JSON.parse(raw)
-      for (const [plugin, sessions] of Object.entries(j?.grants || {})) {
-        this.grants.set(plugin, new Map(Object.entries(sessions || {})))
-      }
+      j = JSON.parse(raw)
     } catch (e) {
-      this.log?.warn(`session grants ignored: ${this.file} is not valid JSON (${e.message})`)
+      this.log?.warn(`session grants ignored: ${this.file} is not valid JSON (${errInfo(e).message})`)
+      return
+    }
+    const grants = j && typeof j === 'object' ? (j as { grants?: unknown }).grants : undefined
+    if (!grants || typeof grants !== 'object') {
+      return
+    }
+    let dropped = 0
+    for (const [plugin, sessions] of Object.entries(grants)) {
+      if (!ID.test(plugin) || !sessions || typeof sessions !== 'object') {
+        dropped++
+        continue
+      }
+      const m = new Map<string, Entry>()
+      for (const [session, e] of Object.entries(sessions)) {
+        const ts = e && typeof e === 'object' ? (e as { ts?: unknown }).ts : undefined
+        if (ID.test(session) && typeof ts === 'number' && Number.isFinite(ts)) {
+          m.set(session, { ts })
+        } else {
+          dropped++
+        }
+      }
+      this.grants.set(plugin, m)
+    }
+    if (dropped) {
+      this.log?.warn(`session grants: ${dropped} malformed entr${dropped === 1 ? 'y' : 'ies'} in ${this.file} ignored`)
     }
   }
 
   /** Write the whole file (tmp + rename, 0600). */
-  save() {
-    const grants = {}
+  save(): void {
+    const grants: Record<string, Record<string, Entry>> = {}
     for (const [plugin, sessions] of this.grants) {
       if (sessions.size) {
         grants[plugin] = Object.fromEntries(sessions)
@@ -67,23 +103,14 @@ export class SessionGrants {
     fs.renameSync(tmp, this.file)
   }
 
-  /**
-   * @param {string} plugin
-   * @param {string} session
-   * @returns {boolean}
-   */
-  has(plugin, session) {
+  has(plugin: string, session: string): boolean {
     return Boolean(this.grants.get(plugin)?.has(session))
   }
 
   /**
    * Record that the user pointed `plugin` at `session`.
-   *
-   * @param {string} plugin
-   * @param {string} session
-   * @returns {boolean}  true when the entry is new (and was written)
    */
-  add(plugin, session) {
+  add(plugin: string, session: string): boolean {
     if (this.has(plugin, session)) {
       return false
     }
@@ -99,12 +126,8 @@ export class SessionGrants {
 
   /**
    * Revoke one grant.
-   *
-   * @param {string} plugin
-   * @param {string} session
-   * @returns {boolean}  true when there was one
    */
-  revoke(plugin, session) {
+  revoke(plugin: string, session: string): boolean {
     const ok = Boolean(this.grants.get(plugin)?.delete(session))
     if (ok) {
       this.persist()
@@ -114,10 +137,8 @@ export class SessionGrants {
 
   /**
    * Drop every plugin's grant for a deleted session.
-   *
-   * @param {string} session
    */
-  dropSession(session) {
+  dropSession(session: string): void {
     let changed = false
     for (const m of this.grants.values()) {
       changed = m.delete(session) || changed
@@ -129,22 +150,19 @@ export class SessionGrants {
 
   /**
    * One plugin's grants, newest first.
-   *
-   * @param {string} plugin
-   * @returns {{session: string, ts: number}[]}
    */
-  list(plugin) {
+  list(plugin: string): Array<{ session: string; ts: number }> {
     return [...(this.grants.get(plugin) || new Map())]
       .map(([session, e]) => ({ session, ts: e.ts }))
       .sort((a, b) => b.ts - a.ts)
   }
 
   /** save(), reporting a failure instead of throwing (a grant then lasts for this run only). */
-  persist() {
+  persist(): void {
     try {
       this.save()
     } catch (e) {
-      this.log?.warn(`session grants not saved (${this.file}): ${e.message}`)
+      this.log?.warn(`session grants not saved (${this.file}): ${errInfo(e).message}`)
     }
   }
 }

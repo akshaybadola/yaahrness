@@ -9,7 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
-import { withRemoteSpawn } from '../kernel/remote.js'
+import { withRemoteSpawn } from '../kernel/remote.ts'
 
 /** Run one tool and return its content (asserting it succeeded). */
 async function run(b, s, name, args = {}) {

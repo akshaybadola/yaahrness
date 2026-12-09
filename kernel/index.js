@@ -11,21 +11,21 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { SessionStore, Blobs, isTrustedGrant } from './log.js'
-import { Tools } from './tools.js'
+import { SessionStore, Blobs, isTrustedGrant } from './log.ts'
+import { Tools } from './tools.ts'
 import { checkRequest } from './guard.js'
 import { createAuth, tokenMatches } from './auth.js'
 import { containedDir, env, fail, readJson } from './util.js'
 import { defaultConfigPath, readConfig } from './configfile.js'
-import { loadPlugins } from './plugins.js'
+import { loadPlugins } from './plugins.ts'
 import { envFilePath } from './settings.js'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
-import { Capabilities, declared } from './caps.js'
-import { SessionGrants } from './session-grants.js'
+import { Capabilities, declared } from './caps.ts'
+import { SessionGrants } from './session-grants.ts'
 import { createLogger, redact } from './logger.js'
 import { describeError } from './errors.js'
-import { startNetProxy } from './netproxy.js'
+import { startNetProxy } from './netproxy.ts'
 import { PluginHosts } from './hosts.js'
 
 /**
@@ -416,6 +416,19 @@ class Kernel {
   settingsOf(owner) {
     const e = this.effective.get(owner)
     return typeof e === 'function' ? e() : e
+  }
+
+  /**
+   * What the operator configured for a plugin (`plugins.config.<id>` in the kernel config), as a
+   * copy. Unlike settingsOf (the plugin's own view, which it controls), this is the user's word:
+   * policies take decisions that loosen checks from here only.
+   *
+   * @param {string} owner
+   * @returns {object|undefined}
+   */
+  configOf(owner) {
+    const c = this.config.plugins?.config?.[owner]
+    return c && typeof c === 'object' ? structuredClone(c) : undefined
   }
 
   /**
