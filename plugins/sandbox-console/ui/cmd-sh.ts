@@ -8,8 +8,10 @@
  *   /sh pip list | grep numpy
  */
 
+import type { CommandCtx } from '../../../sdk/ui.ts'
+
 /** Run the command. */
-export async function run({ rest, api, ui }) {
+export async function run({ rest, api, ui }: CommandCtx): Promise<void> {
   if (!api.session) {
     throw new Error("open a chat first: /sh runs in that chat's sandbox")
   }

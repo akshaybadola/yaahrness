@@ -11,11 +11,16 @@
  *   /console inline
  */
 
+import type { CommandCtx, CommandUi, Completion } from '../../../sdk/ui.ts'
+import type { ConsoleApi, OpenTerminal } from './term-client.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON replies of the plugin's own routes */
+
 const BASE = '/api/sandbox-console'
 const MODES = ['inline', 'newtab']
 
 /** Suggestions for the argument: only those matching what is typed (Enter takes the first). */
-export function complete({ argv }) {
+export function complete({ argv }: CommandCtx): Completion[] {
   if (argv.length > 1) return []
   const typed = (argv[0] || '').toLowerCase()
   return [
@@ -25,18 +30,18 @@ export function complete({ argv }) {
 }
 
 /** Run the command. */
-export async function run({ argv, api, ui }) {
+export async function run({ argv, api, ui }: CommandCtx): Promise<void> {
   const want = argv[0]
   if (want && !MODES.includes(want)) {
     throw new Error(`usage: /console [inline|newtab] (not "${want}")`)
   }
   /** JSON request to the plugin, throwing its error. */
-  const call = async (route, body, extra = {}) => {
+  const call = async (route: string, body?: object, extra: RequestInit = {}): Promise<any> => {
     const r = await api.fetch(BASE + route, {
       ...extra,
       method: body ? 'POST' : 'GET',
       headers: body ? { 'content-type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? JSON.stringify(body) : null,
     })
     const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
     if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`)
@@ -61,18 +66,36 @@ export async function run({ argv, api, ui }) {
   await openDrawer({ call, target: api.session, session: info.session, ui })
 }
 
+/** The inline drawer. */
+interface Drawer {
+  target: string
+  el: HTMLElement
+  term: OpenTerminal | null
+  close(): Promise<void>
+}
+
 /** The open drawer, if any (one per page). */
-let drawer = null
+let drawer: Drawer | null = null
 
 /**
  * Open (or focus) the inline drawer on `target`.
- *
- * @param {{call: Function, target: string, session: string, ui: object}} o
  */
-async function openDrawer({ call, target, session, ui }) {
+async function openDrawer({
+  call,
+  target,
+  session,
+  ui,
+}: {
+  call: (route: string, body?: object, extra?: RequestInit) => Promise<any>
+  target: string
+  session: string
+  ui: CommandUi
+}): Promise<void> {
   if (drawer?.target === target) return drawer.term?.focus()
   if (drawer) await drawer.close()
-  const { openTerminal } = await import(`${BASE}/term-client.js`)
+  const { openTerminal } = (await import(
+    /* @vite-ignore */ `${BASE}/term-client.js`
+  )) as typeof import('./term-client.ts')
   let height = Number(safeGet('sbc-drawer-h')) || 260
   const root = document.getElementById('root')
   const el = document.createElement('div')
@@ -103,10 +126,12 @@ async function openDrawer({ call, target, session, ui }) {
   label.textContent = `⌨ sandbox of ${name}`
   call('/targets')
     .then((j) => {
-      name = (j.result || []).find((x) => x.id === target)?.title || target
+      name =
+        (j.result || []).find((x: { id: string; title?: string }) => x.id === target)?.title ||
+        target
       label.textContent = `⌨ sandbox of ${name}`
     })
-    .catch(() => {})
+    .catch(() => {}) // ignore: the label keeps the id
   const toTab = button('↗', 'open the console page (this terminal closes)')
   const close = button('✕', 'close (kills the terminal)')
   bar.append(label, toTab, close)
@@ -117,7 +142,12 @@ async function openDrawer({ call, target, session, ui }) {
   const squeeze = () => root && (root.style.height = `calc(100% - ${height}px)`)
   squeeze()
 
-  const d = { target, el, term: null }
+  const d: Drawer = {
+    target,
+    el,
+    term: null,
+    close: async () => {},
+  }
   drawer = d
   const unload = () => {
     // leaving the page: kill the terminal (keepalive survives the unload)
@@ -143,7 +173,7 @@ async function openDrawer({ call, target, session, ui }) {
     ev.preventDefault()
     const y0 = ev.clientY
     const h0 = height
-    const move = (e) => {
+    const move = (e: PointerEvent) => {
       height = Math.max(120, Math.min(window.innerHeight - 120, h0 + (y0 - e.clientY)))
       el.style.height = `${height}px`
       squeeze()
@@ -161,7 +191,7 @@ async function openDrawer({ call, target, session, ui }) {
   window.addEventListener('resize', onResize)
   try {
     d.term = await openTerminal(host, {
-      api: call,
+      api: call as ConsoleApi,
       target,
       session,
       ephemeral: true,
@@ -170,7 +200,10 @@ async function openDrawer({ call, target, session, ui }) {
       // the shell ended by itself (Ctrl-D, exit): the drawer goes too. Killed (code null:
       // sandbox restart, heartbeat lost) it stays, so you see what happened
       onExit: (code) => {
-        if (code !== null) return setTimeout(() => d.close(), 400)
+        if (code !== null) {
+          setTimeout(() => d.close(), 400)
+          return
+        }
         label.textContent = `⌨ sandbox of ${name} (terminal ended: ✕ to close)`
       },
     })
@@ -183,7 +216,7 @@ async function openDrawer({ call, target, session, ui }) {
 }
 
 /** A small header button. */
-function button(text, title) {
+function button(text: string, title: string) {
   const b = document.createElement('button')
   b.textContent = text
   b.title = title
@@ -193,14 +226,14 @@ function button(text, title) {
 }
 
 /** localStorage that may throw (private windows). */
-function safeGet(k) {
+function safeGet(k: string): string | null {
   try {
     return localStorage.getItem(k)
   } catch {
     return null
   }
 }
-function safeSet(k, v) {
+function safeSet(k: string, v: string): void {
   try {
     localStorage.setItem(k, v)
   } catch {

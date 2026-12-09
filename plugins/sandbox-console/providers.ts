@@ -18,8 +18,32 @@ const ARG_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 /** A target id: a session id or a workspace id (no paths, no spaces). */
 export const TARGET_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/
 
+import type { SandboxService } from '../../sdk/services.ts'
+
+/** The `tools` block of a tool-backed console (validated by toolsConfig). */
+export interface ToolsConfig {
+  exec: string
+  list: string
+  open: string
+  close: string
+  clean: string
+  /** argument naming the workspace in exec/close */
+  target: string
+  /** argument carrying the command */
+  cmdArg: string
+  /** argument naming the workspace in clean */
+  cleanArg: string
+  /** extra arguments the page offers (vm, gpu, timeout); copied when set */
+  extras: string[]
+  /** arguments of open besides the extras */
+  openArgs: string[]
+}
+
+export type ToolAction = 'exec' | 'list' | 'open' | 'close' | 'clean'
+export type Method = 'pty' | 'exec' | 'tools'
+
 /** Defaults of the `tools` block. */
-export const TOOLS_DEFAULTS = {
+export const TOOLS_DEFAULTS: ToolsConfig = {
   exec: '',
   list: '',
   open: '',
@@ -34,27 +58,25 @@ export const TOOLS_DEFAULTS = {
 
 /**
  * Validate and complete a `tools` block.
- *
- * @param {object} t
- * @returns {object}
  */
-export function toolsConfig(t = {}) {
-  const c = { ...TOOLS_DEFAULTS, ...t }
+export function toolsConfig(t: Partial<ToolsConfig> = {}): ToolsConfig {
+  const c: ToolsConfig = { ...TOOLS_DEFAULTS, ...t }
   if (!TOOL_RE.test(c.exec || '')) {
     throw new Error('sandbox-console: provider "tools" needs tools.exec (a tool name)')
   }
-  for (const key of ['list', 'open', 'close', 'clean']) {
+  for (const key of ['list', 'open', 'close', 'clean'] as const) {
     if (c[key] && !TOOL_RE.test(c[key])) {
       throw new Error(`sandbox-console: tools.${key} is not a tool name`)
     }
   }
-  for (const key of ['target', 'cmdArg', 'cleanArg']) {
+  for (const key of ['target', 'cmdArg', 'cleanArg'] as const) {
     if (!ARG_RE.test(c[key] || '')) {
       throw new Error(`sandbox-console: tools.${key} is not an argument name`)
     }
   }
-  for (const key of ['extras', 'openArgs']) {
-    if (!Array.isArray(c[key]) || !c[key].every((a) => ARG_RE.test(a))) {
+  for (const key of ['extras', 'openArgs'] as const) {
+    const list: unknown = c[key]
+    if (!Array.isArray(list) || !list.every((a) => typeof a === 'string' && ARG_RE.test(a))) {
       throw new Error(`sandbox-console: tools.${key} must be a list of argument names`)
     }
   }
@@ -62,19 +84,18 @@ export function toolsConfig(t = {}) {
 }
 
 /** Tool names a tool-backed console dispatches (its policy allows only these, only in its session). */
-export const toolNames = (t) => [t.exec, t.list, t.open, t.close, t.clean].filter(Boolean)
+export const toolNames = (t: ToolsConfig): string[] =>
+  [t.exec, t.list, t.open, t.close, t.clean].filter(Boolean)
 
 /**
  * Plain extra arguments from the page: only names in `allowed`, only short primitives.
- *
- * @param {object} extras
- * @param {string[]} allowed
- * @returns {object}
  */
-export function pickExtras(extras, allowed) {
-  const out = {}
+export function pickExtras(extras: unknown, allowed: string[]): Record<string, unknown> {
+  // no prototype: an allowed name "__proto__" must stay a plain key
+  const out: Record<string, unknown> = Object.create(null)
+  const from = (extras && typeof extras === 'object' ? extras : {}) as Record<string, unknown>
   for (const name of allowed) {
-    const v = extras?.[name]
+    const v = Object.hasOwn(from, name) ? from[name] : undefined
     if (v === undefined || v === null || v === '') {
       continue
     }
@@ -91,13 +112,12 @@ export function pickExtras(extras, allowed) {
 
 /**
  * The tool call of one tool-backed action.
- *
- * @param {'exec'|'list'|'open'|'close'|'clean'} action
- * @param {{target?: string, cmd?: string, extras?: object, args?: object}} body
- * @param {object} t  toolsConfig(...)
- * @returns {{tool: string, args: object}}
  */
-export function toolCall(action, body, t) {
+export function toolCall(
+  action: ToolAction,
+  body: { target?: unknown; cmd?: unknown; extras?: unknown; args?: unknown },
+  t: ToolsConfig,
+): { tool: string; args: Record<string, unknown> } {
   const tool = t[action]
   if (!tool) {
     throw new Error(`this console has no ${action} tool`)
@@ -129,18 +149,17 @@ export function toolCall(action, body, t) {
 }
 
 /** Only the machine-selecting extra (`vm`) for calls other than exec. */
-function pickVm(extras, t) {
-  return t.extras.includes('vm') && extras.vm !== undefined ? { vm: extras.vm } : {}
+function pickVm(extras: Record<string, unknown>, t: ToolsConfig): Record<string, unknown> {
+  return t.extras.includes('vm') && extras['vm'] !== undefined ? { vm: extras['vm'] } : {}
 }
 
 /**
  * Which method a console uses.
- *
- * @param {{provider: string}} cfg  'auto' | 'pty' | 'exec' | 'tools'
- * @param {object|null} sandbox  the `sandbox` service (null when none is loaded)
- * @returns {Promise<'pty'|'exec'|'tools'>}
  */
-export async function chooseMethod(cfg, sandbox) {
+export async function chooseMethod(
+  cfg: { provider: string },
+  sandbox: SandboxService | null,
+): Promise<Method> {
   if (cfg.provider === 'tools') {
     return 'tools'
   }
@@ -149,7 +168,7 @@ export async function chooseMethod(cfg, sandbox) {
       'sandbox-console: no "sandbox" service (enable sandbox-podman, or set provider "tools")',
     )
   }
-  const caps = (await sandbox.capabilities?.()) || {}
+  const caps: { console?: string } = (await sandbox.capabilities?.()) || {}
   const pty = caps.console === 'pty' && typeof sandbox.pty === 'function'
   if (cfg.provider === 'pty' && !pty) {
     throw new Error(

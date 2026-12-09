@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { boot, newSession, events, until, tmp, wait } from './helpers.mjs'
-import { buildScript, parseResult, marker } from '../plugins/sandbox-console/wrapper.js'
+import { buildScript, parseResult, marker } from '../plugins/sandbox-console/wrapper.ts'
 import {
   Term,
   RateCap,
@@ -21,9 +21,9 @@ import {
   InputOrder,
   stripAnsi,
   altAfter,
-} from '../plugins/sandbox-console/term.js'
-import { chooseMethod, toolCall, toolsConfig } from '../plugins/sandbox-console/providers.js'
-import { checkConfig, consoleDecision, PRIVATE_TOOLS } from '../plugins/sandbox-console/index.js'
+} from '../plugins/sandbox-console/term.ts'
+import { chooseMethod, toolCall, toolsConfig } from '../plugins/sandbox-console/providers.ts'
+import { checkConfig, consoleDecision, PRIVATE_TOOLS } from '../plugins/sandbox-console/index.ts'
 import { createEngine, configFrom, ptyArgs } from '../plugins/sandbox-podman/engine.ts'
 
 // ---------------------------------------------------------------- the wrapper against real bash
@@ -572,6 +572,31 @@ test('sandbox-console: refuses trainer config, falls back to exec without pty', 
       (await b.api('POST', `${P}/open?target=${chat}`, { target: chat })).json.result.mode,
       'exec',
     )
+  } finally {
+    await b.close()
+  }
+})
+
+test('sandbox-console: reuses only a console session it created itself', async () => {
+  const home = tmp('sbc-own-')
+  let b = await boot({ plugins: ['sandbox-local', 'sandbox-console'], home })
+  let chat
+  try {
+    chat = newSession(b) // a user's chat
+  } finally {
+    await b.close()
+  }
+  // a stale or edited state.json naming that chat: it must not become the console session
+  // (the policy auto-allows console tools there)
+  const dir = path.join(home, 'plugins', 'sandbox-console')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ session: chat, execTerms: {} }))
+  b = await boot({ plugins: ['sandbox-local', 'sandbox-console'], home })
+  try {
+    const own = (await b.api('GET', `${P}/info`)).json.session
+    assert.notEqual(own, chat)
+    assert.equal(b.kernel.store.open(own).header.actor, 'sandbox-console')
+    assert.equal((await b.api('GET', `${P}/info`)).json.session, own, 'its own one is reused')
   } finally {
     await b.close()
   }

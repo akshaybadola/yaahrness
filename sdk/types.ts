@@ -210,7 +210,10 @@ export interface Manifest {
   capabilities?: Capabilities
   requires?: Record<string, string>
   optional?: Record<string, string>
-  provides?: Record<string, { version: string; methods?: Record<string, { session?: number; private?: boolean }> }>
+  provides?: Record<
+    string,
+    { version: string; methods?: Record<string, { session?: number; private?: boolean }> }
+  >
   [k: string]: unknown
 }
 
@@ -237,6 +240,15 @@ export type PluginEvent<P = any> = Omit<LogEvent<P>, 'session' | 'actor' | 'orig
   readonly session: string
   readonly actor: string
   readonly origin?: string
+}
+
+/** A session as `k.log.list()` gives it to a plugin. */
+export interface PluginSessionSummary {
+  id: string
+  title?: string
+  feed?: boolean
+  archived?: boolean
+  [k: string]: unknown
 }
 
 /** The raw blob store (`k.log.blobs`, capability "blobs"; in process only). */
@@ -299,7 +311,7 @@ export interface PluginApi<C = Record<string, unknown>> {
     latest(session: string, kind: string): PluginEvent | null
     create(opts?: { title?: string; meta?: object }): { id: string }
     open(id: string): SessionHandle | null
-    list(): SessionSummary[]
+    list(): PluginSessionSummary[]
     fork(id: string, at?: number, opts?: { title?: string }): { id: string }
     readonly blobs: BlobStore
   }
@@ -323,7 +335,10 @@ export interface PluginApi<C = Record<string, unknown>> {
   }
   approvals: {
     /** "Always allow" `tool` in a session this plugin created (kernel writes the event). */
-    grant(session: string, g: { tool: string; reason?: string }): PluginEvent<ApprovalPayload> | null
+    grant(
+      session: string,
+      g: { tool: string; reason?: string },
+    ): PluginEvent<ApprovalPayload> | null
   }
   policy: { add(p: Policy): void }
   context: {
@@ -348,7 +363,9 @@ export interface PluginApi<C = Record<string, unknown>> {
       handler: HttpHandler,
       opts?: 'token' | 'query' | 'none' | { auth?: 'token' | 'query' | 'none' },
     ): void
-    mountRoot(handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown): void
+    mountRoot(
+      handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown,
+    ): void
   }
   /** expose a folder of the plugin's browser modules at /api/assets/<id>/… */
   assets(relDir: string): void
@@ -371,7 +388,7 @@ export type HttpHandler = (
   req: IncomingMessage,
   res: ServerResponse,
   ctx: { params: Record<string, string>; query: URLSearchParams; json(): Promise<any> },
-) => Awaitable<void>
+) => Awaitable<unknown> // the return value is ignored (`return res.end(…)` is common)
 
 export interface Plugin<C = Record<string, unknown>> {
   setup(k: PluginApi<C>): Awaitable<unknown>

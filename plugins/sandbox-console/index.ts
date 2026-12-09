@@ -20,14 +20,48 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { buildScript, parseResult } from './wrapper.js'
-import { Term, TERM_DEFAULTS } from './term.js'
-import { chooseMethod, toolCall, toolNames, toolsConfig, TARGET_RE } from './providers.js'
+import type { ExecResult, SandboxService } from '../../sdk/services.ts'
+import type { Decision, PluginApi, PluginEvent, ToolResult } from '../../sdk/types.ts'
+import { buildScript, parseResult } from './wrapper.ts'
+import type { ShellState } from './wrapper.ts'
+import { Term, TERM_DEFAULTS } from './term.ts'
+import { chooseMethod, toolCall, toolNames, toolsConfig, TARGET_RE } from './providers.ts'
+import type { Method, ToolAction, ToolsConfig } from './providers.ts'
+
+/** The checked config (checkConfig). */
+export interface ConsoleConfig {
+  sessionTitle: string
+  provider: 'auto' | 'pty' | 'exec' | 'tools'
+  shell: string[]
+  autoAllow: boolean
+  historyLimit: number
+  commandTimeoutS: number
+  maxTerms: number
+  outputRate: number
+  logOutputMax: number
+  tools: ToolsConfig | null
+  openIn: 'newtab' | 'inline'
+  ephemeralIdleS: number
+}
+
+/** An exec console: its target chat, the baseline environment and the replayed shell state. */
+interface ExecTerm {
+  target: string
+  baseline: Record<string, string>
+  state: ShellState
+}
+
+/** Persisted state (state.json). */
+interface State {
+  session?: string
+  execTerms: Record<string, ExecTerm>
+}
 
 /** Defaults; config is merged over them. */
-export const DEFAULTS = {
+export const DEFAULTS: ConsoleConfig = {
   sessionTitle: 'Sandbox console',
   provider: 'auto', // auto | pty | exec | tools
   shell: ['bash', '-l'], // argv of a new terminal
@@ -57,11 +91,8 @@ const MAX_CMD = 64 * 1024
 
 /**
  * Refuse configs written for the trainer's console and complete the rest.
- *
- * @param {object} config  plugins.config["sandbox-console"]
- * @returns {object}
  */
-export function checkConfig(config = {}) {
+export function checkConfig(config: Record<string, unknown> = {}): ConsoleConfig {
   const old = TRAINER_KEYS.filter((key) => key in (config || {}))
   if (old.length) {
     throw new Error(
@@ -71,7 +102,7 @@ export function checkConfig(config = {}) {
         'provider "tools" (see plugins/sandbox-console/README.md).',
     )
   }
-  const cfg = { ...DEFAULTS, ...config }
+  const cfg = { ...DEFAULTS, ...config } as ConsoleConfig
   if (!['newtab', 'inline'].includes(cfg.openIn)) {
     throw new Error(`sandbox-console: openIn must be "newtab" or "inline", not "${cfg.openIn}"`)
   }
@@ -89,42 +120,55 @@ export function checkConfig(config = {}) {
     throw new Error('sandbox-console: shell must be a non-empty argv list')
   }
   if (cfg.provider === 'tools') {
-    cfg.tools = toolsConfig(cfg.tools || {})
+    cfg.tools = toolsConfig((cfg.tools || {}) as Partial<ToolsConfig>)
   }
   return cfg
 }
 
 /**
  * Policy decision for one call.
- *
- * @param {{session: string, call: {id: string, name: string}}} a
- * @param {{consoleSession?: string, cfg: object, consoleTools: Set<string>, shCalls: Map<string, string>}} o
- * @returns {{allow: string}|{deny: string}|undefined}
  */
-export function consoleDecision(a, { consoleSession, cfg, consoleTools, shCalls }) {
+export function consoleDecision(
+  a: { session: string; call: { id: string; name: string } },
+  {
+    consoleSession,
+    cfg,
+    consoleTools,
+    shCalls,
+  }: {
+    consoleSession?: string | undefined
+    cfg: Pick<ConsoleConfig, 'autoAllow'>
+    consoleTools: Set<string>
+    shCalls: Map<string, string>
+  },
+): Decision {
   const name = a?.call?.name
-  if (PRIVATE_TOOLS.has(name) && a.session !== consoleSession) {
+  if (name !== undefined && PRIVATE_TOOLS.has(name) && a.session !== consoleSession) {
     return { deny: 'sandbox console tools run only in the sandbox console session' }
   }
   if (name === 'bash' && shCalls.get(a.call.id) === a.session) {
     return { allow: 'typed by the user with /sh' }
   }
   if (cfg.autoAllow !== false && consoleSession && a.session === consoleSession) {
-    return consoleTools.has(name) ? { allow: 'typed in the sandbox console' } : undefined
+    return name !== undefined && consoleTools.has(name)
+      ? { allow: 'typed in the sandbox console' }
+      : undefined
   }
   return undefined
 }
 
 /**
  * A dispatcher result as the page gets it: the tool's JSON content parsed when possible.
- *
- * @param {{ok: boolean, content?: string, denied?: boolean}} r
- * @returns {{ok: boolean, denied: boolean, result: any, error: string | null}}
  */
-export function toReply(r) {
-  let result = r.content
+export function toReply(r: ToolResult & { ok?: boolean }): {
+  ok: boolean
+  denied: boolean
+  result: unknown
+  error: string | null
+} {
+  let result: unknown = r.content
   try {
-    result = JSON.parse(r.content)
+    result = JSON.parse(r.content ?? '')
   } catch {
     // plain text
   }
@@ -138,20 +182,19 @@ export function toReply(r) {
 
 /**
  * Past exec commands of the console session, oldest first.
- *
- * @param {object[]} events  tool_call / tool_result
- * @param {Set<string>} execTools  tool names that are console commands
- * @param {number} limit
- * @returns {object[]}  [{call_id, ts, target, term, cmd, pending, ...toReply}]
  */
-export function historyFrom(events, execTools, limit = 200) {
-  const results = new Map()
+export function historyFrom(
+  events: readonly PluginEvent[],
+  execTools: Set<string>,
+  limit = 200,
+): Array<Record<string, unknown>> {
+  const results = new Map<unknown, ToolResult & { ok?: boolean }>()
   for (const e of events) {
     if (e.kind === 'tool_result') {
       results.set(e.payload?.call_id, e.payload)
     }
   }
-  const out = []
+  const out: Array<Record<string, unknown>> = []
   for (const e of events) {
     if (e.kind !== 'tool_call' || !execTools.has(e.payload?.name)) {
       continue
@@ -173,30 +216,25 @@ export function historyFrom(events, execTools, limit = 200) {
 
 /**
  * Query parameters as a plain object (URLSearchParams in a plugin host, either form in-process).
- *
- * @param {object} ctx
- * @returns {object}
  */
-export const queryOf = (ctx) => {
+export const queryOf = (ctx: { query?: unknown } | undefined): Record<string, string> => {
   const q = ctx?.query
   if (!q) return {}
-  return typeof q.entries === 'function' && typeof q.get === 'function'
+  return q instanceof URLSearchParams
     ? Object.fromEntries(q.entries())
-    : { ...q }
+    : { ...(q as Record<string, string>) }
 }
 
 /** Random letters/digits (wrapper nonces, ids). */
 const rand = (n = 12) => crypto.randomBytes(n).toString('hex')
 
 /** Test hook: internals of the most recently set-up instance. */
-export const _test = { current: null }
+export const _test: { current: Record<string, unknown> | null } = { current: null }
 
 /**
  * Where the xterm.js files are, if the npm dependency is installed.
- *
- * @returns {{js: string, css: string, fit: string} | null}
  */
-function xtermFiles() {
+function xtermFiles(): { js: string; css: string; fit: string } | null {
   try {
     const req = createRequire(import.meta.url)
     const dir = path.dirname(req.resolve('@xterm/xterm/package.json'))
@@ -215,36 +253,49 @@ function xtermFiles() {
 export default {
   /**
    * Plugin entry point.
-   *
-   * @param {object} k  kernel API object
    */
-  async setup(k) {
+  async setup(k: PluginApi<Record<string, unknown>>) {
     const cfg = checkConfig(k.config)
     k.settings.effective(() => cfg)
     const here = path.dirname(fileURLToPath(import.meta.url))
     const page = fs.readFileSync(path.join(here, 'ui', 'console.html'), 'utf8')
-    const termClient = fs.readFileSync(path.join(here, 'ui', 'term-client.js'), 'utf8')
+    // a browser module served by a route of its own (also to the console page): type-stripped
+    const termClient = stripTypeScriptTypes(
+      fs.readFileSync(path.join(here, 'ui', 'term-client.ts'), 'utf8'),
+    )
     const xterm = xtermFiles()
-    const sandbox = cfg.provider === 'tools' ? null : await k.services.optional('sandbox')
-    const method = await chooseMethod(cfg, sandbox)
+    const sandbox: SandboxService | null =
+      cfg.provider === 'tools' ? null : await k.services.optional('sandbox')
+    const method: Method = await chooseMethod(cfg, sandbox)
+    /** The sandbox service (pty and exec consoles only; the tools provider has none). */
+    const sb = (): SandboxService => {
+      if (!sandbox) {
+        throw new Error('this console has no sandbox service (provider "tools")')
+      }
+      return sandbox
+    }
+    /** The tools block (provider "tools" only). */
+    const tc = (): ToolsConfig => {
+      if (!cfg.tools) {
+        throw new Error('this console has no tools block (provider is not "tools")')
+      }
+      return cfg.tools
+    }
     const stateFile = path.join(k.dataDir, 'state.json')
-    let state = {}
+    let state: State = { execTerms: {} }
     try {
       state = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
     } catch {
-      state = {}
+      state = { execTerms: {} } // ignore: no state yet (first start) or a damaged file
     }
     state.execTerms ||= {} // exec consoles: {id: {target, baseline, state}}
     const save = () => fs.writeFileSync(stateFile, JSON.stringify(state))
-    const terms = new Map() // pty terminals (in memory; they die with the plugin)
-    const busy = new Set() // exec terms with a command running
-    const shCalls = new Map() // /sh call id -> chat session
+    const terms = new Map<string, Term>() // pty terminals (in memory; they die with the plugin)
+    const busy = new Set<string>() // exec terms with a command running
+    const shCalls = new Map<string, string>() // /sh call id -> chat session
     let counter = 0
-    const consoleTools = new Set([
-      ...PRIVATE_TOOLS,
-      ...(method === 'tools' ? toolNames(cfg.tools) : []),
-    ])
-    const execTools = new Set([EXEC_TOOL, ...(method === 'tools' ? [cfg.tools.exec] : [])])
+    const consoleTools = new Set([...PRIVATE_TOOLS, ...(method === 'tools' ? toolNames(tc()) : [])])
+    const execTools = new Set([EXEC_TOOL, ...(method === 'tools' ? [tc().exec] : [])])
 
     await k.policy.add({
       id: 'sandbox-console',
@@ -255,12 +306,10 @@ export default {
 
     /**
      * The console session (created on first use, reused while it exists).
-     *
-     * @returns {Promise<string>}
      */
-    async function session() {
+    async function session(): Promise<string> {
       const ids = new Set((await k.log.list()).map((x) => x.id))
-      if (!state.session || !ids.has(state.session)) {
+      if (!state.session || !ids.has(state.session) || !(await ownSession(state.session))) {
         state.session = (await k.log.create({ title: cfg.sessionTitle })).id
         state.execTerms = {}
         save()
@@ -269,16 +318,27 @@ export default {
       return state.session
     }
 
-    const granted = new Set()
+    /**
+     * Was `id` created by this plugin? Only such a session is reused as the console session:
+     * the policy auto-allows console tools there, so a stale or edited state.json naming a chat
+     * must not turn that chat into the console (the trainer console had the same check added).
+     */
+    async function ownSession(id: string): Promise<boolean> {
+      try {
+        return (await k.log.latest(id, 'session'))?.actor === k.id
+      } catch {
+        return false // ignore: not reachable, so certainly not ours
+      }
+    }
+
+    const granted = new Set<string>()
     /**
      * "Always allow" for the console's tools in the console session: the kernel records the grant
      * (k.approvals.grant; only in a session this plugin created) and the approvals and guard
      * plugins honour it (their "approve" outranks this plugin's "allow"). Only with `autoAllow`;
      * the agent's sessions are unaffected.
-     *
-     * @param {string} s
      */
-    async function ensureGrants(s) {
+    async function ensureGrants(s: string) {
       if (cfg.autoAllow === false || granted.has(s)) {
         return
       }
@@ -291,19 +351,18 @@ export default {
         }
       } catch (e) {
         // e.g. running as a plugin host without the operator's grant: commands then ask for approval
-        k.logger?.warn?.(`autoAllow is off: ${e.message}`)
+        k.logger?.warn?.(`autoAllow is off: ${(e as Error).message}`)
       }
       granted.add(s)
     }
 
     /**
      * Dispatch one tool call in the console session.
-     *
-     * @param {string} tool
-     * @param {object} args
-     * @returns {Promise<object>}  toReply(...) plus the session id
      */
-    async function dispatch(tool, args) {
+    async function dispatch(
+      tool: string,
+      args: Record<string, unknown>,
+    ): Promise<ReturnType<typeof toReply> & { session: string }> {
       const s = await session()
       counter += 1
       const r = await k.tools.dispatch(s, {
@@ -311,7 +370,7 @@ export default {
         name: tool,
         args,
       })
-      return { ...toReply(r), session: s }
+      return { ...toReply(r as ToolResult & { ok?: boolean }), session: s }
     }
 
     /** Chat sessions a console may open into (not feeds, not the console session). */
@@ -322,7 +381,7 @@ export default {
     }
 
     /** Throw unless `target` is a chat session. */
-    async function needChat(target) {
+    async function needChat(target: unknown): Promise<string> {
       if (typeof target !== 'string' || !TARGET_RE.test(target)) {
         throw new Error('target session required')
       }
@@ -334,16 +393,15 @@ export default {
 
     /**
      * Run the wrapper for one exec console command (or the baseline probe with cmd ':').
-     *
-     * @param {string} target
-     * @param {string} cmd
-     * @param {object} st  {cwd, env, unset}
-     * @param {object} baseline
-     * @returns {Promise<object>}  {r, p}
      */
-    async function wrapped(target, cmd, st, baseline) {
+    async function wrapped(
+      target: string,
+      cmd: string,
+      st: ShellState,
+      baseline: Record<string, string>,
+    ): Promise<{ r: ExecResult; p: ReturnType<typeof parseResult> }> {
       const nonce = rand(12)
-      const r = await sandbox.exec({
+      const r = await sb().exec({
         session: target,
         argv: ['bash', '-c', buildScript(cmd, st, nonce)],
         timeoutMs: cfg.commandTimeoutS * 1000,
@@ -373,7 +431,10 @@ export default {
           required: ['target'],
         },
         /** Open a terminal (pty) or an exec console (baseline probe through the wrapper). */
-        run: async (a, ctx) => {
+        run: async (
+          a: { target: string; mode?: string; cols?: number; rows?: number; ephemeral?: boolean },
+          ctx,
+        ) => {
           const target = await needChat(a.target)
           const mode = a.mode || (method === 'pty' ? 'pty' : 'exec')
           const id = `t${rand(6)}`
@@ -385,7 +446,11 @@ export default {
               throw new Error(`at most ${cfg.maxTerms} terminals are open; close one first`)
             }
             const s = ctx.session
-            const handle = await sandbox.pty(target, {
+            const pty = sb().pty
+            if (!pty) {
+              throw new Error('this sandbox has no terminals')
+            }
+            const handle = await pty.call(sb(), target, {
               argv: cfg.shell,
               cols: a.cols || 80,
               rows: a.rows || 24,
@@ -395,11 +460,11 @@ export default {
               target,
               handle,
               cfg: { outputRate: cfg.outputRate, logOutputMax: cfg.logOutputMax },
-              emit: (type, data) => k.events.emit(s, type, data),
-              log: (kind, payload) => {
-                Promise.resolve(k.log.append(s, kind, payload)).catch((e) =>
-                  k.logger?.warn?.(`console log failed: ${e.message}`),
-                )
+              emit: (type: string, data: object) => k.events.emit(s, type, data),
+              log: (kind: string, payload: object) => {
+                Promise.resolve()
+                  .then(() => k.log.append(s, kind, payload))
+                  .catch((e: Error) => k.logger?.warn?.(`console log failed: ${e.message}`))
               },
             })
             t.ephemeral = !!a.ephemeral
@@ -416,8 +481,8 @@ export default {
           }
           state.execTerms[id] = {
             target,
-            baseline: p.vars,
-            state: { cwd: p.state.cwd, env: {}, unset: [] },
+            baseline: p.vars ?? {},
+            state: { cwd: p.state.cwd ?? '', env: {}, unset: [] },
           }
           save()
           return JSON.stringify({ term: id, mode, target, cwd: p.state.cwd })
@@ -435,7 +500,7 @@ export default {
           required: ['term', 'cmd'],
         },
         /** One command: the wrapper restores cwd/env, runs it, saves the new state. */
-        run: async (a) => {
+        run: async (a: { term: string; cmd: string }) => {
           const t = state.execTerms[a.term]
           if (!t) {
             throw new Error(`no exec console ${a.term}`)
@@ -466,34 +531,44 @@ export default {
     }
 
     /** Send a JSON response. */
-    function send(res, code, body) {
+    function send(res: ServerResponse, code: number, body: unknown) {
       res.statusCode = code
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify(body))
     }
 
+    /* eslint-disable @typescript-eslint/no-explicit-any -- request bodies: each route checks the
+       fields it reads */
     /** The request body (in a plugin host it comes through ctx.json()). */
-    async function body(req, ctx) {
+    async function body(
+      req: IncomingMessage & { body?: unknown },
+      ctx: { json?: () => Promise<unknown> } | undefined,
+    ): Promise<Record<string, any>> {
       if (ctx?.json) {
         return (await ctx.json()) || {}
       }
       if (req.body !== undefined) {
         return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
       }
-      const chunks = []
-      for await (const c of req) chunks.push(c)
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
       const text = Buffer.concat(chunks).toString('utf8')
       return text ? JSON.parse(text) : {}
     }
 
     /** A route whose handler returns the JSON reply; errors become 400. */
-    const route = (method_, p, fn) =>
+    type RouteCtx = Parameters<Parameters<typeof k.http.route>[2]>[2]
+    const route = (
+      method_: string,
+      p: string,
+      fn: (b: Record<string, any>, ctx: RouteCtx, req: IncomingMessage) => Promise<unknown>,
+    ) =>
       k.http.route(method_, p, async (req, res, ctx) => {
         try {
           const b = method_ === 'GET' ? {} : await body(req, ctx)
-          send(res, 200, await fn(b, ctx || {}, req))
+          send(res, 200, await fn(b, ctx, req))
         } catch (e) {
-          send(res, 400, { ok: false, error: String(e.message || e) })
+          send(res, 400, { ok: false, error: String((e as Error).message || e) })
         }
       })
 
@@ -503,13 +578,8 @@ export default {
      * A body value is still accepted when it matches (older clients send only the body).
      *
      * Example: fromUrl(ctx, 'target', b.target)  // POST /open?target=<chat>
-     *
-     * @param {{query?: URLSearchParams}} ctx
-     * @param {string} name  query parameter
-     * @param {any} fromBody
-     * @returns {string|undefined}
      */
-    const fromUrl = (ctx, name, fromBody) => {
+    const fromUrl = (ctx: RouteCtx, name: string, fromBody: unknown): unknown => {
       const q = ctx.query?.get?.(name)
       if (q && fromBody !== undefined && fromBody !== q) {
         throw new Error(`${name} in the URL and the body differ`)
@@ -517,9 +587,15 @@ export default {
       return q || fromBody
     }
 
+    /** Run one tool-backed action through its configured tool. */
+    const viaTool = (action: ToolAction, b: Parameters<typeof toolCall>[1]) => {
+      const c = toolCall(action, b, tc())
+      return dispatch(c.tool, c.args)
+    }
+
     /** A pty terminal by route param. */
-    const termOf = (ctx) => {
-      const t = terms.get(ctx.params?.id)
+    const termOf = (ctx: RouteCtx): Term => {
+      const t = terms.get(ctx.params?.['id'] ?? '')
       if (!t) {
         throw new Error('no such terminal')
       }
@@ -542,7 +618,7 @@ export default {
           return res.end('xterm.js is not installed (npm install in the harness folder)')
         }
         res.setHeader('content-type', `${type}; charset=utf-8`)
-        res.end(fs.readFileSync(xterm[key], 'utf8'))
+        res.end(fs.readFileSync(xterm[key as keyof typeof xterm], 'utf8'))
       })
     }
     await k.http.route('GET', '/term-client.js', (req, res) => {
@@ -555,10 +631,12 @@ export default {
       session: await session(),
       method,
       xterm: !!xterm,
-      extras: method === 'tools' ? cfg.tools.extras : [],
+      extras: method === 'tools' ? tc().extras : [],
       actions:
         method === 'tools'
-          ? Object.fromEntries(['list', 'open', 'close', 'clean'].map((a) => [a, !!cfg.tools[a]]))
+          ? Object.fromEntries(
+              (['list', 'open', 'close', 'clean'] as const).map((a) => [a, !!tc()[a]]),
+            )
           : {},
       terms: [...terms.values()].map((t) => ({ term: t.id, target: t.target, exited: t.exited })),
       execTerms: Object.entries(state.execTerms).map(([term, t]) => ({
@@ -570,15 +648,15 @@ export default {
     route('GET', '/targets', async (b, ctx) => {
       if (method === 'tools') {
         const extras = queryOf(ctx)
-        return dispatch(...Object.values(toolCall('list', { extras }, cfg.tools)))
+        return viaTool('list', { extras })
       }
       return { ok: true, result: await chatSessions() }
     })
     route('POST', '/open', async (b, ctx) => {
       if (method === 'tools') {
-        return dispatch(...Object.values(toolCall('open', b, cfg.tools)))
+        return viaTool('open', b)
       }
-      const args = { target: fromUrl(ctx, 'target', b.target) }
+      const args: Record<string, unknown> = { target: fromUrl(ctx, 'target', b.target) }
       if (b.mode === 'pty' || b.mode === 'exec') args.mode = b.mode
       if (Number.isInteger(b.cols)) args.cols = Math.max(10, Math.min(500, b.cols))
       if (Number.isInteger(b.rows)) args.rows = Math.max(4, Math.min(300, b.rows))
@@ -590,7 +668,7 @@ export default {
         throw new Error('command missing or too long')
       }
       if (method === 'tools') {
-        return dispatch(...Object.values(toolCall('exec', b, cfg.tools)))
+        return viaTool('exec', b)
       }
       if (!b.cmd.trim()) {
         throw new Error('empty command')
@@ -599,7 +677,7 @@ export default {
     })
     route('POST', '/cancel', async (b) => {
       if (method === 'tools') {
-        return dispatch(...Object.values(toolCall('clean', b, cfg.tools)))
+        return viaTool('clean', b)
       }
       const t = state.execTerms[b.term]
       if (!t) {
@@ -607,15 +685,16 @@ export default {
       }
       // exec cannot be aborted across the plugin pipe; reset stops the sandbox's processes
       // (the running command among them) and keeps its files, as a timeout would
-      await sandbox.reset(t.target)
+      await sb().reset(t.target)
       return { ok: true }
     })
     route('POST', '/close', async (b) => {
       if (method === 'tools') {
-        return dispatch(...Object.values(toolCall('close', b, cfg.tools)))
+        return viaTool('close', b)
       }
-      if (terms.has(b.term)) {
-        await terms.get(b.term).kill()
+      const term = terms.get(b.term)
+      if (term) {
+        await term.kill()
         return { ok: true }
       }
       if (state.execTerms[b.term]) {
@@ -676,7 +755,7 @@ export default {
       usage:
         "Runs one command with the `bash` tool in this chat's sandbox; output appears here.\n\n```\n/sh ls -la\n/sh pip list | grep numpy\n```",
       requiresArgs: true,
-      module: 'cmd-sh.js',
+      module: 'cmd-sh.ts',
     })
     k.contribute('ui.command', {
       name: 'console',
@@ -684,7 +763,7 @@ export default {
       help: "a terminal in this chat's sandbox: a drawer below the chat, or the console page in a new tab",
       usage:
         '`inline` opens a small terminal in a drawer below the chat; closing it (✕) kills the terminal. `newtab` opens the console page on this chat\'s sandbox. A bare `/console` uses the default: Config → sandbox-console → "/console opens".\n\n```\n/console\n/console inline\n/console newtab\n```',
-      module: 'cmd-console.js',
+      module: 'cmd-console.ts',
     })
 
     // inline terminals whose page went away (tab closed, laptop asleep) without closing them
@@ -704,7 +783,7 @@ export default {
     )
     reaper.unref?.()
     // openIn and ephemeralIdleS apply when saved (the rest needs a restart)
-    k.settings.onChange?.((next) => {
+    k.settings.onChange?.((next: Record<string, unknown>) => {
       const c = checkConfig({ ...k.config, ...next })
       cfg.openIn = c.openIn
       cfg.ephemeralIdleS = c.ephemeralIdleS

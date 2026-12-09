@@ -17,6 +17,19 @@
  *   // state = { cwd: '/work/src', env: { X: '1' }, unset: [] }
  */
 
+/** Shell state kept between exec console commands. */
+export interface ShellState {
+  cwd?: string
+  env?: Record<string, string>
+  unset?: string[]
+}
+
+/** A decoded state block. */
+export interface Dump {
+  cwd: string
+  vars: Map<string, string>
+}
+
 /** Exported names never carried over (the shell sets them, or they are bash internals). */
 export const IGNORED = new Set(['PWD', 'OLDPWD', 'SHLVL', '_'])
 /** A variable name the wrapper may export or unset. */
@@ -24,29 +37,18 @@ const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /**
  * Quote a string for bash (single quotes; `'` becomes `'\''`).
- *
- * @param {string} s
- * @returns {string}
  */
-export const sq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`
+export const sq = (s: string): string => `'${String(s).replace(/'/g, "'\\''")}'`
 
 /**
  * The marker line that starts the state block.
- *
- * @param {string} nonce  random per command, so output cannot forge it
- * @returns {string}
  */
-export const marker = (nonce) => `__SBC_STATE_${nonce}__`
+export const marker = (nonce: string): string => `__SBC_STATE_${nonce}__`
 
 /**
  * Build the bash script for one command.
- *
- * @param {string} cmd  what the user typed (any bash, may span lines)
- * @param {{cwd?: string, env?: object, unset?: string[]}} state  from the previous parseResult
- * @param {string} nonce  [A-Za-z0-9]+
- * @returns {string}  pass as `['bash', '-c', script]`
  */
-export function buildScript(cmd, state = {}, nonce) {
+export function buildScript(cmd: string, state: ShellState = {}, nonce: string): string {
   if (!/^[A-Za-z0-9]{6,64}$/.test(String(nonce))) {
     throw new Error('wrapper nonce must be 6-64 letters or digits')
   }
@@ -75,38 +77,35 @@ export function buildScript(cmd, state = {}, nonce) {
 
 /**
  * Decode a state block: `base64(PWD \0 K=V \0 ...)`.
- *
- * @param {string} b64
- * @returns {{cwd: string, vars: Map<string, string>} | null}
  */
-export function decodeDump(b64) {
+export function decodeDump(b64: string): Dump | null {
   if (!/^[A-Za-z0-9+/=]*$/.test(b64)) {
     return null
   }
   const parts = Buffer.from(b64, 'base64').toString('utf8').split('\0')
-  if (parts.length < 2 || !parts[0].startsWith('/')) {
+  const cwd = parts[0] ?? ''
+  if (parts.length < 2 || !cwd.startsWith('/')) {
     return null
   }
-  const vars = new Map()
+  const vars = new Map<string, string>()
   for (const kv of parts.slice(1)) {
     const i = kv.indexOf('=')
     if (i > 0 && NAME_RE.test(kv.slice(0, i))) {
       vars.set(kv.slice(0, i), kv.slice(i + 1))
     }
   }
-  return { cwd: parts[0], vars }
+  return { cwd, vars }
 }
 
 /**
  * The state to replay, relative to the baseline environment (the one a fresh exec gets): the
  * variables that differ or were added, and the baseline ones the user removed.
- *
- * @param {{cwd: string, vars: Map<string, string>}} dump
- * @param {object} baseline  env of a fresh exec ({NAME: value})
- * @returns {{cwd: string, env: object, unset: string[]}}
  */
-export function stateFromDump(dump, baseline = {}) {
-  const env = {}
+export function stateFromDump(
+  dump: Dump,
+  baseline: Record<string, string> = {},
+): Required<ShellState> & { cwd: string } {
+  const env: Record<string, string> = {}
   for (const [k, v] of dump.vars) {
     if (!IGNORED.has(k) && !k.startsWith('BASH_FUNC_') && baseline[k] !== v) {
       env[k] = v
@@ -120,22 +119,20 @@ export function stateFromDump(dump, baseline = {}) {
 
 /**
  * Split one exec's stdout into what the user sees and the new state.
- *
- * @param {string} stdout
- * @param {string} nonce
- * @param {object} baseline  see stateFromDump
- * @param {{cwd?: string, env?: object, unset?: string[]}} prev  kept when the block is missing
- * @returns {{stdout: string, state: object, stateLost: boolean, vars?: object}}
- *   `vars`: the full exported environment (only for the baseline probe)
  */
-export function parseResult(stdout, nonce, baseline, prev = {}) {
+export function parseResult(
+  stdout: string,
+  nonce: string,
+  baseline: Record<string, string>,
+  prev: ShellState = {},
+): { stdout: string; state: ShellState; stateLost: boolean; vars?: Record<string, string> } {
   const tag = `\n${marker(nonce)}\n`
   const i = String(stdout).lastIndexOf(tag)
   if (i < 0) {
     return { stdout: String(stdout), state: prev, stateLost: true }
   }
   const rest = stdout.slice(i + tag.length)
-  const line = rest.split('\n')[0]
+  const line = rest.split('\n')[0] ?? ''
   const dump = decodeDump(line.trim())
   if (!dump) {
     return { stdout: stdout.slice(0, i), state: prev, stateLost: true }

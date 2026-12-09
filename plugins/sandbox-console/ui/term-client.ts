@@ -11,12 +11,41 @@
  *   t.fit(); ...; await t.close()
  */
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON replies of the plugin's own routes */
+
 const BASE = '/api/sandbox-console'
 
+/** The part of xterm.js used here (loaded as a script: globalThis.Terminal). */
+interface XTerm {
+  cols: number
+  rows: number
+  loadAddon(a: unknown): void
+  open(el: HTMLElement): void
+  write(data: string): void
+  reset(): void
+  focus(): void
+  dispose(): void
+  onData(fn: (d: string) => void): void
+}
+interface XtermGlobals {
+  Terminal?: new (o: Record<string, unknown>) => XTerm
+  FitAddon?: { FitAddon: new () => { fit(): void } }
+}
+const g = globalThis as unknown as XtermGlobals
+
+/** JSON request to the plugin (route relative to /api/sandbox-console); throws on errors. */
+export type ConsoleApi = (route: string, body?: object) => Promise<any>
+
+/** Output chunk (ephemeral `sandbox-console.data`, or from /tail). */
+interface Chunk {
+  seq: number
+  data: string
+}
+
 /** Load xterm.js and the fit addon once (they set globalThis.Terminal / FitAddon). */
-let loading = null
-export function loadXterm() {
-  const script = (src) =>
+let loading: Promise<void> | null = null
+export function loadXterm(): Promise<void> {
+  const script = (src: string) =>
     new Promise((ok, fail) => {
       const s = document.createElement('script')
       s.src = src
@@ -31,37 +60,45 @@ export function loadXterm() {
     document.head.appendChild(l)
   }
   loading ||= (async () => {
-    if (!globalThis.Terminal) await script(`${BASE}/xterm.js`)
-    if (!globalThis.FitAddon) await script(`${BASE}/addon-fit.js`).catch(() => {})
+    if (!g.Terminal) await script(`${BASE}/xterm.js`)
+    if (!g.FitAddon) await script(`${BASE}/addon-fit.js`).catch(() => {}) // ignore: no fitting
   })()
   return loading
 }
 
 /** One SSE connection per console session, shared by its terminals. */
-const streams = new Map() // session -> {es, terms: Map}
-function subscribe(session, term, handlers) {
+/** What a terminal does with stream events. */
+interface Handlers {
+  onChunk(ch: Chunk): void
+  resync(): Promise<void> | void
+  onExit(code: number | null): void
+}
+const streams = new Map<string, { es: EventSource; terms: Map<string, Handlers> }>()
+function subscribe(session: string, term: string, handlers: Handlers): () => void {
   let s = streams.get(session)
   if (!s) {
     // since=max: no history replay, only live (ephemeral) events
     const es = new EventSource(`/api/sessions/${session}/stream?since=9007199254740991`)
-    s = { es, terms: new Map() }
+    const fresh = { es, terms: new Map<string, Handlers>() }
+    s = fresh
     es.addEventListener('ephemeral', (m) => {
-      const e = JSON.parse(m.data)
-      const h = s.terms.get(e.data?.term)
+      const e = JSON.parse((m as MessageEvent).data)
+      const h = fresh.terms.get(e.data?.term)
       if (!h) return
       if (e.type === 'sandbox-console.data') h.onChunk(e.data)
       if (e.type === 'sandbox-console.exit') h.onExit(e.data.code)
     })
     es.onopen = () => {
-      for (const h of s.terms.values()) h.resync()
+      for (const h of fresh.terms.values()) void h.resync()
     }
-    streams.set(session, s)
+    streams.set(session, fresh)
   }
-  s.terms.set(term, handlers)
+  const sub = s
+  sub.terms.set(term, handlers)
   return () => {
-    s.terms.delete(term)
-    if (!s.terms.size) {
-      s.es.close()
+    sub.terms.delete(term)
+    if (!sub.terms.size) {
+      sub.es.close()
       streams.delete(session)
     }
   }
@@ -69,25 +106,40 @@ function subscribe(session, term, handlers) {
 
 /**
  * Open a terminal in `host`.
- *
- * @param {HTMLElement} host
- * @param {{api: (route: string, body?: object) => Promise<object>, target: string, session: string,
- *          ephemeral?: boolean, onError?: (msg: string) => void, onExit?: (code: number|null) => void,
- *          fontSize?: number}} o
- *   `api`: JSON request to the plugin (route relative to /api/sandbox-console), throws on errors
- * @returns {Promise<{term: string, fit: () => void, focus: () => void, close: () => Promise<void>,
- *          dispose: () => void}>}
  */
-export async function openTerminal(host, o) {
+/** An open terminal in the page. */
+export interface OpenTerminal {
+  term: string
+  fit(): void
+  focus(): void
+  close(): Promise<void>
+  dispose(): void
+}
+
+export async function openTerminal(
+  host: HTMLElement,
+  o: {
+    api: ConsoleApi
+    target: string
+    session: string
+    ephemeral?: boolean
+    onError?: (msg: string) => void
+    onExit?: (code: number | null) => void
+    fontSize?: number
+  },
+): Promise<OpenTerminal> {
   await loadXterm()
   const onError = o.onError || (() => {})
-  const xt = new globalThis.Terminal({
+  if (!g.Terminal) {
+    throw new Error('xterm.js did not load')
+  }
+  const xt = new g.Terminal({
     cursorBlink: true,
     scrollback: 5000,
     fontSize: o.fontSize || 13,
     fontFamily: 'ui-monospace, monospace',
   })
-  const fitter = globalThis.FitAddon ? new globalThis.FitAddon.FitAddon() : null
+  const fitter = g.FitAddon ? new g.FitAddon.FitAddon() : null
   if (fitter) xt.loadAddon(fitter)
   xt.open(host)
   if (fitter) fitter.fit()
@@ -103,12 +155,12 @@ export async function openTerminal(host, o) {
     xt.dispose()
     throw new Error(r.error || 'could not open a terminal')
   }
-  const term = r.result.term
+  const term: string = r.result.term
   let last = 0 // last output seq written
   let inSeq = 0
   let pending = ''
   let inflight = false
-  let timer = null
+  let timer: ReturnType<typeof setTimeout> | null = null
   let busy = false
   let done = false
   let closed = false
@@ -126,16 +178,17 @@ export async function openTerminal(host, o) {
         await o.api(`/terms/${term}/input`, { seq: inSeq, data })
       }
     } catch (e) {
-      if (/no such terminal|terminal has exited/.test(e.message)) {
+      const msg = (e as Error).message
+      if (/no such terminal|terminal has exited/.test(msg)) {
         // gone on the server (the kernel restarted, the shell died, it was reaped): stop sending
         // keys into nothing and say so, instead of one error per keystroke
         pending = ''
         h.onExit(null)
       }
-      onError(e.message)
+      onError(msg)
     } finally {
       inflight = false
-      if (pending) pump()
+      if (pending) void pump()
     }
   }
   xt.onData((d) => {
@@ -143,10 +196,13 @@ export async function openTerminal(host, o) {
     pending += d
     timer ||= setTimeout(pump, 8) // batch keystrokes 5-10 ms
   })
-  const h = {
+  const h: Handlers = {
     onChunk(ch) {
       if (ch.seq <= last) return
-      if (ch.seq !== last + 1) return h.resync()
+      if (ch.seq !== last + 1) {
+        void h.resync()
+        return
+      }
       last = ch.seq
       xt.write(ch.data)
     },
@@ -164,7 +220,7 @@ export async function openTerminal(host, o) {
         }
         if (t.exited) h.onExit(t.exited.code)
       } catch (e) {
-        onError(e.message)
+        onError((e as Error).message)
       } finally {
         busy = false
       }
@@ -180,7 +236,7 @@ export async function openTerminal(host, o) {
   const beat = o.ephemeral
     ? setInterval(() => o.api(`/terms/${term}/ping`, {}).catch(() => {}), 20_000)
     : null
-  let rt = null
+  let rt: ReturnType<typeof setTimeout> | undefined
   const fit = () => {
     if (!fitter || closed) return
     fitter.fit()
@@ -193,12 +249,12 @@ export async function openTerminal(host, o) {
   const dispose = () => {
     if (closed) return
     closed = true
-    clearInterval(beat)
+    if (beat) clearInterval(beat)
     clearTimeout(rt)
     unsubscribe()
     xt.dispose()
   }
-  h.resync()
+  void h.resync()
   return {
     term,
     fit,

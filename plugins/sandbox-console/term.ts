@@ -9,6 +9,8 @@
  *   t.input(1, 'ls\r'); t.resize(120, 40); t.tail(0)  // {reset, chunks: [{seq, data}]}
  */
 
+import type { SandboxTerm } from '../../sdk/services.ts'
+
 /** CSI, OSC, DCS/PM/APC strings, two-byte escapes, then other C0 controls but \n and \t. */
 const ANSI_RE =
   // eslint-disable-next-line no-control-regex
@@ -19,22 +21,15 @@ const ALT_RE = /\x1b\[\?(?:1049|1047|47)([hl])/g
 
 /**
  * Terminal output as plain text for the log: escape sequences removed, CRLF folded.
- *
- * @param {string} s
- * @returns {string}
  */
-export function stripAnsi(s) {
+export function stripAnsi(s: string): string {
   return String(s).replace(/\r\n/g, '\n').replace(ANSI_RE, '')
 }
 
 /**
  * The alternate-screen state after `s`, starting from `alt`.
- *
- * @param {string} s
- * @param {boolean} alt
- * @returns {boolean}
  */
-export function altAfter(s, alt) {
+export function altAfter(s: string, alt: boolean): boolean {
   for (const m of String(s).matchAll(ALT_RE)) {
     alt = m[1] === 'h'
   }
@@ -43,19 +38,20 @@ export function altAfter(s, alt) {
 
 /**
  * Does `s` enter or leave the alternate screen?
- *
- * @param {string} s
- * @returns {boolean}
  */
-export const hasAlt = (s) => /\x1b\[\?(?:1049|1047|47)[hl]/.test(String(s))
+export const hasAlt = (s: string): boolean => /\x1b\[\?(?:1049|1047|47)[hl]/.test(String(s))
 
 /** Token bucket: `rate` bytes per second, burst of one second. */
 export class RateCap {
+  rate: number
+  now: () => number
+  tokens: number
+  at: number
   /**
-   * @param {number} rate  bytes/s (0 = no cap)
-   * @param {() => number} [now]  ms clock (tests)
+   * @param rate  bytes/s (0 = no cap)
+   * @param now  ms clock (tests)
    */
-  constructor(rate, now = Date.now) {
+  constructor(rate: number, now: () => number = Date.now) {
     this.rate = rate
     this.now = now
     this.tokens = rate
@@ -63,11 +59,8 @@ export class RateCap {
   }
   /**
    * How many of `n` bytes may go out now.
-   *
-   * @param {number} n
-   * @returns {number}
    */
-  take(n) {
+  take(n: number): number {
     if (!this.rate) {
       return n
     }
@@ -81,29 +74,34 @@ export class RateCap {
 }
 
 /** Last output chunks (by total characters) for clients that missed events. */
+/** One output chunk. */
+export interface Chunk {
+  seq: number
+  data: string
+}
+
 export class Ring {
-  /** @param {number} max  characters kept */
-  constructor(max) {
+  max: number
+  chunks: Chunk[]
+  size: number
+  /** @param max  characters kept */
+  constructor(max: number) {
     this.max = max
     this.chunks = []
     this.size = 0
   }
-  /** @param {{seq: number, data: string}} c */
-  push(c) {
+  push(c: Chunk): void {
     this.chunks.push(c)
     this.size += c.data.length
     while (this.size > this.max && this.chunks.length > 1) {
-      this.size -= this.chunks.shift().data.length
+      this.size -= (this.chunks.shift() as Chunk).data.length
     }
   }
   /**
    * Chunks after `seq`. `reset`: some were already dropped, so the client clears its screen and
    * replays everything returned.
-   *
-   * @param {number} seq
-   * @returns {{reset: boolean, chunks: {seq: number, data: string}[]}}
    */
-  after(seq) {
+  after(seq: number): { reset: boolean; chunks: Chunk[] } {
     const first = this.chunks[0]?.seq
     if (first === undefined) {
       return { reset: false, chunks: [] }
@@ -120,11 +118,12 @@ export class Ring {
  * `gapMs`, then the gap is skipped (a lost request must not wedge the terminal).
  */
 export class InputOrder {
-  /**
-   * @param {number} gapMs
-   * @param {() => number} [now]
-   */
-  constructor(gapMs = 2000, now = Date.now) {
+  next: number
+  held: Map<number, string>
+  gapMs: number
+  now: () => number
+  since: number | null
+  constructor(gapMs = 2000, now: () => number = Date.now) {
     this.next = 1
     this.held = new Map()
     this.gapMs = gapMs
@@ -133,13 +132,9 @@ export class InputOrder {
   }
   /**
    * Accept one batch.
-   *
-   * @param {number} seq  1, 2, 3, ... per terminal
-   * @param {string} data
-   * @returns {string[]}  batches now ready to write, in order
    */
-  accept(seq, data) {
-    if (!Number.isInteger(seq) || seq < this.next) {
+  accept(seq: unknown, data: string): string[] {
+    if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < this.next) {
       return []
     }
     this.held.set(seq, data)
@@ -147,14 +142,12 @@ export class InputOrder {
   }
   /**
    * Batches ready now (also after a gap has waited `gapMs`; call again later while `held.size`).
-   *
-   * @returns {string[]}
    */
-  drain() {
-    const out = []
+  drain(): string[] {
+    const out: string[] = []
     for (;;) {
       if (this.held.has(this.next)) {
-        out.push(this.held.get(this.next))
+        out.push(this.held.get(this.next) as string)
         this.held.delete(this.next)
         this.next += 1
         this.since = null
@@ -185,15 +178,58 @@ export const TERM_DEFAULTS = {
   logInputMax: 4000, // characters of input per console_input event
 }
 
+export type TermConfig = typeof TERM_DEFAULTS
+
 /** A terminal: the provider's handle plus what the console adds around it. */
 export class Term {
+  id: string
+  target: string
+  handle: SandboxTerm
+  cfg: TermConfig
+  emit: (type: string, data: object) => void
+  log: (kind: string, payload: object) => void
+  seq: number
+  cap: RateCap
+  ring: Ring
+  order: InputOrder
+  pending: string
+  dropped: number
+  droppedShown: number
+  flushTimer: ReturnType<typeof setTimeout> | null
+  logIn: string
+  logOut: string
+  logOutBytes: number
+  logDropped: number
+  alt: boolean
+  altSeen: boolean
+  logTimer: ReturnType<typeof setInterval>
+  exited: { code: number | null } | null
+  writing: Promise<unknown>
+  gapTimer: ReturnType<typeof setTimeout> | null
+  /** inline drawer: killed when its page stops sending heartbeats (set by the plugin) */
+  ephemeral = false
+  /** last request about it (ms), for the heartbeat check */
+  lastSeen = 0
   /**
-   * @param {{id: string, target: string, handle: object, cfg?: object,
-   *          emit: (type: string, data: object) => void,
-   *          log: (kind: string, payload: object) => void, now?: () => number}} o
-   *   `handle`: `{write, resize, kill, onData, onExit}` (sandbox contract `pty`)
+   * `handle`: `{write, resize, kill, onData, onExit}` (sandbox contract `pty`)
    */
-  constructor({ id, target, handle, cfg = {}, emit, log, now = Date.now }) {
+  constructor({
+    id,
+    target,
+    handle,
+    cfg = {},
+    emit,
+    log,
+    now = Date.now,
+  }: {
+    id: string
+    target: string
+    handle: SandboxTerm
+    cfg?: Partial<TermConfig>
+    emit: (type: string, data: object) => void
+    log: (kind: string, payload: object) => void
+    now?: () => number
+  }) {
     this.id = id
     this.target = target
     this.handle = handle
@@ -223,8 +259,8 @@ export class Term {
     handle.onExit((code) => this.onExit(code))
   }
 
-  /** @param {string|Uint8Array} d  terminal output */
-  onData(d) {
+  /** @param d  terminal output */
+  onData(d: string | Uint8Array): void {
     this.pending += typeof d === 'string' ? d : Buffer.from(d).toString('utf8')
     this.flushTimer ||= setTimeout(() => this.flush(), this.cfg.flushMs)
   }
@@ -255,8 +291,8 @@ export class Term {
     this.noteOutput(data.slice(0, ok))
   }
 
-  /** @param {string} data  output that reached the browser */
-  noteOutput(data) {
+  /** @param data  output that reached the browser */
+  noteOutput(data: string): void {
     const wasAlt = this.alt
     const switched = hasAlt(data)
     this.alt = altAfter(data, this.alt)
@@ -272,12 +308,8 @@ export class Term {
 
   /**
    * One input batch from the browser.
-   *
-   * @param {number} seq
-   * @param {string} data
-   * @returns {Promise<number>}  batches written
    */
-  async input(seq, data) {
+  async input(seq: unknown, data: unknown): Promise<number> {
     if (this.exited) {
       throw new Error('terminal has exited')
     }
@@ -304,11 +336,8 @@ export class Term {
 
   /**
    * Write batches in order after any write already queued.
-   *
-   * @param {string[]} ready
-   * @returns {Promise<number>}
    */
-  async writeAll(ready) {
+  async writeAll(ready: string[]): Promise<number> {
     let last = this.writing
     for (const d of ready) {
       last = this.writing.then(async () => {
@@ -324,15 +353,19 @@ export class Term {
     return ready.length
   }
 
-  /** @param {number} cols  @param {number} rows */
-  async resize(cols, rows) {
+  async resize(cols: number, rows: number): Promise<void> {
     if (!this.exited) {
       await this.handle.resize(cols, rows)
     }
   }
 
   /** Output the client missed (see Ring.after). */
-  tail(after) {
+  tail(after: number): {
+    reset: boolean
+    chunks: Chunk[]
+    seq: number
+    exited: { code: number | null } | null
+  } {
     return { ...this.ring.after(after), seq: this.seq, exited: this.exited }
   }
 
@@ -369,8 +402,7 @@ export class Term {
     }
   }
 
-  /** @param {number|null} code */
-  onExit(code) {
+  onExit(code: number | null): void {
     if (this.exited) {
       return
     }
@@ -380,14 +412,16 @@ export class Term {
     }
     this.exited = { code: code ?? null }
     clearInterval(this.logTimer)
-    clearTimeout(this.gapTimer)
+    if (this.gapTimer) {
+      clearTimeout(this.gapTimer)
+    }
     this.flushLog()
     this.log('console_output', { term: this.id, target: this.target, exit: code ?? null })
     this.emit('sandbox-console.exit', { term: this.id, code: code ?? null })
   }
 
   /** Kill the terminal (its exit is logged by onExit). */
-  async kill() {
+  async kill(): Promise<void> {
     if (!this.exited) {
       await this.handle.kill()
       // a provider that does not report the exit of a killed terminal
