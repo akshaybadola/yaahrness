@@ -23,7 +23,7 @@
  *   ext.renderers['notify.question'].mod.mount(div, { event, related, session, api })
  */
 import { createContext } from 'react'
-import { contributions, postEvent, REQUEST_HEADERS } from './api.js'
+import { contributions, onGlobal, postEvent, REQUEST_HEADERS } from './api.js'
 
 /** The loaded contributions and the host API factory, shared with deep components. */
 export const ExtContext = createContext({
@@ -160,6 +160,12 @@ export function makeApi({
         headers: { ...(init.headers || {}), ...REQUEST_HEADERS },
       }),
     url: tokenUrl,
+    /**
+     * Listen to the global stream over the page's one shared connection (see api.js onGlobal):
+     * `const off = api.onGlobal('session', (e) => …)`. Prefer it to `new EventSource('/api/stream')`:
+     * every EventSource holds one of the browser's 6 connections to the harness for good.
+     */
+    onGlobal: (type, fn) => onGlobal(type, fn),
     /** Show (and update) a side-pane panel, expanding the pane: openPanel('discovery.pdf', {paper_id}). */
     openPanel: (id, props) => openPanel(id, props, session),
     /** Collapse the pane if that panel is the tab on screen (tabs are fixed). */

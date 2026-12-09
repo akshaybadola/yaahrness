@@ -1702,14 +1702,13 @@ export default function App() {
     loadExtensions()
       .then(setExt)
       .catch(() => {})
-    const es = new EventSource(api.globalStreamUrl)
     let t
-    es.addEventListener('session', () => {
+    const off = api.onGlobal('session', () => {
       clearTimeout(t)
       t = setTimeout(refreshSessions, 300)
     })
     return () => {
-      es.close()
+      off()
       clearTimeout(t)
     }
   }, [refreshSessions])

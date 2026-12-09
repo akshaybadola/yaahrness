@@ -103,8 +103,7 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
 
   useEffect(() => {
     loadApprovals()
-    const es = new EventSource(api.globalStreamUrl)
-    es.addEventListener('session', (e) => {
+    const off = api.onGlobal('session', (e) => {
       let kind = ''
       try {
         kind = JSON.parse(e.data).kind
@@ -122,7 +121,7 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
     }
     window.addEventListener('focus', onFocus)
     return () => {
-      es.close()
+      off()
       clearTimeout(timer.current)
       window.removeEventListener('focus', onFocus)
     }

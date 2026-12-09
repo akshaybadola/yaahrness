@@ -29,8 +29,7 @@ export default function Toasts({ activeId, onOpenSession }) {
   }
 
   useEffect(() => {
-    const es = new EventSource(api.globalStreamUrl)
-    es.addEventListener('session', (e) => {
+    const off = api.onGlobal('session', (e) => {
       let ping
       try {
         ping = JSON.parse(e.data)
@@ -56,7 +55,7 @@ export default function Toasts({ activeId, onOpenSession }) {
     })
     const all = timers.current
     return () => {
-      es.close()
+      off()
       for (const h of all.values()) {
         clearTimeout(h)
       }

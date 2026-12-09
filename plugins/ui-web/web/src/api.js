@@ -185,6 +185,55 @@ export const streamUrl = (id, since) => `/api/sessions/${id}/stream?since=${sinc
 /** URL of the global "something changed" stream used to refresh the session list. */
 export const globalStreamUrl = '/api/stream'
 
+/**
+ * One shared connection to the global stream for the whole page, fanned out to every listener.
+ *
+ * The kernel speaks HTTP/1.1, and browsers allow 6 connections per host across all tabs: each
+ * EventSource holds one for good. With one per component (app, requests, toasts, a plugin
+ * panel...) plus the chat's stream and a console's, the 6 were used up and further requests
+ * (a console's keystrokes) queued forever. Use this instead of `new EventSource(globalStreamUrl)`.
+ *
+ * Example:
+ *   const off = onGlobal('session', (e) => refresh(JSON.parse(e.data)))
+ *   off()   // the connection closes when the last listener goes
+ *
+ * @param {string} type  SSE event name, e.g. "session"
+ * @param {(e: MessageEvent) => void} fn
+ * @returns {() => void} unsubscribe
+ */
+export function onGlobal(type, fn) {
+  if (!shared.es) {
+    shared.es = new EventSource(globalStreamUrl)
+  }
+  let set = shared.listeners.get(type)
+  if (!set) {
+    set = new Set()
+    shared.listeners.set(type, set)
+    shared.es.addEventListener(type, (e) => {
+      for (const f of shared.listeners.get(type) || []) {
+        try {
+          f(e)
+        } catch (err) {
+          console.error('global stream listener failed', err)
+        }
+      }
+    })
+  }
+  set.add(fn)
+  shared.count++
+  return () => {
+    if (set.delete(fn)) {
+      shared.count--
+    }
+    if (shared.count === 0 && shared.es) {
+      shared.es.close()
+      shared.es = null
+      shared.listeners.clear()
+    }
+  }
+}
+const shared = { es: null, listeners: new Map(), count: 0 }
+
 /** Configuration editor data (GET /config). */
 export const getConfig = () => fetch('/api/config').then(json)
 
