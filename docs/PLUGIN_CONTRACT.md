@@ -20,7 +20,7 @@ and every plugin's README must list it (a test enforces that).
 | `serviceMethods` | per provided service, the methods an out-of-process plugin (plugin host, process plugin) may call, and where the call's session id is: `{"sandbox": {"exec": {"session": "0.session"}, "readFile": {"session": 0}, "capabilities": {}}}` (argument index, or `"<index>.<field>"`). The kernel checks that session against the caller's (`sessions` below). Unlisted methods and plain values never leave the kernel; a service without an entry offers nothing out of process. In-process callers get the service itself |
 | `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
-| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]` (a field's `env` names the shell variable that overrides it; `envScale` multiplies a numeric one, e.g. minutes → ms); `env` describe settings named by a variable: one with `path` lives at `plugins.config[id].<path>` and is read with `k.env(NAME)` (the shell overrides it), one without lives under the config file's `env:` and is exported to the kernel's environment (for processes that read it, e.g. a process plugin's cloud credentials). Everything is in the one config file (`harness.config.yaml`); default < file < shell. `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
+| `settings` | `{section?: string, sectionOrder?: number, fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Settings dialog (see "Settings schema" below). `fields` are the plugin's options, keys of `plugins.config[id]`; a field's `env` names the shell variable that overrides it (the kernel applies it to `k.config` and `k.env(NAME)`: the plugin reads no environment itself; `envScale` multiplies a numeric one, e.g. minutes → ms). `env` lists process variables only: names some process must find in its environment (a process plugin's cloud credentials), held under the config file's `env:` and exported to the kernel's environment. Everything is in the one config file (`harness.config.yaml`); default < file < shell. `section` puts all the plugin's options in that Config tab section (an existing one such as `Provider` or `Sandbox`, or a new name; `sectionOrder` orders plugins sharing one, lower first); without it they are in its Plugins card. `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
 | `default` | `false` = not enabled unless listed in config |
 
 Enabling: `harness.config.yaml` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }` (shown as JSON)
@@ -35,7 +35,7 @@ k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logge
 
 `k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
 errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
-`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared: in its `settings.env` (`{key, path?, type, group?, help, default?, placeholder?}`; `default` = the value the code uses when the option is set nowhere, shown with a "default" badge) or as a field's `env`. The web UI's Config tab lists `settings.env` in the section named by `settings.section` (default: the plugin id), and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared: as a field's `env` (an option the shell may override), or in its `settings.env` (`{key, type, group?, help, default?, placeholder?}`: a process variable). `default` = the value the code uses when the option is set nowhere, shown with a "default" badge. A shell variable belongs to one option: a second claim, by another plugin or the same one, is dropped with a warning. Reading `process.env` behind the kernel's back works but is invisible to Settings: declare the field instead. In this repo `tests/env-declared.test.mjs` fails on an undeclared one. (An older manifest's `settings.env` entry with a `path` is read as a field `{key: path, env: key}`, with a deprecation warning.) Debug lines always also go to
 `<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
@@ -132,7 +132,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `policy`, `context`, `assets` | booleans |
 | `http.routes`, `http.root` | booleans |
 | `contribute`, `lifecycle` | extension points / hook names |
-| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included. Out of process, a name the kernel or another plugin also declares (e.g. `ANTHROPIC_API_KEY`, declared by `llm`) is withheld unless the operator grants it: `plugins.grants.<id>.secrets` (kernel/secrets.ts; the log shows a `SECRET WITHHELD` banner) |
+| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The plugin's own variables (`settings.env` keys and its fields' `env`) are always included. Out of process, a name the kernel or another plugin also declares (e.g. `ANTHROPIC_API_KEY`, declared by `llm`) is withheld unless the operator grants it: `plugins.grants.<id>.secrets` (kernel/secrets.ts; the log shows a `SECRET WITHHELD` banner) |
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins), optionally with a port (`"api.x.com:443"`: that port only). A private or loopback address only when host **and port** are named literally (`"127.0.0.1:8001"`); the harness's own API port never |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
@@ -186,10 +186,10 @@ are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` ser
 
 ## Settings schema (`settings` in plugin.json)
 
-The Configuration editor (web UI → ⚙ Configuration) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest.
-`GET /api/config` returns them (secret-typed values masked); `PUT /api/config/plugins/:id` validates against them before writing the config file.
+The Settings dialog (web UI → ⚙ Settings) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest: in the Config tab section named by `settings.section`, else in its Plugins card. Under every field it shows where the config file holds it (`plugins.config.<id>.<key>`) and its shell variable (`env`), or "no shell variable".
+`GET /api/config` returns them (secret-typed values masked, shell overrides in `shellValues`); `PUT /api/config/plugins/:id` validates against them before writing the config file.
 
-A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?}`:
+A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?, env?, envScale?, apply?, handEdit?}` (`group`: the box it is shown in; `handEdit`: the API refuses to write it, for settings that pick programs to run):
 
 | type | value | editor |
 |---|---|---|
@@ -197,25 +197,27 @@ A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, ma
 | `integer`, `number` | number (`min`, `max`) | number input |
 | `boolean` | true / false | checkbox |
 | `enum` | one of `values` | select |
-| `csv` | comma-separated string | tag list |
+| `csv` | list of words (a comma-separated string is accepted too) | tag list |
 | `list` | array of `item` (a field without `key`) | repeatable rows |
 | `object` | object with sub-`fields` | nested form |
 | `json` | anything | JSON textarea |
 
 `key` may be a dot path (`limits.judge`). An unset value means "use the plugin's default"; keys not in the schema are kept as they are.
-Env fields hold strings whatever their `type`; the type only picks the editor. Every change needs a kernel restart (`POST /api/config/restart`, a button in the editor).
+A shell variable's value is parsed by the field's type (numbers, booleans as 1/0/true/false/yes/no/on/off, lists as a JSON array or words, JSON); one that does not parse is ignored with a warning, and Settings shows it as ignored. Process variables (`settings.env`) are strings; a change to one needs a kernel restart (`POST /api/config/restart`, a button in the editor).
 
 Example:
 ```json
 "settings": {
+  "section": "Sandbox",
   "fields": [
-    { "key": "memory", "type": "string", "placeholder": "2g" },
+    { "key": "memory", "type": "string", "placeholder": "2g", "group": "Limits", "env": "MY_SANDBOX_MEMORY" },
+    { "key": "idleMs", "type": "integer", "group": "Limits", "env": "MY_SANDBOX_IDLE_MIN", "envScale": 60000 },
     { "key": "network", "type": "enum", "values": ["auto", "none", "egress"] },
     { "key": "rules", "type": "list", "item": { "type": "object", "fields": [
         { "key": "path", "type": "string", "required": true },
         { "key": "access", "type": "enum", "values": ["none", "r", "rw"] } ] } }
   ],
-  "env": [ { "key": "MY_API_KEY", "type": "secret", "group": "My service" } ]
+  "env": [ { "key": "MY_CLOUD_TOKEN", "type": "secret", "help": "Read by my process plugin's SDK from its environment" } ]
 }
 ```
 

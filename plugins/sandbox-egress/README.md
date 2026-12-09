@@ -21,7 +21,7 @@ fails. Details and residual risks: `docs/SANDBOX_CONTRACT.md`.
 | | `assets:ui` | serves `ui/*` at `/api/assets/sandbox-egress/` |
 | onStop | | stops the proxy, stops watching the allowlist |
 | routes / policies / context / events / lifecycle | – | |
-| config (shell variable) | keys of `plugins.config["sandbox-egress"]`, each overridden from the shell by the variable in front: `SANDBOX_EGRESS_PORT` (3128, `port`), `SANDBOX_EGRESS_LISTEN` (`listen`, `127.0.0.1`, host bind address), `SANDBOX_EGRESS_PROXY_HOST` (`proxyHost`, `host.containers.internal`, used in `HTTP_PROXY`), `SANDBOX_EGRESS_PROXY_ADDR` (`proxyAddr`, proxy IP as seen from the sandbox; default: the backend resolves the host name), `SANDBOX_EGRESS_PYTHON` (`python`, hand-edit only); config `allow: [...]` = initial allowlist | |
+| config (shell variable) | keys of `plugins.config["sandbox-egress"]`, shown with sandbox-podman's under Settings → Config → Sandbox, group Network (`settings.section`, `sectionOrder` 20); each overridden from the shell by the variable in front: `SANDBOX_EGRESS_PORT` (3128, `port`), `SANDBOX_EGRESS_LISTEN` (`listen`, `127.0.0.1`, host bind address), `SANDBOX_EGRESS_PROXY_HOST` (`proxyHost`, `host.containers.internal`, used in `HTTP_PROXY`), `SANDBOX_EGRESS_PROXY_ADDR` (`proxyAddr`, proxy IP as seen from the sandbox; default: the backend resolves the host name), `SANDBOX_EGRESS_PYTHON` (`python`, hand-edit only); no shell variable: `allow: [...]` (initial allowlist), `allowPrivate` (tests only) | |
 | files | `<home>/plugins/sandbox-egress/allow.txt` | one host per line, `*.x.com` = subdomains only; read by the plugin and the proxy, reloaded when it changes |
 | processes | `python3 egress_proxy.py` | one per kernel, on the host |
 
