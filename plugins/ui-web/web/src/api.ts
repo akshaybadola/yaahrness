@@ -430,15 +430,15 @@ export const setPluginEnabled = (id: string, enabled: boolean, opts: object = {}
 export const planPluginEnabled = (id: string, enabled: boolean): Promise<any> =>
   fetch(`/api/config/plan?id=${encodeURIComponent(id)}&enabled=${enabled}`).then(json)
 
-/** Edit the harness env file: `{set: {KEY: value}, unset: [KEY]}`. */
+/**
+ * Set or remove options by variable name: `{set: {KEY: value}, unset: [KEY]}`. Each is written
+ * where the config file holds it (`server.port`, `plugins.config.llm.providers.azure.key`, `env.KEY`).
+ */
 export const saveEnv = (body: { set?: Record<string, string>; unset?: string[] }) =>
   post('/api/config/env', body, 'PUT')
-/** Choose the config/env file: `{config?, env?: path | null, copy?}`; used after a restart. */
-export const saveLocations = (body: {
-  config?: string | null
-  env?: string | null
-  copy?: boolean
-}) => post('/api/config/locations', body, 'PUT')
+/** Choose the config file: `{config?: path | null, copy?}`; used after a restart. */
+export const saveLocations = (body: { config?: string | null; copy?: boolean }) =>
+  post('/api/config/locations', body, 'PUT')
 /** Plugins a chat can switch and the defaults for new chats (agent-loop). */
 export const defaultSessionPlugins = () => fetch('/api/agent-loop/plugins').then(json)
 

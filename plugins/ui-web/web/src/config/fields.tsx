@@ -322,6 +322,7 @@ export function FieldEditor({
   inline,
   masked,
   extra,
+  locked,
 }: EditorProps & {
   error?: string | undefined
   /** the editor alone (list items) */
@@ -330,13 +331,19 @@ export function FieldEditor({
   inline?: boolean
   /** shown next to the label (a badge) */
   extra?: ReactNode
+  /** why it cannot be edited here (e.g. a shell variable overrides it); disables the editor */
+  locked?: string | undefined
 }) {
   const E = own(editors, field.type) || JsonEditor
   let editor = <E field={field} value={value} onChange={onChange} masked={masked} />
-  if (field.handEdit) {
-    // it picks programs to run: the kernel refuses to write it (docs/SECURITY.md, finding A)
+  if (field.handEdit || locked) {
+    // handEdit: it picks programs to run, the kernel refuses to write it (docs/SECURITY.md, A)
     editor = (
-      <fieldset disabled className="hand-edit" title="Edit the file by hand to change this">
+      <fieldset
+        disabled
+        className="hand-edit"
+        title={locked || 'Edit the config file by hand to change this'}
+      >
         {editor}
       </fieldset>
     )

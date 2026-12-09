@@ -1,6 +1,7 @@
 /**
- * Configuration editing: typed settings from manifests, validation, plugins.enabled, the env file,
- * and an in-process restart through the kernel host (kernel/host.ts).
+ * Configuration editing: typed settings from manifests, validation, plugins.enabled, options set by
+ * variable name (all in the one config file), and an in-process restart through the kernel host
+ * (kernel/host.ts).
  *
  * Example:
  *   REPO=$PWD node --test tests/config.test.mjs
@@ -11,6 +12,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import YAML from 'yaml'
 import { createHost } from '../kernel/host.ts'
 import {
   applyValues,
@@ -18,7 +20,6 @@ import {
   readEnvFile,
   setPath,
   validateField,
-  writeEnvFile,
 } from '../kernel/settings.ts'
 import { tmp, REPO } from './helpers.mjs'
 
@@ -68,11 +69,10 @@ test('settings: validation by type, dot paths, unknown keys kept, schema check',
   )
 })
 
-test('env file: round trip with quoting, mode 0600', () => {
+test('readEnvFile (the old env file, for config:migrate): quoting, comments, export', () => {
   const file = path.join(tmp(), 'harness.env')
-  writeEnvFile(file, { A: 'plain-1.2', B: 'has space "q"', C: '' })
-  assert.deepEqual(readEnvFile(file), { A: 'plain-1.2', B: 'has space "q"', C: '' })
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  fs.writeFileSync(file, '# c\nA=plain-1.2\nB="has space \\"q\\""\nexport C=\nD=\'x y\'\n')
+  assert.deepEqual(readEnvFile(file), { A: 'plain-1.2', B: 'has space "q"', C: '', D: 'x y' })
 })
 
 /** Start a host in a temp root with the fixture plugins and serve it over HTTP. */
@@ -80,8 +80,8 @@ async function start(config) {
   const root = tmp('root-')
   const home = path.join(root, 'harness-data')
   fs.writeFileSync(
-    path.join(root, 'harness.config.json'),
-    JSON.stringify({
+    path.join(root, 'harness.config.yaml'),
+    YAML.stringify({
       pluginDirs: [FIXTURES, path.join(REPO, 'plugins')],
       ...config,
       plugins: { trusted: [FIXTURES, path.join(REPO, 'plugins')], ...(config.plugins || {}) },
@@ -115,7 +115,7 @@ async function start(config) {
     home,
     host,
     api,
-    file: () => JSON.parse(fs.readFileSync(path.join(root, 'harness.config.json'), 'utf8')),
+    file: () => YAML.parse(fs.readFileSync(path.join(root, 'harness.config.yaml'), 'utf8')),
     close: async () => {
       await host.stop()
       await new Promise((r) => server.close(r))
@@ -124,6 +124,7 @@ async function start(config) {
       }
       delete process.env.DEMO_MODEL
       delete process.env.DEMO_API_KEY
+      delete process.env.DEMO_COUNT
     },
   }
 }
@@ -141,7 +142,8 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.deepEqual(demo.schemaErrors, [])
     assert.deepEqual(
       v.envFields.filter((f) => f.plugin === 'settings-demo').map((f) => f.key),
-      ['DEMO_API_KEY', 'DEMO_MODEL'],
+      ['DEMO_API_KEY', 'DEMO_MODEL', 'DEMO_ENDPOINT'],
+      'settings.env only: a field with a shell variable (count, DEMO_COUNT) stays in its plugin card',
     )
 
     let r = await h.api('PUT', '/config/plugins/settings-demo', {
@@ -194,15 +196,21 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     ])
 
     r = await h.api('PUT', '/config/env', {
-      set: { DEMO_MODEL: 'gpt-x', DEMO_API_KEY: 'sk-1234567890abcd' },
+      set: { DEMO_MODEL: 'gpt-x', DEMO_API_KEY: 'sk-1234567890abcd', DEMO_ENDPOINT: 'http://e' },
     })
     assert.equal(r.status, 200)
     assert.equal((await h.api('PUT', '/config/env', { set: { 'BAD-NAME': 'x' } })).status, 400)
+    // every option lands in the one config file: env: for process variables, the plugin's config
+    // for one with a path
+    assert.deepEqual(h.file().env, { DEMO_MODEL: 'gpt-x', DEMO_API_KEY: 'sk-1234567890abcd' })
+    assert.equal(h.file().plugins.config['settings-demo'].endpoint, 'http://e')
+    assert.ok(!fs.existsSync(path.join(h.home, 'harness.env')), 'no env file any more')
     v = (await h.api('GET', '/config')).json
     assert.equal(v.restartNeeded, true)
     assert.equal(v.env.DEMO_API_KEY.value, '••••abcd', 'secrets are masked')
     assert.equal(v.env.DEMO_MODEL.source, 'file')
-    assert.equal(fs.statSync(path.join(h.home, 'harness.env')).mode & 0o777, 0o600)
+    assert.equal(v.env.DEMO_ENDPOINT.source, 'file')
+    assert.equal(fs.statSync(path.join(h.root, 'harness.config.yaml')).mode & 0o777, 0o600)
 
     assert.equal(
       (await h.api('GET', '/settings-demo/state')).status,
@@ -216,7 +224,8 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal(h.host.kernel.token, oldToken)
     const st = (await h.api('GET', '/settings-demo/state')).json
     assert.equal(st.config.count, 3)
-    assert.equal(st.model, 'gpt-x', 'env file applied on restart')
+    assert.equal(st.model, 'gpt-x', 'env: exported on restart')
+    assert.equal(st.endpoint, 'http://e', 'a placed option read through k.env')
     v = (await h.api('GET', '/config')).json
     assert.equal(v.restartNeeded, false)
     const loaded = v.plugins.find((p) => p.id === 'settings-demo')
@@ -225,9 +234,20 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal(loaded.effective.mode, 'b')
 
     // removing a variable from the file takes it out of the environment on the next restart
-    await h.api('PUT', '/config/env', { unset: ['DEMO_MODEL'] })
+    await h.api('PUT', '/config/env', { unset: ['DEMO_MODEL', 'DEMO_ENDPOINT'] })
+    assert.equal(h.file().env.DEMO_MODEL, undefined)
+    assert.equal(h.file().plugins.config['settings-demo'].endpoint, undefined)
     await h.api('POST', '/config/restart')
     assert.equal((await h.api('GET', '/settings-demo/state')).json.model, null)
+    assert.equal(process.env.DEMO_MODEL, undefined)
+
+    // the shell wins over the file: count is 3 in the file, DEMO_COUNT=5 in the shell
+    process.env.DEMO_COUNT = '5'
+    await h.api('POST', '/config/restart')
+    assert.equal((await h.api('GET', '/settings-demo/state')).json.config.count, 5)
+    v = (await h.api('GET', '/config')).json
+    assert.deepEqual(v.plugins.find((p) => p.id === 'settings-demo').shell, { count: 'DEMO_COUNT' })
+    assert.equal(v.plugins.find((p) => p.id === 'settings-demo').config.count, 3, 'file as saved')
   } finally {
     await h.close()
   }
@@ -291,50 +311,47 @@ test('sandbox-podman reports the config it runs with (env and defaults applied)'
   }
 })
 
-test('locations: config and env files chosen in the UI are used after a restart; shell wins', async () => {
+test('locations: the config file chosen in the UI is used after a restart; shell wins', async () => {
   const h = await start({})
   try {
     const before = (await h.api('GET', '/config')).json
     assert.equal(before.locations.config.source, 'default')
-    assert.equal(before.locations.env.path, before.envPath)
+    assert.equal(before.locations.env, undefined, 'no env file')
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loc-'))
-    const envNew = path.join(dir, 'other.env')
-    let r = await h.api('PUT', '/config/locations', { env: envNew, copy: true })
+    const next = path.join(dir, 'other.yaml')
+    let r = await h.api('PUT', '/config/locations', { config: next, copy: true })
     assert.equal(r.status, 200, JSON.stringify(r.json))
-    assert.equal(r.json.locations.env.source, 'file')
-    assert.ok(fs.existsSync(envNew) || !fs.existsSync(before.envPath), 'copied when present')
+    assert.equal(r.json.locations.config.source, 'file')
+    assert.ok(fs.existsSync(next), 'copied')
+    assert.equal(fs.statSync(next).mode & 0o777, 0o600)
     assert.equal((await h.api('GET', '/config')).json.restartNeeded, true)
-    r = await h.api('PUT', '/config/locations', { config: path.join(dir, 'missing', 'x.json') })
+    r = await h.api('PUT', '/config/locations', { config: path.join(dir, 'missing', 'x.yaml') })
     assert.equal(r.status, 400)
-    assert.equal(
-      (await h.api('PUT', '/config/env', { set: { HARNESS_ENV_FILE: '/x' } })).status,
-      400,
-      'locations cannot be set inside the env file',
-    )
+    for (const name of ['HARNESS_CONFIG', 'HARNESS_HOME', 'HARNESS_ENV_FILE', 'HARNESS_PLUGINS']) {
+      r = await h.api('PUT', '/config/env', { set: { [name]: '/x' } })
+      assert.equal(r.status, 400, `${name} cannot be set in the config file`)
+    }
     await h.api('POST', '/config/restart', {})
-    const after = (await h.api('GET', '/config')).json
-    assert.equal(after.envPath, envNew)
-    r = await h.api('PUT', '/config/locations', { env: null })
-    assert.equal(r.json.locations.env.source, 'default')
+    assert.equal((await h.api('GET', '/config')).json.configPath, next)
+    r = await h.api('PUT', '/config/locations', { config: null })
+    assert.equal(r.json.locations.config.source, 'default')
   } finally {
     await h.close()
   }
 })
 
-test('envState: declared non-secret keys are not masked by name (*_MAX_OUTPUT_TOKENS)', async () => {
-  const { envState } = await import('../kernel/settings.ts')
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envstate-'))
-  const file = path.join(dir, 'harness.env')
-  fs.writeFileSync(
-    file,
-    'GEMINI_MAX_OUTPUT_TOKENS=8192\nGEMINI_API_KEY=abcdefghijkl\nSTRAY_TOKEN=abcdefghijkl\n',
-  )
-  const s = envState(
-    file,
-    ['GEMINI_MAX_OUTPUT_TOKENS', 'GEMINI_API_KEY'],
-    new Set(['GEMINI_API_KEY']),
-  )
+test('optionStates: declared non-secret keys are not masked by name (*_MAX_OUTPUT_TOKENS)', async () => {
+  const { optionStates, optionsOf } = await import('../kernel/options.ts')
+  const llm = JSON.parse(fs.readFileSync(path.join(REPO, 'plugins/llm/plugin.json'), 'utf8'))
+  const config = {
+    plugins: {
+      config: { llm: { providers: { gemini: { maxOutputTokens: 8192, key: 'abcdefghijkl' } } } },
+    },
+    env: { STRAY_TOKEN: 'abcdefghijkl' },
+  }
+  const s = optionStates(config, optionsOf([llm]))
   assert.equal(s.GEMINI_MAX_OUTPUT_TOKENS.value, '8192')
   assert.equal(s.GEMINI_API_KEY.value, '••••ijkl')
+  assert.equal(s.GEMINI_API_KEY.source, 'file')
   assert.equal(s.STRAY_TOKEN.value, '••••ijkl', 'undeclared keys still masked by name')
 })

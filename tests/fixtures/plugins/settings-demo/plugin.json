@@ -1,14 +1,14 @@
 {
   "id": "settings-demo",
   "version": "1.0.0",
-  "description": "Test fixture: one settings field of every type, an env field, and a route that reports what it got.",
+  "description": "Test fixture: one settings field of every type, env fields (one placed in its config, one field with a shell variable), and a route that reports what it got.",
   "default": false,
   "settings": {
     "fields": [
       { "key": "name", "type": "string" },
       { "key": "notes", "type": "text" },
       { "key": "token", "type": "secret" },
-      { "key": "count", "type": "integer", "min": 1, "max": 10 },
+      { "key": "count", "type": "integer", "min": 1, "max": 10, "env": "DEMO_COUNT" },
       { "key": "ratio", "type": "number", "apply": "live" },
       { "key": "on", "type": "boolean", "apply": "sandbox" },
       { "key": "mode", "type": "enum", "values": ["a", "b"] },
@@ -30,7 +30,8 @@
     ],
     "env": [
       { "key": "DEMO_API_KEY", "type": "secret", "group": "Demo" },
-      { "key": "DEMO_MODEL", "type": "string", "group": "Demo" }
+      { "key": "DEMO_MODEL", "type": "string", "group": "Demo" },
+      { "key": "DEMO_ENDPOINT", "path": "endpoint", "type": "string", "group": "Demo" }
     ]
   },
   "capabilities": {"http": {"routes": true}}

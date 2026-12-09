@@ -10,10 +10,16 @@ import type { Field } from '../../../../../sdk/settings.ts'
 
 export type { Field }
 
-/** An environment variable a plugin (or the kernel) declares. */
+/**
+ * An option the Config tab shows, by its shell variable name (`key`): the kernel's and plugins'
+ * `settings.env`. `path` is where the config file holds it (null: shell only).
+ */
 export interface EnvField extends Field {
   plugin: string
   section?: string
+  path?: string | null
+  /** only the shell sets it (HARNESS_HOME, HARNESS_PLUGINS…) */
+  shellOnly?: boolean
 }
 
 /** A folder a plugin asks for, and what became of the request. */
@@ -77,22 +83,24 @@ export interface PluginView {
   mounts: MountView[]
   where?: Where
   schemaErrors: string[]
-  /** what harness.config.json holds for it */
+  /** what the config file holds for it (secrets masked) */
   config: Record<string, unknown>
+  /** keys of its config the shell overrides -> the variable */
+  shell?: Record<string, string>
   /** the values in effect, if the plugin reports them */
   effective: Record<string, unknown> | null
 }
 
-/** A variable's value and where it comes from (secrets are masked). */
+/** An option's value and where it comes from (secrets are masked): shell > file > default. */
 export interface EnvState {
   value: string
   source: 'file' | 'shell' | 'default' | 'unset'
-  /** also set in the shell (the file wins) */
+  /** set in the shell (it wins over the file) */
   shell?: boolean
   set?: boolean
 }
 
-/** Where the config or env file is, and who decided it. */
+/** Where the config file is, and who decided it. */
 export interface Location {
   path?: string
   source?: string
@@ -107,8 +115,9 @@ export interface ConfigView {
   restartNeeded: boolean
   sandboxRestartable: boolean
   configPath: string
-  envPath: string
-  locations?: Partial<Record<'config' | 'env', Location>>
+  locations?: Partial<Record<'config', Location>>
+  /** files an older harness read that are ignored now (npm run config:migrate) */
+  legacy?: { file: string; message: string }[]
   pluginsFromEnv: string | null
   runtimeConfig?: {
     trusted: { path: string; given: string }[]
@@ -133,6 +142,8 @@ export interface EnablePlan {
 export interface SaveResult {
   restartNeeded?: boolean
   sandboxRestart?: boolean
+  /** saved keys the shell overrides ("memory (SANDBOX_MEMORY)") */
+  shadowed?: string[]
 }
 
 /** GET /agent-loop/plugins: plugins a chat can switch and the defaults for new chats. */

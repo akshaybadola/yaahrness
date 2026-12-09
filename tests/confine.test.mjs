@@ -494,3 +494,22 @@ test('refusedMount follows symlinks: a link to or into the harness data dir is r
   assert.equal(refusedMount(kernel, p.join(base, 'ok')), null)
   fs.rmSync(base, { recursive: true, force: true })
 })
+
+test('refusedMount: the config file (API keys) and folders holding it are refused', async () => {
+  const p = await import('node:path')
+  const fsm = await import('node:fs')
+  const os = await import('node:os')
+  const { refusedMount } = await import('../kernel/confine.ts')
+  const base = fsm.mkdtempSync(p.join(os.tmpdir(), 'cfgmount-'))
+  const project = p.join(base, 'project')
+  fsm.mkdirSync(p.join(project, 'src'), { recursive: true })
+  const configPath = p.join(project, 'harness.config.yaml')
+  fsm.writeFileSync(configPath, 'env: {}\n')
+  fsm.symlinkSync(project, p.join(base, 'link'))
+  // the data dir is elsewhere: only the config file decides here
+  const kernel = { home: p.join(base, 'data'), configPath }
+  assert.match(refusedMount(kernel, project), /contains the config file/)
+  assert.match(refusedMount(kernel, configPath), /contains the config file/)
+  assert.match(refusedMount(kernel, p.join(base, 'link')), /contains the config file/)
+  assert.equal(refusedMount(kernel, p.join(project, 'src')), null)
+})

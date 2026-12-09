@@ -18,7 +18,8 @@ import { createAuth, tokenMatches } from './auth.ts'
 import { containedDir, env, fail, readJson } from './util.ts'
 import { defaultConfigPath, readConfig } from './configfile.ts'
 import { loadPlugins } from './plugins.ts'
-import { envFilePath } from './settings.ts'
+import { getPath } from './settings.ts'
+import { envString, optionsOf, withShell } from './options.ts'
 import { coreRoutes } from './routes.ts'
 import { compileRoute, newRecord } from './router.ts'
 import { Capabilities, declared } from './caps.ts'
@@ -41,7 +42,7 @@ import type { PluginApi } from '../sdk/types.ts'
 /** A declared capability value as a list (booleans and null: empty). */
 const asList = (d: string[] | boolean | null): string[] => (Array.isArray(d) ? d : [])
 
-/** The kernel config (harness.config.json / .yaml): read from a file, checked where used. */
+/** The kernel config (harness.config.yaml): read from a file, checked where used. */
 export type KernelConfig = Record<string, any>
 
 /** A plugin manifest as the kernel holds it (plugin.json plus what the loader sets). */
@@ -103,7 +104,6 @@ export async function createKernel({
   home,
   config,
   configPath,
-  envPath,
   host,
   pluginDirs,
   auth,
@@ -112,7 +112,6 @@ export async function createKernel({
   home?: string
   config?: KernelConfig
   configPath?: string | null
-  envPath?: string
   host?: any
   pluginDirs?: string[]
   auth?: Auth
@@ -124,7 +123,6 @@ export async function createKernel({
   // sign-in state: the host's (token file, survives in-process restarts) or a fresh in-memory one
   const k = new Kernel({ root, home, config, pluginDirs, auth: auth || host?.auth })
   k.configPath = configPath || null
-  k.envPath = envPath || envFilePath(home)
   k.host = host || null
   await k.start()
   return k
@@ -175,7 +173,6 @@ export class Kernel {
   readonly sessionGrants: SessionGrants
   readonly caps: Capabilities
   configPath: string | null = null
-  envPath = ''
   host: any = null
   netproxy: NetProxy | null = null
   hosts: any = null
@@ -484,7 +481,12 @@ export class Kernel {
    */
   configOf(owner: string) {
     const c = this.config.plugins?.config?.[owner]
-    return c && typeof c === 'object' ? structuredClone(c) : undefined
+    const m = this.plugins.get(owner)?.manifest
+    if (!c || typeof c !== 'object') {
+      return undefined
+    }
+    // the shell overrides the file here as everywhere (kernel/options.ts)
+    return m ? withShell({ ...m, id: owner }, c).config : structuredClone(c)
   }
 
   /**
@@ -606,6 +608,12 @@ export class Kernel {
       }
     }
     const plog = kernel.logger.scope(pluginId)
+    // the plugin's own options with a place in its config (k.env reads them from there)
+    const ownOptions = new Map(
+      optionsOf(manifest?.id ? [{ ...manifest, id: pluginId }] : [])
+        .filter((o) => o.owner === pluginId && o.path[0] === 'plugins')
+        .map((o) => [o.name, o]),
+    )
     /** Log one registration (kernel.log; debug). */
     const reg = (what: string, fields: any) =>
       plog.debug(
@@ -623,12 +631,21 @@ export class Kernel {
         fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
         return dataDir
       },
-      /** Read an environment variable; only names declared in `capabilities.secrets` (when declared). */
+      /**
+       * Read a setting by its variable name; only names declared in `capabilities.secrets` (when
+       * declared). One of the plugin's own options (settings.env with `path`, a field with `env`)
+       * comes from its config, where the shell already overrode the file; else the environment.
+       */
       env: (name: string) => {
         gate('secrets', name)
         // in process this never refuses (kernel/secrets.ts); kept so the rule has one home
         if (secretRefusal(kernel, { ...manifest, id: pluginId }, name)) {
           return ''
+        }
+        const o = ownOptions.get(name)
+        if (o) {
+          const v = getPath(config, o.path.slice(3).join('.'))
+          return envString(v ?? o.field.default).trim()
         }
         return env(name)
       },

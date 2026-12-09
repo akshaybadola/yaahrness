@@ -8,8 +8,8 @@
 #                       which package installs to run on top of the base
 #   SANDBOX_IMAGE       resulting tag (default localhost/chat-sandbox:latest)
 #
-# Unset variables are taken from the harness env file ($HARNESS_HOME/harness.env, default
-# harness-data/harness.env; edited in the web UI under Settings → Config → Sandbox).
+# Unset variables are taken from the config file (harness.config.yaml: sandbox-podman's
+# build.baseImage, build.install and image; edited in the web UI under Settings).
 #
 # Example (reuse an image you already have, install nothing, no downloads):
 #   SANDBOX_BASE_IMAGE=localhost/omp:v6 SANDBOX_INSTALL=none npm run sandbox:build
@@ -17,27 +17,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# fromEnvFile <name>: the variable's value in the harness env file ('' when absent).
-ENV_FILE="${HARNESS_HOME:-harness-data}/harness.env"
-fromEnvFile() {
-  [[ -f "$ENV_FILE" ]] || return 0
-  local line
-  line=$(grep -E "^$1=" "$ENV_FILE" | tail -n 1) || return 0
-  line="${line#*=}"
-  # JSON-quoted values ("…") as written by the web UI
-  if [[ "$line" == \"*\" ]]; then
-    line=$(node -e 'process.stdout.write(JSON.parse(process.argv[1]))' "$line")
-  fi
-  printf '%s' "$line"
-}
-for v in SANDBOX_BASE_IMAGE SANDBOX_INSTALL SANDBOX_IMAGE; do
-  if [[ -z "${!v:-}" ]]; then
-    val=$(fromEnvFile "$v")
-    if [[ -n "$val" ]]; then
-      export "$v=$val"
-    fi
-  fi
-done
+# the shell wins; else the config file, else the declared default (scripts/config-get.mjs)
+mapfile -t from_config < <(node scripts/config-get.mjs SANDBOX_BASE_IMAGE SANDBOX_INSTALL SANDBOX_IMAGE)
+SANDBOX_BASE_IMAGE="${from_config[0]}"
+SANDBOX_INSTALL="${from_config[1]}"
+SANDBOX_IMAGE="${from_config[2]}"
 
 BASE="${SANDBOX_BASE_IMAGE:-docker.io/library/node:22-bookworm-slim}"
 INSTALL="${SANDBOX_INSTALL:-all}"

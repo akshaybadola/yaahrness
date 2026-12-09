@@ -1,7 +1,8 @@
 /**
- * Every environment variable the code reads is declared for the web UI's Config tab: in
- * KERNEL_ENV (kernel/settings.js) or a plugin's plugin.json `settings.env`. Variables the harness
- * sets for its own child processes are listed in INTERNAL below.
+ * Every environment variable the code reads is a declared option (so it has a place in the config
+ * file and shows in Settings): in KERNEL_ENV (kernel/settings.ts), a plugin's plugin.json
+ * `settings.env`, or the `env` of one of its `settings.fields`. Variables the harness sets for its
+ * own child processes are listed in INTERNAL below.
  *
  * Example:
  *   REPO=$PWD node --test tests/env-declared.test.mjs
@@ -22,6 +23,7 @@ const INTERNAL = new Set([
   'HARNESS_HOST_GROUP', // kernel → plugin host processes
   'HARNESS_PLUGIN_ID', // kernel → process plugins
   'HARNESS_CAPS_DUMP', // capability test tooling
+  'HARNESS_ENV_FILE', // where the old env file was: read by npm run config:migrate only
   // sandbox-egress → its proxy child process
   'EGRESS_ALLOW_FILE',
   'EGRESS_HOST',
@@ -83,14 +85,16 @@ function used() {
   return found
 }
 
-/** Declared env fields: kernel + every plugin manifest. */
+/** Declared env fields: kernel + every plugin manifest (fields with `env` under that name). */
 function declared() {
   const fields = [...KERNEL_ENV]
   const dir = path.join(REPO, 'plugins')
   for (const id of fs.readdirSync(dir)) {
     const mf = path.join(dir, id, 'plugin.json')
     if (fs.existsSync(mf)) {
-      fields.push(...(JSON.parse(fs.readFileSync(mf, 'utf8')).settings?.env || []))
+      const s = JSON.parse(fs.readFileSync(mf, 'utf8')).settings || {}
+      fields.push(...(s.env || []))
+      fields.push(...(s.fields || []).filter((f) => f.env).map((f) => ({ ...f, key: f.env })))
     }
   }
   return fields
@@ -101,7 +105,11 @@ test('every environment variable the code reads is declared for the Config tab',
   const missing = [...used()]
     .filter(([k]) => !keys.has(k) && !INTERNAL.has(k))
     .map(([k, f]) => `${k} (${f})`)
-  assert.deepEqual(missing, [], 'declare these in plugin.json settings.env or KERNEL_ENV')
+  assert.deepEqual(
+    missing,
+    [],
+    'declare these in plugin.json settings (env, or a field env) or KERNEL_ENV',
+  )
 })
 
 test('declared env fields are valid, unique and documented', () => {

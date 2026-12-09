@@ -8,7 +8,7 @@
     "http:root"
   ],
   "settings": {
-    "confirmDisable": "After a restart this web UI is gone: only the HTTP API remains (/api). To get it back, add \"ui-web\" to plugins.enabled in harness.config.json. Without a UI, ACT tools need another way to be approved (POST /api/approvals/:id, or approvals config alwaysAllow / a headless tools mode).",
+    "confirmDisable": "After a restart this web UI is gone: only the HTTP API remains (/api). To get it back, add \"ui-web\" to plugins.enabled in harness.config.yaml. Without a UI, ACT tools need another way to be approved (POST /api/approvals/:id, or approvals config alwaysAllow / a headless tools mode).",
     "fields": [
       {
         "key": "dist",

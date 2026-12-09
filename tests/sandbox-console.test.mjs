@@ -2,7 +2,7 @@
  * sandbox-console: the cwd/env wrapper against real bash, the provider contract with fakes,
  * agent isolation, terminal transport (POST ordering, a 1 MB paste, the flood cap, SSE reconnect),
  * the audit trail, /sh, the trainer config guard and the node-pty-missing fallback. The plugin runs
- * in-process and in a plugin host (`host:console`, as harness.config.example.json has it).
+ * in-process and in a plugin host (`host:console`, `plugins.runtime` in the config file).
  *
  * Example:
  *   REPO=$PWD node --test tests/sandbox-console.test.mjs

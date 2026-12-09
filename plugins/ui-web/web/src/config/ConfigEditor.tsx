@@ -1,9 +1,10 @@
 /**
  * The configuration editor: plugins (enable/disable, typed settings from their manifests, or the
- * raw JSON) and the Config tab: the harness environment (typed variables the kernel and plugins
- * declare, grouped into sections, plus custom ones).
- * Everything is saved to harness.config.json / harness.env through /api/config and applies after
- * a kernel restart (a button here), followed by a page reload.
+ * raw JSON) and the Config tab: options the kernel and plugins declare by variable name, grouped
+ * into sections, plus custom environment variables.
+ * Everything is saved to the one config file (harness.config.yaml) through /api/config; a shell
+ * variable overrides the file. Changes apply after a kernel restart (a button here), followed by a
+ * page reload.
  *
  * Example:
  *   {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
@@ -166,7 +167,7 @@ function Deps({ p }: { p: PluginView }) {
 
 /**
  * Where a plugin runs (in the kernel, its own plugin host, a process under bwrap or not), with
- * the config that decided it in the tooltip. Read-only: set in harness.config.json.
+ * the config that decided it in the tooltip. Read-only: set in the config file.
  */
 function WhereBadge({ where }: { where: Where | undefined }) {
   if (!where?.mode) {
@@ -191,7 +192,7 @@ function WhereBadge({ where }: { where: Where | undefined }) {
         : 'Runs as its own process.',
     `Why: ${where.reason}.`,
     c?.why ? `Confinement: ${c.why}.` : '',
-    'Change it in harness.config.json (plugins.trusted, plugins.runtime, plugins.confine).',
+    'Change it in the config file (plugins.trusted, plugins.runtime, plugins.confine).',
   ]
     .filter(Boolean)
     .join(' ')
@@ -499,12 +500,15 @@ function PluginCard({
         r = await api.savePluginConfig(p.id, { values })
       }
       setSbx(!!r.sandboxRestart)
+      const shadowed = r.shadowed?.length
+        ? ` The shell still overrides ${r.shadowed.join(', ')}.`
+        : ''
       setMsg(
-        r.restartNeeded
+        (r.restartNeeded
           ? 'Saved. Restart to apply.'
           : r.sandboxRestart
             ? 'Applied. Running sandboxes keep their old settings until restarted.'
-            : 'Saved and applied.',
+            : 'Saved and applied.') + shadowed,
       )
       onSaved()
     } catch (err) {
@@ -644,7 +648,20 @@ function PluginCard({
                 field={withEffective(f, p.effective)}
                 value={getPath(draft, f.key)}
                 error={errors[f.key]}
-                extra={own(APPLY_BADGE, f.apply)}
+                extra={
+                  own(p.shell || {}, f.key) ? (
+                    <span className="pbadge warn" title="The shell variable wins over the file">
+                      shell: {own(p.shell || {}, f.key)}
+                    </span>
+                  ) : (
+                    own(APPLY_BADGE, f.apply)
+                  )
+                }
+                locked={
+                  own(p.shell || {}, f.key)
+                    ? `${own(p.shell || {}, f.key)} is set in the shell and wins; unset it there to edit this`
+                    : undefined
+                }
                 onChange={(v) => setDraft(setPath(draft, f.key, v))}
               />
             ))
@@ -652,7 +669,7 @@ function PluginCard({
             <>
               <div className="hint">
                 {p.effective
-                  ? 'The values in effect (defaults, environment and saved settings). Only values you change, or that were already saved, are written to the config file.'
+                  ? 'The values in effect (defaults, saved settings, shell overrides). Only values you change, or that were already saved, are written to the config file.'
                   : 'The saved config (this plugin does not report its defaults).'}
               </div>
               <textarea
@@ -704,8 +721,8 @@ const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Sandbox
 
 /**
  * The config tab: a sidebar of sections (General, Server, Kernel, LLM, Sandbox, …) and the
- * selected section's variables. A variable's value comes from the env file, the shell the server
- * started in, or its declared default (`process.env.X || default`). `extras` maps a section to
+ * selected section's options. An option's value comes from the shell the server started in, else
+ * the config file, else its declared default. `extras` maps a section to
  * content shown above its variables (e.g. this browser's LLM settings). Edits in all sections are
  * saved together.
  */
@@ -722,7 +739,7 @@ function ConfigTab({
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [msg, setMsg] = useState('')
-  const [loc, setLoc] = useState<Partial<Record<'config' | 'env', string>>>({}) // new path ('' = default)
+  const [loc, setLoc] = useState<Partial<Record<'config', string>>>({}) // new path ('' = default)
   const [copy, setCopy] = useState(true)
   const [sp, setSp] = useState<
     (DefaultSessionPlugins & { error?: undefined }) | { error: string } | null
@@ -794,6 +811,9 @@ function ConfigTab({
     if (!e || e.source !== 'file' || f.type === 'secret') {
       return undefined
     }
+    if (f.type === 'boolean') {
+      return e.value === 'true'
+    }
     if (f.type === 'integer' || f.type === 'number') {
       const n = e.value === '' ? NaN : Number(e.value)
       return Number.isNaN(n) ? undefined : n // unparsable (or masked) text: show as unset
@@ -822,19 +842,16 @@ function ConfigTab({
       if (Object.keys(draft).length) {
         await api.saveEnv({ set, unset })
         setDraft({})
-        done.push('Saved to the env file. Restart to apply.')
+        done.push('Saved to the config file. Restart to apply.')
       }
       if (Object.keys(loc).length) {
-        const body: { copy: boolean; config?: string | null; env?: string | null } = { copy }
+        const body: { copy: boolean; config?: string | null } = { copy }
         if (loc.config !== undefined) {
           body.config = loc.config.trim() || null
         }
-        if (loc.env !== undefined) {
-          body.env = loc.env.trim() || null
-        }
         await api.saveLocations(body)
         setLoc({})
-        done.push('File locations saved. Restart to switch files.')
+        done.push('Config file location saved. Restart to switch files.')
       }
       setMsg(done.join(' '))
       onSaved()
@@ -843,7 +860,7 @@ function ConfigTab({
     }
   }
 
-  /** Where the current value comes from: file, shell, default or unset. */
+  /** Where the current value comes from: shell (wins), config file, default or unset. */
   const source = (k: string) => {
     const e = data.env[k]
     if (!e || e.source === 'unset') {
@@ -857,15 +874,26 @@ function ConfigTab({
       )
     }
     return e.source === 'file' ? (
-      <span className="pbadge ok" title={e.shell ? 'Also set in the shell; the file wins' : ''}>
-        file{e.shell ? ' (overrides shell)' : ''}
+      <span className="pbadge ok" title="Set in the config file">
+        config file
       </span>
     ) : (
-      <span className="pbadge warn" title={`Shell value: ${e.value}`}>
+      <span
+        className="pbadge warn"
+        title={`Set in the shell (wins over the config file): ${e.value}`}
+      >
         shell
       </span>
     )
   }
+
+  /** Why an option cannot be edited here: the shell sets it, or only the shell may. */
+  const lockOf = (f: EnvField) =>
+    f.shellOnly
+      ? `Read from the shell only (${f.key})`
+      : data.env[f.key]?.source === 'shell'
+        ? `${f.key} is set in the shell and wins; unset it there to edit this`
+        : undefined
 
   /** Placeholder: the value in effect when not set in the file. */
   const placeholderOf = (f: EnvField) => {
@@ -891,6 +919,7 @@ function ConfigTab({
           : ''
       }
       extra={source(f.key)}
+      locked={lockOf(f)}
       onChange={(v) =>
         setDraft({
           ...draft,
@@ -902,18 +931,27 @@ function ConfigTab({
 
   const general = (
     <>
+      {(data.legacy || []).length > 0 && (
+        <fieldset className="envgroup">
+          <legend>Old files not read any more</legend>
+          {(data.legacy || []).map((l) => (
+            <div key={l.file} className="hint warntext">
+              ⚠ {l.message}
+            </div>
+          ))}
+        </fieldset>
+      )}
       <fieldset className="envgroup">
         <legend>Files</legend>
         {[
-          ['config', 'Config file', data.configPath, 'Plugins, their settings, plugin folders'],
           [
-            'env',
-            'Env file',
-            data.envPath,
-            'The variables edited here (mode 0600; wins over the shell)',
+            'config',
+            'Config file',
+            data.configPath,
+            'Every setting, API keys included (mode 0600). A shell variable overrides the value it names',
           ],
         ].map(([key, label, inUse, help]) => {
-          const k = key as 'config' | 'env'
+          const k = key as 'config'
           const l = data.locations?.[k] || {}
           const fixed = l.source === 'shell' || l.source === 'fixed' || !data.restartable
           const next = loc[k] !== undefined ? loc[k].trim() || l.default : l.path
@@ -929,7 +967,7 @@ function ConfigTab({
               </div>
               <input
                 value={loc[k] ?? (l.source === 'file' ? l.path : '')}
-                placeholder={l.default || inUse}
+                placeholder={l.source === 'shell' ? inUse : l.default || inUse}
                 disabled={fixed}
                 onChange={(e) => setLoc({ ...loc, [k]: e.target.value })}
               />
@@ -1037,6 +1075,10 @@ function ConfigTab({
       </fieldset>
       <fieldset className="envgroup">
         <legend>Custom variables</legend>
+        <div className="hint">
+          The config file&apos;s <code>env:</code> section: exported to the kernel&apos;s
+          environment (and so to the processes it starts) unless the shell sets them.
+        </div>
         {custom.map((k) => (
           <div key={k} className="list-row">
             <code className="grow">{k}</code>
@@ -1049,7 +1091,7 @@ function ConfigTab({
             <button
               type="button"
               className="ghost"
-              title="Remove from the env file"
+              title="Remove from the config file (env:)"
               onClick={() => setDraft({ ...draft, [k]: null })}
             >
               {draft[k] === null ? 'removed' : '✕'}

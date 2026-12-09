@@ -142,6 +142,8 @@ test('A: the host keeps the token over in-process restarts and registers its por
 
 test('A: PUT /config/env writes declared variables only, never ones that pick programs', async () => {
   const b = await boot({ plugins: ['llm'] })
+  // the options go into the one config file
+  b.kernel.configPath = path.join(tmp(), 'harness.config.yaml')
   try {
     const put = (set) => b.api('PUT', '/config/env', { set })
     for (const key of [
@@ -159,9 +161,25 @@ test('A: PUT /config/env writes declared variables only, never ones that pick pr
     }
     assert.equal((await put({ AZURE_API_KEY: 'k' })).status, 200, 'a declared secret')
     assert.equal((await put({ PORT: '9999' })).status, 200, 'a kernel variable')
-    const file = fs.readFileSync(b.kernel.envPath, 'utf8')
-    assert.match(file, /AZURE_API_KEY=k/)
+    const file = fs.readFileSync(b.kernel.configPath, 'utf8')
+    assert.match(file, /providers:\n\s+azure:\n\s+key: k/)
+    assert.match(file, /server:\n\s+port: 9999/)
     assert.doesNotMatch(file, /LD_PRELOAD/)
+    assert.equal(fs.statSync(b.kernel.configPath).mode & 0o777, 0o600)
+    // the config file's env: section cannot carry them either: undeclared or refused names stay
+    // out of the process environment, placed options are not exported twice
+    const { applyConfigEnv, optionsOf } = await import('../kernel/options.ts')
+    const warned = []
+    const llm = b.kernel.plugins.get('llm').manifest
+    applyConfigEnv(
+      { env: { AZURE_API_KEY: 'x', 'BAD-NAME': 'y', HARNESS_HOME: '/z' } },
+      optionsOf([llm]),
+      (line) => warned.push(line),
+    )
+    assert.equal(process.env['BAD-NAME'], undefined)
+    assert.notEqual(process.env.HARNESS_HOME, '/z')
+    assert.ok(warned.some((w) => /AZURE_API_KEY ignored: set plugins\.config\.llm/.test(w)))
+    applyConfigEnv({}, [])
     // fields a manifest marks handEdit are refused too
     assert.match(
       envKeyRefusal('SANDBOX_PODMAN', [{ key: 'SANDBOX_PODMAN', handEdit: true }]),
@@ -200,8 +218,8 @@ test('A: plugin settings marked handEdit (runArgs) cannot be changed through the
     assert.equal(bad.status, 400)
     assert.match((await bad.json()).error.message, /runArgs.*editing/)
     assert.equal((await put({ memory: '2g' })).status, 200, 'other fields still save')
-    // "Edit as JSON": keys no field declares are not the API's either (the engine reads them:
-    // `podman`/`nft` pick host programs, `envFile` a host file loaded into the container)
+    // "Edit as JSON": hand-edit options are not the API's either (`podman`/`nft` pick host
+    // programs, `envFile` a host file loaded into the container), nor are keys nothing declares
     const putConfig = (config) =>
       fetch(`${base}/config/plugins/sandbox-podman`, {
         method: 'PUT',
@@ -211,10 +229,14 @@ test('A: plugin settings marked handEdit (runArgs) cannot be changed through the
     for (const config of [
       { memory: '2g', podman: '/tmp/evil' },
       { memory: '2g', envFile: '/home/u/.aws/credentials' },
+      { memory: '2g', bogus: 1 },
     ]) {
       const r = await putConfig(config)
       assert.equal(r.status, 400, JSON.stringify(config))
-      assert.match((await r.json()).error.message, /not a setting of this plugin.*editing/)
+      assert.match(
+        (await r.json()).error.message,
+        /(not a setting of this plugin|decides which programs run).*editing/,
+      )
     }
     assert.equal((await putConfig({ memory: '3g' })).status, 200, 'declared keys still save')
   } finally {

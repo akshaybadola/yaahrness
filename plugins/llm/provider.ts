@@ -1,6 +1,8 @@
 /**
- * Provider details for the llm plugin: which environment variables each provider needs, the model
- * lists, and one adapter per upstream API. The rest of the plugin speaks OpenAI Chat Completions
+ * Provider details for the llm plugin: which settings each provider needs, the model lists, and
+ * one adapter per upstream API. Settings are named by their shell variables (AZURE_API_KEY, …);
+ * their values come from the config file (`plugins.config.llm.providers.*`, see plugin.json) with
+ * the shell on top, through the lookup the plugin installs with `configure(k.env)`. The rest of the plugin speaks OpenAI Chat Completions
  * (requests and SSE chunks); each adapter translates the request out and the stream back.
  *
  * APIs:
@@ -10,6 +12,7 @@
  *   gemini-generate     POST .../models/<m>:streamGenerateContent?alt=sse   (Google Gemini API)
  *
  * Example:
+ *   configure(k.env)                     // settings from the config file (shell overrides)
  *   missing('azure')                     // ['AZURE_API_KEY', ...] when not configured
  *   const { url, headers, body, anthropic, responses } = upstream('openai', { model, messages, stream: true })
  *   readable.pipe(anthropicToOpenAI())   // Claude SSE    -> OpenAI-style SSE chunks
@@ -23,7 +26,7 @@
  */
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { env } from '../../kernel/util.ts'
+import { env as processEnv } from '../../kernel/util.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- this module translates JSON wire formats
    (OpenAI, Anthropic, Responses, Gemini requests and SSE events): their objects stay loose */
@@ -32,10 +35,26 @@ import { env } from '../../kernel/util.ts'
 type Wire = Record<string, any>
 
 /**
- * Connection details come from the shell environment that launches the server. They are used only
- * here (server side); the browser never sees the key.
+ * Where settings are read from: the plugin's `k.env` once `configure` installed it; without the
+ * plugin (tests, tools) the process environment.
  */
-// TODO: Should not be required but configurable
+let lookup: (name: string) => string = processEnv
+
+/**
+ * Install the settings lookup (the llm plugin passes `k.env`).
+ */
+export function configure(read: (name: string) => string): void {
+  lookup = read
+}
+
+/** A setting by its variable name, trimmed ('' when unset). */
+export const setting = (name: string): string => String(lookup(name) ?? '').trim()
+const env = setting
+
+/**
+ * Connection details each provider needs (by variable name). They are used only here (server
+ * side); the browser never sees the key.
+ */
 export const REQUIRED: Record<string, string[]> = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],

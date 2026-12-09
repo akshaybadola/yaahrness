@@ -14,14 +14,15 @@ import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import {
   anthropicToOpenAI,
+  configure,
   geminiToOpenAI,
   responsesToOpenAI,
   missing,
   REQUIRED,
+  setting,
   status,
   upstream,
 } from './provider.ts'
-// import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.ts'
 import { env, sendJson } from '../../kernel/util.ts'
 import { describeError, wrapError } from '../../kernel/errors.ts'
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
@@ -45,6 +46,8 @@ export interface LlmConfig {
   contextWindows?: Record<string, number>
   /** probe llama.cpp's GET /props for n_ctx (OpenAI-compatible provider) */
   probeProps?: boolean
+  /** endpoints, keys and models per provider (read by variable name through k.env) */
+  providers?: Record<string, unknown>
 }
 
 /** Retry progress for the UI. */
@@ -109,7 +112,7 @@ export async function contextWindow(
   }
   let found: number | null = null
   if (provider === 'openai' && cfg?.probeProps !== false) {
-    const base = env('OPENAI_API_ENDPOINT').replace(/\/+$/, '').replace(/\/v1$/, '')
+    const base = setting('OPENAI_API_ENDPOINT').replace(/\/+$/, '').replace(/\/v1$/, '')
     try {
       const res = await fetch(`${base}/props`, { signal: AbortSignal.timeout(2000) })
       if (res.ok) {
@@ -559,11 +562,16 @@ export default {
     cfg = k.config || {}
     log = k.logger
     agent = null
+    // provider settings (endpoints, keys, models) by variable name: plugins.config.llm.providers.*
+    // in the config file, the shell on top (kernel/options.ts)
+    configure((name) => k.env(name))
+    // providers stay out: they hold keys (the Config tab shows them, masked)
+    const { providers: _providers, ...shown } = k.config || {}
     k.settings.effective(() => ({
       probeProps: true,
       contextWindows: {},
       ...netSettings(),
-      ...k.config,
+      ...shown,
     }))
     k.services.provide('llm', { stream, status })
     k.http.route('GET', '/config', (req, res) => sendJson(res, 200, status()))

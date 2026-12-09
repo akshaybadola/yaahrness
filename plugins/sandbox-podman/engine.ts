@@ -205,12 +205,16 @@ export interface EngineConfig {
 }
 
 /**
- * Build the engine configuration from environment variables (SANDBOX_*), with overrides.
+ * Build the engine configuration: defaults, then `env` (SANDBOX_* variables: tests and tools),
+ * then `over`. The plugin passes no env and its config as `over` (the config file with the shell
+ * on top, kernel/options.ts), where sizes are in MB (`maxDirMB`, `maxReadMB`) and `build` belongs
+ * to `npm run sandbox:build`.
  */
 export function configFrom(
   env: Record<string, string | undefined>,
   over: Record<string, unknown> = {},
 ): EngineConfig {
+  const { maxDirMB, maxReadMB, build: _build, ...rest } = over
   const cfg = {
     podman: env.SANDBOX_PODMAN || 'podman',
     image: env.SANDBOX_IMAGE || 'localhost/chat-sandbox:latest',
@@ -243,8 +247,15 @@ export function configFrom(
     mountDir: env.SANDBOX_MOUNT_DIR || '/data', // where read-only data folders appear
     mountLabel: env.SANDBOX_MOUNT_LABEL || 'disable', // SELinux with data mounts: disable | keep
     pty: (env.SANDBOX_PTY ?? '1') !== '0', // terminals through node-pty when it is installed
-    ...over,
+    ...rest,
   } as EngineConfig
+  if (maxDirMB !== undefined) {
+    cfg.maxDirBytes = num(maxDirMB, 500) * 1024 * 1024
+  }
+  if (maxReadMB !== undefined) {
+    cfg.maxReadBytes = num(maxReadMB, 20) * 1024 * 1024
+  }
+  cfg.baseDir = path.resolve(cfg.baseDir)
   cfg.runArgs = parseRunArgs(cfg.runArgs)
   if (!['volume', 'bind', 'image'].includes(cfg.workspace)) {
     throw new Error(`SANDBOX_WORKSPACE must be volume, bind or image (got "${cfg.workspace}")`)

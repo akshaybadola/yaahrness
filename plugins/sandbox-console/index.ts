@@ -12,7 +12,7 @@
  * Terminal output travels as ephemeral `sandbox-console.data` events on the console session's
  * SSE stream; input and resize are POST routes.
  *
- * Example (harness.config.json):
+ * Example (harness.config.yaml, as JSON):
  *   { "plugins": { "enabled": ["sandbox-podman", "code-exec", "sandbox-console", "ui-web"],
  *     "runtime": { "sandbox-console": "host:console" } } }
  *   then open http://127.0.0.1:<port>/api/sandbox-console/  (or /console in a chat)

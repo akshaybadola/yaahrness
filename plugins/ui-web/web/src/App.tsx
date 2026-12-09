@@ -1471,11 +1471,11 @@ function LlmBrowserSettings({
             'Checking…'
           ) : c.ok ? (
             <>
-              Configured via env · endpoint <code>{c.endpoint}</code> · model <code>{c.model}</code>
+              Configured · endpoint <code>{c.endpoint}</code> · model <code>{c.model}</code>
             </>
           ) : (
             <>
-              Missing environment variables: <code>{c.missing.join(', ')}</code>
+              Missing settings (Settings → Config → Provider): <code>{c.missing.join(', ')}</code>
             </>
           )}
         </div>
@@ -1495,12 +1495,12 @@ function LlmBrowserSettings({
         />
 
         <p className="hint">
-          Endpoint, key and model are read by the server from the environment it was started in (
-          {ENV_HINT[p]}). Optional: {`${p.toUpperCase()}_API_MODELS`} (comma-separated) adds more
-          choices to the model picker below the chat box. Azure deployments named claude*
-          automatically use Anthropic's Messages API (services.ai.azure.com/anthropic). Edit them
-          below, then restart. Chats are stored on the server as append-only event logs
-          (harness-data/sessions).
+          Endpoint, key and model are server settings ({ENV_HINT[p]}), saved in the config file
+          under <code>plugins.config.llm.providers.{p}</code>; a shell variable of that name
+          overrides one. Optional: {`${p.toUpperCase()}_API_MODELS`} adds more choices to the model
+          picker below the chat box. Azure deployments named claude* automatically use Anthropic's
+          Messages API (services.ai.azure.com/anthropic). Edit them below, then restart. Chats are
+          stored on the server as append-only event logs (harness-data/sessions).
         </p>
         <ToastSetting />
 
@@ -2401,7 +2401,7 @@ export default function App() {
   const envError =
     configError ||
     (c && !c.ok
-      ? `Missing environment variables for ${PROVIDER_LABELS[settings.provider]}: ${c.missing.join(', ')}. Set them in the shell that starts the server and restart it.`
+      ? `${PROVIDER_LABELS[settings.provider]} is not configured: ${c.missing.join(', ')} missing. Set them in Settings → Config → Provider (saved in the config file) and restart.`
       : '')
 
   // side pane: tabs are the registered panels of plugins on in this chat; mount each lazily,

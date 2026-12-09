@@ -31,19 +31,26 @@ import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
 import {
   applyValues,
   checkSchema,
-  envState,
   locationsPath,
   resolveLocations,
   resolvePath,
   getPath,
-  readEnvFile,
+  setPath,
   validateField,
   envKeyRefusal,
   HAND_EDIT_ENV,
-  writeEnvFile,
   writeJsonAtomic,
-  KERNEL_ENV,
 } from './settings.ts'
+import {
+  fromEditor,
+  maskSecrets,
+  optionStates,
+  optionsOf,
+  shellValue,
+  unmaskSecrets,
+  withShell,
+} from './options.ts'
+import type { Option } from './options.ts'
 
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
 const MAX_USER_EVENT = 1_000_000
@@ -553,7 +560,7 @@ export function coreRoutes(k: Kernel): Route[] {
 
     // Extension points other plugins declared with k.contribute(point, data) — e.g. 'ui.renderer'
     // ---- configuration (docs/KERNEL_HTTP_API.md "Configuration"): typed plugin settings from
-    // manifests, enable/disable, the env file, and an in-process restart through the host.
+    // manifests, enable/disable, options by variable name, and an in-process restart.
     R('GET', '/config', (req: any, res: any) => sendJson(res, 200, configView(k)), 'token'),
     R(
       'PUT',
@@ -565,6 +572,8 @@ export function coreRoutes(k: Kernel): Route[] {
         }
         const b = await json()
         const fields = p.manifest.settings?.fields || []
+        // settings.env entries with a path live in this plugin's config too (Config tab)
+        const placed = placedEnv(p.manifest)
         const file = readConfigFile(k)
         const current = file.plugins?.config?.[params.id] || {}
         let next: any
@@ -573,19 +582,22 @@ export function coreRoutes(k: Kernel): Route[] {
           if (!b.config || typeof b.config !== 'object' || Array.isArray(b.config)) {
             return fail(res, 400, 'config must be an object')
           }
-          next = b.config
-          errors = fields.flatMap((f: any) => validateField(f, getPath(next, f.key)))
+          // GET /config shows secrets masked; one that comes back unchanged keeps its value
+          next = unmaskSecrets({ ...p.manifest, id: params.id }, current, b.config)
+          errors = [...fields, ...placed].flatMap((f: any) =>
+            validateField(f, getPath(next, f.key)),
+          )
         } else {
           const r = applyValues(current, fields, b.values)
           next = r.config
           errors = r.errors
         }
-        for (const f of fields.filter((x: any) => x.handEdit)) {
+        for (const f of [...fields, ...placed].filter((x: any) => handEdit(x))) {
           if (JSON.stringify(getPath(next, f.key)) !== JSON.stringify(getPath(current, f.key))) {
             errors.push(`${f.key} decides which programs run: change it by editing ${k.configPath}`)
           }
         }
-        errors.push(...undeclaredChanges(fields, current, next, k.configPath))
+        errors.push(...undeclaredChanges([...fields, ...placed], current, next, k.configPath))
         if (errors.length) {
           return sendJson(res, 400, { error: { message: errors.join('; ') }, errors })
         }
@@ -598,11 +610,14 @@ export function coreRoutes(k: Kernel): Route[] {
         }
         const live = await applyLive(k, p, fields, current, next)
         writeConfigFile(k, file, !live)
+        const shell = withShell({ ...p.manifest, id: params.id }, next).overridden
         sendJson(res, 200, {
           ok: true,
-          config: next,
+          config: maskSecrets({ ...p.manifest, id: params.id }, next),
           restartNeeded: !live,
           sandboxRestart: live === 'sandbox',
+          // keys the shell overrides: saved, but the shell's value stays in effect
+          shadowed: Object.entries(shell).map(([key, name]) => `${key} (${name})`),
         })
       },
       'token',
@@ -749,9 +764,9 @@ export function coreRoutes(k: Kernel): Route[] {
       },
       'token',
     ),
-    // choose the config file and/or the env file: {config?, env?: path | null (default), copy?}.
-    // Written to <home>/locations.json; used from the next restart. copy: copy the current file
-    // to a new location that does not exist yet.
+    // choose the config file: {config?: path | null (default), copy?}. Written to
+    // <home>/locations.json; used from the next restart. copy: copy the current file to a new
+    // location that does not exist yet.
     R(
       'PUT',
       '/config/locations',
@@ -760,41 +775,37 @@ export function coreRoutes(k: Kernel): Route[] {
           return fail(
             res,
             501,
-            'This kernel was not started by the host; set the paths in the shell',
+            'This kernel was not started by the host; set the path in the shell',
           )
         }
         const b = await json()
-        const where: Record<string, any> = resolveLocations(k.root, k.home)
+        const where = resolveLocations(k.root, k.home)
         const file = locationsPath(k.home)
         const saved = readJsonFile(file, {})
-        const current: Record<string, string | null> = { config: k.configPath, env: k.envPath }
-        for (const key of ['config', 'env']) {
-          if (!(key in b)) {
-            continue
+        delete saved.env // the env file is gone (config:migrate)
+        if ('config' in b) {
+          if (where.config.source === 'shell') {
+            return fail(res, 409, `config: set by ${where.config.variable} in the shell`)
           }
-          if (where[key].source === 'shell') {
-            return fail(res, 409, `${key}: set by ${where[key].variable} in the shell`)
+          if (b.config === null || b.config === '') {
+            delete saved.config
+          } else if (typeof b.config !== 'string') {
+            return fail(res, 400, 'config: path must be a string')
+          } else {
+            const target = resolvePath(b.config, k.root)
+            if (!fs.existsSync(path.dirname(target))) {
+              return fail(res, 400, `config: folder ${path.dirname(target)} does not exist`)
+            }
+            if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+              return fail(res, 400, `config: ${target} is a folder`)
+            }
+            const from = k.configPath
+            if (b.copy && !fs.existsSync(target) && from && fs.existsSync(from)) {
+              fs.copyFileSync(from, target)
+              fs.chmodSync(target, 0o600)
+            }
+            saved.config = target
           }
-          if (b[key] === null || b[key] === '') {
-            delete saved[key]
-            continue
-          }
-          if (typeof b[key] !== 'string') {
-            return fail(res, 400, `${key}: path must be a string`)
-          }
-          const target = resolvePath(b[key], k.root)
-          if (!fs.existsSync(path.dirname(target))) {
-            return fail(res, 400, `${key}: folder ${path.dirname(target)} does not exist`)
-          }
-          if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
-            return fail(res, 400, `${key}: ${target} is a folder`)
-          }
-          const from = current[key]
-          if (b.copy && !fs.existsSync(target) && from && fs.existsSync(from)) {
-            fs.copyFileSync(from, target)
-            fs.chmodSync(target, key === 'env' ? 0o600 : 0o644)
-          }
-          saved[key] = target
         }
         writeJsonAtomic(file, saved)
         k.host.restartNeeded = true
@@ -806,37 +817,71 @@ export function coreRoutes(k: Kernel): Route[] {
       },
       'token',
     ),
+    // set or remove options by variable name (the Config tab): each is written where the config
+    // file holds it (server.port, plugins.config.llm.providers.azure.key, env.<NAME>, …)
     R(
       'PUT',
       '/config/env',
       async (req: any, res: any, { json }) => {
         const b = await json()
-        const file = k.envPath
-        const values = readEnvFile(file)
+        const file = readConfigFile(k)
+        const options = optionsOf(manifestsOf(k))
+        const byName = new Map(options.filter((o) => o.kind !== 'field').map((o) => [o.name, o]))
         const { fields, secrets } = declaredEnv(k)
-        for (const [key, v] of Object.entries(b.set || {})) {
-          const why = envKeyRefusal(key, fields, secrets, file)
+        const where = k.configPath as string
+        const shadowed: string[] = []
+        /** The option a name is written to (undeclared secrets: under env:), or why not. */
+        const target = (key: string): Option | string => {
+          const why = envKeyRefusal(key, fields, secrets, where)
           if (why) {
-            return fail(res, 400, why)
+            return why
+          }
+          const o = byName.get(key)
+          if (o?.shellOnly) {
+            return `${key} is read from the shell only`
+          }
+          return (
+            o || {
+              name: key,
+              path: ['env', key],
+              field: { key, type: 'string' },
+              owner: 'kernel',
+              kind: 'env',
+              shellOnly: false,
+            }
+          )
+        }
+        for (const [key, v] of Object.entries(b.set || {})) {
+          const o = target(key)
+          if (typeof o === 'string') {
+            return fail(res, 400, o)
           }
           if (typeof v !== 'string' || v.includes('\n')) {
             return fail(res, 400, `${key}: value must be a single-line string`)
           }
-          values[key] = v
+          const r = fromEditor(o.field, v)
+          if ('error' in r) {
+            return fail(res, 400, r.error.replace(/^shell variable for /, ''))
+          }
+          setPath(file, o.path.join('.'), r.value)
+          if (shellValue(key) !== undefined) {
+            shadowed.push(key)
+          }
         }
         for (const key of b.unset || []) {
           // removing one can change behaviour as much as setting it (PATH back to the shell's)
-          const why = envKeyRefusal(String(key), fields, secrets, file)
-          if (why && key in values && !/not declared/.test(why)) {
-            return fail(res, 400, why)
+          const o = target(String(key))
+          if (typeof o === 'string') {
+            if (!/not declared/.test(o) && getPath(file, `env.${key}`) !== undefined) {
+              return fail(res, 400, o)
+            }
+            setPath(file, `env.${key}`, undefined)
+            continue
           }
-          delete values[key]
+          setPath(file, o.path.join('.'), undefined)
         }
-        writeEnvFile(file, values)
-        if (k.host) {
-          k.host.restartNeeded = true
-        }
-        sendJson(res, 200, { ok: true, restartNeeded: true })
+        writeConfigFile(k, file)
+        sendJson(res, 200, { ok: true, restartNeeded: true, shadowed })
       },
       'token',
     ),
@@ -1034,7 +1079,8 @@ async function applyLive(k: Kernel, p: PluginEntry, fields: any, current: any, n
     sandbox ||= f.apply === 'sandbox'
   }
   try {
-    await fn(structuredClone(next))
+    // the plugin sees the shell's overrides on top of the saved config, as at start
+    await fn(withShell({ ...p.manifest, id: p.manifest.id as string }, next).config)
   } catch (e) {
     // k.logger is the factory (no .warn): this line used to throw TypeError instead of logging
     k.log.warn(
@@ -1046,17 +1092,38 @@ async function applyLive(k: Kernel, p: PluginEntry, fields: any, current: any, n
 }
 
 /**
- * Env variables the kernel and the loaded plugins declare (what PUT /config/env may write).
+ * Variables the kernel and the plugins declare (what PUT /config/env may write).
  */
 function declaredEnv(k: Kernel) {
-  const fields = [...KERNEL_ENV]
+  const options = optionsOf(manifestsOf(k)).filter((o) => o.kind !== 'field')
+  const fields = options.map((o) => ({ ...o.field, key: o.name }))
   const secrets = []
   for (const p of k.plugins.values()) {
-    fields.push(...(p.manifest.settings?.env || []))
     const d = declared(p.manifest, 'secrets')
     secrets.push(...(Array.isArray(d) ? d : []))
   }
   return { fields, secrets }
+}
+
+/** Manifests of every discovered plugin (failed ones have no settings and are skipped). */
+function manifestsOf(k: Kernel) {
+  return [...k.plugins.values()]
+    .map((p) => p.manifest)
+    .filter((m) => m.version)
+    .map((m) => ({ ...m, id: m.id as string }))
+}
+
+/** A plugin's settings.env entries that live in its config, as fields keyed by that path. */
+function placedEnv(m: any): any[] {
+  return (m.settings?.env || [])
+    .filter((f: any) => typeof f.path === 'string' && f.path)
+    .map((f: any) => ({ ...f, key: f.path, env: f.key }))
+}
+
+/** Does the API refuse to write this field (it picks programs to run)? */
+function handEdit(f: any): boolean {
+  const names = [f.key, f.env].filter((x) => typeof x === 'string')
+  return Boolean(f.handEdit || names.some((n) => HAND_EDIT_ENV.some((re) => re.test(n))))
 }
 
 /**
@@ -1065,22 +1132,28 @@ function declaredEnv(k: Kernel) {
 function configView(k: Kernel) {
   const file = k.configPath ? readConfig(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
+  const options = optionsOf(manifestsOf(k)).filter((o) => o.kind !== 'field')
   // handEdit: the API refuses to write it (the UI shows it read-only, with the file to edit)
-  const hand = (f: any) => Boolean(f.handEdit || HAND_EDIT_ENV.some((re) => re.test(f.key)))
-  const envFields = KERNEL_ENV.map((f) => ({
-    ...f,
-    plugin: 'kernel',
-    section: f.group,
-    handEdit: hand(f),
+  /** The Config tab section of an option: the kernel's group, else the plugin's section. */
+  const sectionOf = (o: Option) =>
+    o.owner === 'kernel'
+      ? o.field.group
+      : k.plugins.get(o.owner)?.manifest.settings?.section || o.owner
+  const envFields = options.map((o) => ({
+    ...o.field,
+    key: o.name,
+    path: o.shellOnly ? null : o.path.join('.'),
+    plugin: o.owner,
+    section: sectionOf(o),
+    handEdit: handEdit({ ...o.field, key: o.name }),
+    shellOnly: o.shellOnly,
   }))
   const graph = graphOf(k)
   const enabledNow = new Set<string>(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {
     const m = p.manifest
     const s = m.settings || {}
-    for (const f of s.env || []) {
-      envFields.push({ ...f, plugin: m.id, section: s.section || m.id, handEdit: hand(f) })
-    }
+    const own = file.plugins?.config?.[m.id] || {}
     return {
       id: m.id,
       version: m.version,
@@ -1101,27 +1174,26 @@ function configView(k: Kernel) {
       mounts: mountsView(k, m, file),
       where: whereOf(k, p),
       schemaErrors: [...checkSchema(s.fields || []), ...checkSchema(s.env || [], 'settings.env')],
-      config: file.plugins?.config?.[m.id] || {},
+      config: maskSecrets({ ...m, id: m.id }, own),
+      // keys of the config the shell overrides -> the variable
+      shell: m.version ? withShell({ ...m, id: m.id }, own).overridden : {},
       effective: effectiveOf(k, m.id),
     }
   })
-  const secrets = new Set(envFields.filter((f) => f.type === 'secret').map((f) => f.key))
   return {
     writable: !!k.configPath,
     restartable: !!k.host,
     restartNeeded: !!k.host?.restartNeeded,
     sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll,
     configPath: k.configPath,
-    envPath: k.envPath,
     locations: k.host
       ? resolveLocations(k.root, k.home)
-      : {
-          config: { path: k.configPath, source: 'fixed' },
-          env: { path: k.envPath, source: 'fixed' },
-        },
+      : { config: { path: k.configPath, source: 'fixed' } },
+    // files an older harness read that are ignored now (npm run config:migrate)
+    legacy: k.host?.legacy || [],
     pluginsFromEnv: env('HARNESS_PLUGINS') || null,
     enabledListed: !!listed,
-    // where plugins run (read-only here: edit harness.config.json); values as the kernel uses them
+    // where plugins run (read-only here: edit the config file); values as the kernel uses them
     runtimeConfig: {
       trusted: (k.config.plugins?.trusted || ['plugins']).map((d: any) => ({
         path: path.resolve(k.root, d),
@@ -1134,12 +1206,7 @@ function configView(k: Kernel) {
     kernelVersion: KERNEL_VERSION,
     plugins,
     envFields,
-    env: envState(
-      k.envPath,
-      envFields.map((f) => f.key),
-      secrets,
-      Object.fromEntries(envFields.map((f) => [f.key, f.default])),
-    ),
+    env: optionStates(file, options),
   }
 }
 

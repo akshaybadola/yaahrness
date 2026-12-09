@@ -1,21 +1,25 @@
 /**
  * Kernel host: owns the running kernel so it can be restarted in-process after configuration
- * changes (harness.config.json or the env file). serve.ts and the Vite middleware talk to the host;
- * requests that arrive during a restart wait for the new kernel.
+ * changes (the config file, harness.config.yaml). serve.ts and the Vite middleware talk to the
+ * host; requests that arrive during a restart wait for the new kernel.
+ *
+ * Each start re-reads the config file, makes it private (0600: it holds API keys) and notes files
+ * an older harness read that this one does not (`legacy`: harness.env, sandbox.env, a JSON config),
+ * pointing at `npm run config:migrate`.
  *
  * Example:
  *   const host = await createHost({ root: process.cwd() })
  *   app.use('/api', host.handler)
- *   await host.restart()       // stop plugins, re-read env file + config, start again
+ *   await host.restart()       // stop plugins, re-read the config file, start again
  */
 import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.ts'
 import type { Kernel } from './index.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { applyEnvFile, resolveLocations } from './settings.ts'
+import { legacyEnvPath, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
-import { readConfig } from './configfile.ts'
+import { isJsonConfig, readConfig, tightenMode } from './configfile.ts'
 import { createAuth } from './auth.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -29,7 +33,8 @@ export interface Host {
   root: string
   home: string
   configPath: string | null
-  envPath: string | null
+  /** files an older harness read and this one ignores, with what to do (shown by GET /config) */
+  legacy: Array<{ file: string; message: string }>
   start(): Promise<Kernel>
   restart(): Promise<Kernel>
   stop(): Promise<void>
@@ -61,22 +66,25 @@ export async function createHost({
     root,
     home,
     configPath: null,
-    envPath: null,
+    legacy: [],
 
-    /** Start a kernel from the env file and config file (locations re-read each start). */
+    /** Start a kernel from the config file (its location re-read each start). */
     async start() {
       fs.mkdirSync(home, { recursive: true, mode: 0o700 })
       const where = resolveLocations(root, home)
       host.configPath = where.config.path
-      host.envPath = where.env.path
-      applyEnvFile(host.envPath)
+      const warn = (line: string) => console.warn(`harness: ${line}`)
+      tightenMode(host.configPath, warn)
+      host.legacy = legacyFiles(home, host.configPath)
+      for (const l of host.legacy) {
+        warn(l.message)
+      }
       const config = readConfig(host.configPath, {})
       host.kernel = await createKernel({
         root,
         home,
         config,
         configPath: host.configPath,
-        envPath: host.envPath,
         host,
       })
       host.restartNeeded = false
@@ -150,4 +158,33 @@ export async function createHost({
   ready = host.start()
   await ready
   return host
+}
+
+/**
+ * Files an older harness read that are ignored now, each with a one-line message.
+ */
+export function legacyFiles(
+  home: string,
+  configPath: string,
+): Array<{ file: string; message: string }> {
+  const out: Array<{ file: string; message: string }> = []
+  const migrate = 'run `npm run config:migrate` to move it into the config file'
+  const envFile = legacyEnvPath(home)
+  if (fs.existsSync(envFile)) {
+    out.push({ file: envFile, message: `${envFile} is no longer read: ${migrate}` })
+  }
+  const sandboxEnv = path.join(home, 'sandbox.env')
+  if (fs.existsSync(sandboxEnv)) {
+    out.push({
+      file: sandboxEnv,
+      message: `${sandboxEnv} is no longer read (sandbox-podman env): ${migrate}`,
+    })
+  }
+  if (isJsonConfig(configPath) && fs.existsSync(configPath)) {
+    out.push({
+      file: configPath,
+      message: `${configPath}: JSON config files are deprecated (still read): ${migrate.replace('move it into the config file', 'convert it to YAML')}`,
+    })
+  }
+  return out
 }

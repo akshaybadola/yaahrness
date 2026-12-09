@@ -31,15 +31,9 @@ export default {
   /** Plugin entry point: creates the engine and wires it to the session lifecycle. */
   async setup(k: PluginApi<Config>) {
     const egress = k.services.optional('egress')
-    const defaultEnvFile = path.join(k.home, 'sandbox.env')
-    /** Engine settings: env + defaults, then the plugin config on top. */
+    /** Engine settings: defaults, then the plugin config (config file, shell on top). */
     const build = (config: Config) =>
-      configFrom(process.env, {
-        baseDir: path.resolve(process.env.SANDBOX_DIR || path.join(k.home, 'workspaces')),
-        envFile:
-          process.env.SANDBOX_ENV_FILE || (fs.existsSync(defaultEnvFile) ? defaultEnvFile : ''),
-        ...config,
-      })
+      configFrom({}, { baseDir: path.join(k.home, 'workspaces'), ...config })
     const cfg = build(k.config)
     // what it runs with (env + defaults + config), for the configuration editor
     k.settings.effective(() => {

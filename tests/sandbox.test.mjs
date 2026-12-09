@@ -229,11 +229,13 @@ test('sandbox: the admin controls workdir, env file, user, read-only, workspace 
       SANDBOX_ENV_FILE: envFile,
       SANDBOX_USER: '1000:1000',
       SANDBOX_READ_ONLY: '0',
-      SANDBOX_TMPFS: '',
       SANDBOX_WORKSPACE: 'bind',
       SANDBOX_RUN_ARGS: '["--gpus=all", "--volume=agent-home:/home/agent"]',
     },
-    config: { plugins: { config: { 'sandbox-podman': { env: { FROM_CONFIG: 'ok' } } } } },
+    // an empty shell variable counts as unset: an empty tmpfs (none) is said in the config file
+    config: {
+      plugins: { config: { 'sandbox-podman': { env: { FROM_CONFIG: 'ok' }, tmpfs: '' } } },
+    },
   })
   try {
     allowAll(b)

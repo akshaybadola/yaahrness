@@ -4,7 +4,7 @@
  * A confined plugin sees a read-only system (/usr, /etc, ... and the folder its interpreter lives
  * in), its own folder and the Python SDK read-only, its data dir read-write, the folders it
  * declares in `capabilities.fs.read` / `fs.write`, a private /tmp, and nothing else: $HOME, the
- * harness data dir (sessions, blobs, harness.env) and other plugins' folders do not exist inside.
+ * harness data dir (sessions, blobs, the API token) and other plugins' folders do not exist inside.
  * Plugins that declare no `capabilities.net` also get no network (own network namespace); those
  * that do keep the host network so they can reach the egress proxy on 127.0.0.1 (see SECURITY.md).
  *
@@ -699,13 +699,13 @@ export async function interpreterMounts(
 
 /**
  * Why a folder may never be mounted into a plugin, or null when it may: `/` and anything that
- * contains the harness data dir or sits inside it (sessions, blobs, harness.env, every plugin's
- * data), except the plugin's own data dir.
+ * contains the harness data dir or sits inside it (sessions, blobs, the API token, every plugin's
+ * data), except the plugin's own data dir; and the config file (API keys) or a folder holding it.
  *
  * Example: refusedMount(kernel, '/')   // 'it contains the harness data dir'
  */
 export function refusedMount(
-  kernel: Pick<ConfineKernel, 'home'>,
+  kernel: Pick<ConfineKernel, 'home'> & { configPath?: string | null },
   p: string,
   dataDir?: string,
 ): string | null {
@@ -721,6 +721,9 @@ export function refusedMount(
   }
   const homes = [...new Set([path.resolve(kernel.home), real(kernel.home)])]
   const owns = dataDir ? [...new Set([path.resolve(dataDir), real(dataDir)])] : []
+  const configs = kernel.configPath
+    ? [...new Set([path.resolve(kernel.configPath), real(kernel.configPath)])]
+    : []
   for (const abs of new Set([path.resolve(p), real(p)])) {
     if (owns.some((own) => abs === own || abs.startsWith(own + path.sep))) {
       continue
@@ -731,6 +734,12 @@ export function refusedMount(
       }
       if (abs.startsWith(home + path.sep)) {
         return 'it is inside the harness data dir'
+      }
+    }
+    // the config file holds API keys and may live outside the data dir (the project root)
+    for (const file of configs) {
+      if (abs === file || file.startsWith(abs + path.sep)) {
+        return 'it contains the config file (API keys)'
       }
     }
   }

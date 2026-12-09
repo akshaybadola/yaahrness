@@ -7,7 +7,7 @@
  *          (wrapper.js). Tool-backed: configured tools, e.g. the trainer's
  *          `trainer_sandbox_exec` over VM workspaces (no service, no wrapper: the tool keeps cwd).
  *
- * Example (tool-backed, harness.config.json):
+ * Example (tool-backed, harness.config.yaml, as JSON):
  *   "sandbox-console": { "provider": "tools", "tools": { "exec": "trainer_sandbox_exec",
  *     "list": "trainer_sandbox_list", "open": "trainer_sandbox_open", "close": "trainer_sandbox_close",
  *     "clean": "trainer_sandbox_clean", "target": "workspace", "extras": ["vm", "gpu", "timeout"] } }

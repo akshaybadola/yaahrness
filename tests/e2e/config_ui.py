@@ -170,7 +170,7 @@ def main():
         g.locator(".field", has_text="DEMO_MODEL").locator("input").fill("model-from-ui")
         g.locator(".field", has_text="DEMO_API_KEY").locator("input").fill("sk-secret-123456")
         page.locator('.config button:has-text("Save")').last.click()
-        page.wait_for_selector("text=Saved to the env file")
+        page.wait_for_selector("text=Saved to the config file")
         page.wait_for_selector(".pbadge.ok:has-text('file')")
         key_ph = (
             g.locator(".field", has_text="DEMO_API_KEY")

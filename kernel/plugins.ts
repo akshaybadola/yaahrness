@@ -33,6 +33,7 @@ import { mergeCaps } from './caps.ts'
 import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
 import { describeError } from './errors.ts'
 import { redact } from './logger.ts'
+import { applyConfigEnv, optionsOf, withShell } from './options.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The kernel object (kernel/index.js, still JS): orchestration code here touches most of it. */
@@ -309,6 +310,8 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
   const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m as Manifest)
   // every plugin found, enabled or not: who else declares a secret (kernel/secrets.ts)
   kernel.manifests = manifests
+  // the config file's env: section (and server.*, log.*) into process.env, before any setup()
+  applyConfigEnv(kernel.config, optionsOf(manifests), (line) => log.warn(line))
   const graph = depGraph(manifests, KERNEL_VERSION)
   const enabledSet = new Set(todo.keys())
   const plan = new Map<string, Manifest[]>()
@@ -448,6 +451,12 @@ async function loadOne(
   config: Record<string, unknown>,
 ): Promise<void> {
   const rec = newRecord()
+  // shell variables named by the plugin's options override what the config file says
+  const shell = withShell(m, config)
+  for (const e of shell.errors) {
+    kernel.log.warn(`plugin "${m.id}": ${e} (ignored)`)
+  }
+  config = shell.config
   const k = kernel.api(m.id, { manifest: m, rec, config })
   const entry: { manifest: Manifest; status: string; rec: unknown; mode: string; error?: string } =
     {

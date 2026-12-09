@@ -28,7 +28,7 @@ const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
 const DEFAULT_ALLOW = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org']
 const READY_TIMEOUT_MS = 5_000
 
-/** Plugin configuration (plugin.json settings over SANDBOX_EGRESS_* variables). */
+/** Plugin configuration (plugins.config["sandbox-egress"]; SANDBOX_EGRESS_* override it from the shell). */
 export interface EgressConfig {
   allow: string[]
   /** host address the proxy binds */
@@ -44,7 +44,8 @@ export interface EgressConfig {
 }
 
 /**
- * Read the plugin configuration (environment, overridden by plugins.config["sandbox-egress"]).
+ * The plugin configuration: defaults, then `env` (SANDBOX_EGRESS_* variables: tests and tools),
+ * then `over` (the plugin's config, where the kernel already applied the shell).
  */
 export function configFrom(
   env: Record<string, string | undefined>,
@@ -93,7 +94,8 @@ export default {
    * Plugin entry point called by the kernel.
    */
   setup(k: PluginApi<Partial<EgressConfig>>) {
-    const cfg = configFrom(process.env, k.config)
+    // the config file with the shell on top (kernel/options.ts): no environment of its own
+    const cfg = configFrom({}, k.config)
     k.settings.effective(() => ({ ...cfg }))
     const allowFile = path.join(k.dataDir, 'allow.txt')
     const allowlist = createAllowlist(allowFile, cfg.allow)

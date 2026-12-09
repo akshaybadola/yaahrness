@@ -7,3 +7,8 @@ sandbox-data
 .test-workspaces
 __pycache__
 dist-server/
+# the config file holds API keys
+harness.config.yaml
+harness.config.yml
+harness.config.json
+*.migrated

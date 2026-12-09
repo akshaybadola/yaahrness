@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Browser check of the Configuration editor against a kernel in a throwaway root (so it never
-# writes the project's harness.config.json).
+# writes the project's config file; a JSON one here: the deprecated format still loads).
 #
 # Example:
 #   bash tests/e2e/config-ui.sh

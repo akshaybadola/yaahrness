@@ -1,13 +1,16 @@
 /**
- * The harness config file in YAML or JSON, picked by extension (`.yaml`/`.yml` or `.json`).
+ * The harness config file: YAML (`.yaml`/`.yml`), or JSON (`.json`, deprecated: still read and
+ * written, `npm run config:migrate` converts it). It holds every setting, API keys included, so it
+ * is written 0600 and a copy others can read is tightened at start (`tightenMode`).
  *
  * YAML writes keep the file's comments and layout: the existing document is updated key by key
  * (changed values replaced, removed keys deleted, new keys appended), not regenerated.
  *
  * Example:
- *   defaultConfigPath('/repo')          // '/repo/harness.config.yaml' if it exists, else '.json'
+ *   defaultConfigPath('/repo')          // harness.config.yaml (or .yml), else an existing .json
  *   readConfig('/repo/harness.config.yaml', {})   // {} when the file is missing
  *   writeConfig('/repo/harness.config.yaml', { plugins: { enabled: ['llm'] } })
+ *   tightenMode('/repo/harness.config.yaml', console.warn)   // chmod 600 if group/others can read
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -17,16 +20,43 @@ import YAML from 'yaml'
 const isYaml = (file: string): boolean => /\.ya?ml$/i.test(file)
 
 /**
- * The default config file of a project: harness.config.yaml (or .yml) when present, else
- * harness.config.json.
+ * The default config file of a project: harness.config.yaml (or .yml) when present, else an
+ * existing harness.config.json (deprecated), else harness.config.yaml (created on first save).
  */
 export function defaultConfigPath(root: string): string {
-  for (const name of ['harness.config.yaml', 'harness.config.yml']) {
+  for (const name of ['harness.config.yaml', 'harness.config.yml', 'harness.config.json']) {
     if (fs.existsSync(path.join(root, name))) {
       return path.join(root, name)
     }
   }
-  return path.join(root, 'harness.config.json')
+  return path.join(root, 'harness.config.yaml')
+}
+
+/** Is this the deprecated JSON format? */
+export const isJsonConfig = (file: string | null | undefined): boolean =>
+  /\.json$/i.test(String(file || ''))
+
+/**
+ * Make an existing config file private (0600): it holds API keys. Returns true when it changed the
+ * mode; a file owned by someone else is reported, not changed.
+ */
+export function tightenMode(file: string, warn: (line: string) => void = () => {}): boolean {
+  let st: fs.Stats
+  try {
+    st = fs.statSync(file)
+  } catch {
+    return false
+  }
+  if ((st.mode & 0o077) === 0) {
+    return false
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    warn(`${file} is readable by others and not yours: fix its mode (it holds API keys)`)
+    return false
+  }
+  fs.chmodSync(file, st.mode & 0o700)
+  warn(`${file} was readable by others: mode set to 600 (it holds API keys)`)
+  return true
 }
 
 /**
@@ -112,9 +142,10 @@ function syncNode(doc: YAML.Document, node: any, value: any): any {
 }
 
 /**
- * Write a config file atomically (temp file + rename). YAML keeps the existing comments.
+ * Write a config file atomically (temp file + rename), private by default (it holds API keys).
+ * YAML keeps the existing comments.
  */
-export function writeConfig(file: string, data: unknown, mode: number = 0o644): void {
+export function writeConfig(file: string, data: unknown, mode: number = 0o600): void {
   let text: string
   if (isYaml(file)) {
     let doc: YAML.Document

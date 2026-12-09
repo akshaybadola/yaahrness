@@ -3,7 +3,7 @@
  * reach a plugin after a restart.
  *
  * Example:
- *   GET /api/settings-demo/state  ->  {config: {...}, model: "gpt-x"}
+ *   GET /api/settings-demo/state  ->  {config: {...}, model: "gpt-x", endpoint: "http://e"}
  */
 export default {
   /** Register the state route. */
@@ -16,7 +16,14 @@ export default {
     })
     k.http.route('GET', '/state', (req, res) => {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ config: k.config, live, model: k.env('DEMO_MODEL') || null }))
+      res.end(
+        JSON.stringify({
+          config: k.config,
+          live,
+          model: k.env('DEMO_MODEL') || null,
+          endpoint: k.env('DEMO_ENDPOINT') || null,
+        }),
+      )
     })
   },
 }

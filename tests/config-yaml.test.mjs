@@ -1,6 +1,6 @@
 /**
  * YAML config files: reading, comment-preserving writes, parse errors, the default location, a
- * Settings save through the host, and the JSON → YAML converter.
+ * Settings save through the host, and the JSON → YAML conversion of `npm run config:migrate`.
  *
  * Example:
  *   REPO=$PWD node --test tests/config-yaml.test.mjs
@@ -47,9 +47,11 @@ test('readConfig: YAML and JSON, missing file, parse errors name file and line',
 test('writeConfig keeps comments and unchanged layout; defaultConfigPath prefers YAML', () => {
   const d = tmp('cy-')
   const y = path.join(d, 'harness.config.yaml')
-  assert.equal(defaultConfigPath(d), path.join(d, 'harness.config.json'))
+  assert.equal(defaultConfigPath(d), y, 'a new project gets YAML')
+  fs.writeFileSync(path.join(d, 'harness.config.json'), '{}')
+  assert.equal(defaultConfigPath(d), path.join(d, 'harness.config.json'), 'an existing JSON')
   fs.writeFileSync(y, SAMPLE)
-  assert.equal(defaultConfigPath(d), y)
+  assert.equal(defaultConfigPath(d), y, 'YAML wins')
   const data = readConfig(y, {})
   data.plugins.config['agent-loop'].summarize.triggerTokens = 60000
   data.plugins.config['agent-loop'].dynamicTools = { enabled: true }
@@ -117,13 +119,20 @@ function YAML_DIRS(dirs) {
   return 'pluginDirs:\n' + dirs.map((x) => `  - ${x}\n`).join('')
 }
 
-test('npm run config:yaml converts the JSON file and keeps a backup', () => {
+test('npm run config:migrate converts a JSON config to YAML and keeps it as .migrated', () => {
   const d = tmp('cy-')
   const j = path.join(d, 'harness.config.json')
   const data = { plugins: { enabled: ['llm'], config: { x: { a: [1, 2] } } } }
   fs.writeFileSync(j, JSON.stringify(data))
-  execFileSync(process.execPath, [path.join(REPO, 'scripts/config-to-yaml.mjs'), j])
-  assert.deepEqual(readConfig(path.join(d, 'harness.config.yaml'), {}), data)
-  assert.ok(fs.existsSync(j + '.bak') && !fs.existsSync(j))
-  assert.equal(defaultConfigPath(d), path.join(d, 'harness.config.yaml'))
+  fs.symlinkSync(path.join(REPO, 'plugins'), path.join(d, 'plugins'))
+  const out = execFileSync(process.execPath, [path.join(REPO, 'scripts/config-migrate.mjs')], {
+    cwd: d,
+    env: { ...process.env, HARNESS_HOME: path.join(d, 'harness-data'), HARNESS_CONFIG: '' },
+  }).toString()
+  assert.match(out, /writing .*harness\.config\.yaml/)
+  const y = path.join(d, 'harness.config.yaml')
+  assert.deepEqual(readConfig(y, {}), data)
+  assert.equal(fs.statSync(y).mode & 0o777, 0o600)
+  assert.ok(fs.existsSync(j + '.migrated') && !fs.existsSync(j))
+  assert.equal(defaultConfigPath(d), y)
 })
