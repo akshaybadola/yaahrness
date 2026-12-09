@@ -19,7 +19,7 @@ import {
   setPath,
   validateField,
   writeEnvFile,
-} from '../kernel/settings.js'
+} from '../kernel/settings.ts'
 import { tmp, REPO } from './helpers.mjs'
 
 const FIXTURES = path.join(REPO, 'tests/fixtures/plugins')
@@ -322,7 +322,7 @@ test('locations: config and env files chosen in the UI are used after a restart;
 })
 
 test('envState: declared non-secret keys are not masked by name (*_MAX_OUTPUT_TOKENS)', async () => {
-  const { envState } = await import('../kernel/settings.js')
+  const { envState } = await import('../kernel/settings.ts')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envstate-'))
   const file = path.join(dir, 'harness.env')
   fs.writeFileSync(

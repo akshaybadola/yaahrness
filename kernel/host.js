@@ -11,10 +11,10 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.js'
-import { applyEnvFile, resolveLocations } from './settings.js'
+import { applyEnvFile, resolveLocations } from './settings.ts'
 import { env } from './util.js'
 import { readConfig } from './configfile.js'
-import { createAuth } from './auth.js'
+import { createAuth } from './auth.ts'
 
 /**
  * Create the host and start the first kernel.

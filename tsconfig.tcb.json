@@ -7,8 +7,8 @@
     "sdk/**/*.ts",
     "kernel/caps.ts", "kernel/tools.ts", "kernel/log.ts", "kernel/session-grants.ts",
     "kernel/remote.ts", "kernel/rpc.ts", "kernel/confine.ts", "kernel/hosts.js",
-    "kernel/netproxy.ts", "kernel/plugins.ts", "kernel/guard.js", "kernel/auth.js",
-    "kernel/settings.js", "kernel/util.js", "kernel/errors.js",
+    "kernel/netproxy.ts", "kernel/plugins.ts", "kernel/guard.ts", "kernel/auth.ts",
+    "kernel/settings.ts", "kernel/util.js", "kernel/errors.js",
     "plugins/approvals/index.ts", "plugins/guard/index.ts"
   ]
 }

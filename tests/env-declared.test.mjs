@@ -10,7 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { KERNEL_ENV, checkSchema } from '../kernel/settings.js'
+import { KERNEL_ENV, checkSchema } from '../kernel/settings.ts'
 
 const REPO = process.env.REPO || process.cwd()
 

@@ -7,16 +7,15 @@
  * Example:
  *   checkRequest(req)              // { ok: true }  or  { ok: false, reason: '...' }
  */
+import type { IncomingMessage } from 'node:http'
 import { env } from './util.js'
 
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i
 
 /**
  * Extra allowed Host header values from the ALLOWED_HOSTS environment variable (comma separated).
- *
- * @returns {string[]}
  */
-function extraHosts() {
+function extraHosts(): string[] {
   return env('ALLOWED_HOSTS')
     .split(',')
     .map((host) => host.trim().toLowerCase())
@@ -25,11 +24,10 @@ function extraHosts() {
 
 /**
  * Check the Host, Origin and Sec-Fetch-Site headers of a request.
- *
- * @param {import('node:http').IncomingMessage} req
- * @returns {{ok: true} | {ok: false, reason: string}}
  */
-export function checkRequest(req) {
+export function checkRequest(
+  req: Pick<IncomingMessage, 'headers'>,
+): { ok: true } | { ok: false; reason: string } {
   const host = String(req.headers.host || '').toLowerCase()
   if (!LOCAL.test(host) && !extraHosts().includes(host)) {
     return {
@@ -58,4 +56,4 @@ export function checkRequest(req) {
 }
 
 // the token helpers live with the sign-in code; re-exported for older imports
-export { newToken, tokenMatches } from './auth.js'
+export { newToken, tokenMatches } from './auth.ts'

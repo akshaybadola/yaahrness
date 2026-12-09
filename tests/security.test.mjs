@@ -16,10 +16,10 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { boot, newSession, events } from './helpers.mjs'
-import { createAuth, loadToken, signLoginCode, TOKEN_FILE } from '../kernel/auth.js'
+import { createAuth, loadToken, signLoginCode, TOKEN_FILE } from '../kernel/auth.ts'
 import { createHost } from '../kernel/host.js'
 import { containedDir } from '../kernel/util.js'
-import { envKeyRefusal } from '../kernel/settings.js'
+import { envKeyRefusal } from '../kernel/settings.ts'
 import { runtimeOf } from '../kernel/plugins.ts'
 import { requireLevel, requireViolations, pluginViolation } from '../kernel/confine.ts'
 import { remoteService, kernelMethods } from '../kernel/remote.ts'
@@ -973,4 +973,18 @@ test('plugin.json cannot set kernel-owned keys (grants, mode) or an entry outsid
     /needs an operator grant/,
   )
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('settings keys cannot reach a prototype; risky env names are hand-edit only', async () => {
+  const { setPath, getPath, checkSchema, applyValues, envKeyRefusal } = await import('../kernel/settings.ts')
+  assert.throws(() => setPath({}, '__proto__.polluted', 1), /invalid settings key/)
+  assert.equal({}.polluted, undefined)
+  assert.equal(getPath({}, 'constructor.name'), undefined)
+  assert.match(checkSchema([{ key: '__proto__.x', type: 'string' }]).join(), /invalid key/)
+  const r = applyValues({}, [{ key: 'a.b', type: 'string' }], { 'a.b': 'ok', '__proto__.x': 'no' })
+  assert.deepEqual(r.config, { a: { b: 'ok' } })
+  for (const k of ['GLIBC_TUNABLES', 'GCONV_PATH', 'SSL_CERT_FILE', 'PIP_INDEX_URL', 'CONTAINER_HOST', 'OPENSSL_CONF']) {
+    assert.match(envKeyRefusal(k, [{ key: k }]), /set it by editing/, k)
+  }
+  assert.equal(envKeyRefusal('ANTHROPIC_API_KEY', [{ key: 'ANTHROPIC_API_KEY' }]), null)
 })

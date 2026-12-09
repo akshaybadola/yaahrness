@@ -20,6 +20,21 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { IncomingMessage } from 'node:http'
+
+/** Most login-code nonces remembered as used (oldest dropped first; codes expire anyway). */
+const MAX_USED = 10_000
+
+export interface Auth {
+  token: string
+  cookie: string
+  file: string | null
+  newCode(opts?: { ttlMs?: number; now?: number }): string
+  loginUrl(base: string, opts?: { ttlMs?: number; now?: number }): string
+  useCode(code: string, now?: number): boolean
+  fromCookie(req: Pick<IncomingMessage, 'headers'>): boolean
+  setCookie(clear?: boolean): string
+}
 
 /** Name of the token file in the harness home. */
 export const TOKEN_FILE = 'api-token'
@@ -30,16 +45,12 @@ const COOKIE_MAX_AGE_S = 30 * 24 * 3600
 const TOKEN_RE = /^[0-9a-f]{48}$/
 
 /** A fresh random token (48 hex characters). */
-export const newToken = () => crypto.randomBytes(24).toString('hex')
+export const newToken = (): string => crypto.randomBytes(24).toString('hex')
 
 /**
  * Constant-time comparison of two strings.
- *
- * @param {string} expected
- * @param {string | undefined} given
- * @returns {boolean}
  */
-export function tokenMatches(expected, given) {
+export function tokenMatches(expected: string, given: string | undefined | null): boolean {
   const a = Buffer.from(String(expected))
   const b = Buffer.from(String(given || ''))
   return a.length === b.length && crypto.timingSafeEqual(a, b)
@@ -48,12 +59,8 @@ export function tokenMatches(expected, given) {
 /**
  * Read the token file, or create it. A file that others can read, or that does not hold a token,
  * is replaced (with a warning through `warn`).
- *
- * @param {string} home  harness home
- * @param {(line: string) => void} [warn]
- * @returns {string}
  */
-export function loadToken(home, warn = () => {}) {
+export function loadToken(home: string, warn: (line: string) => void = () => {}): string {
   const file = path.join(home, TOKEN_FILE)
   try {
     const st = fs.lstatSync(file)
@@ -67,7 +74,7 @@ export function loadToken(home, warn = () => {}) {
     warn(`${file} is not a private token file (mode 0600, owned by you): replacing it`)
     fs.rmSync(file, { force: true })
   } catch (e) {
-    if (e.code !== 'ENOENT') {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw e
     }
   }
@@ -89,19 +96,18 @@ export function loadToken(home, warn = () => {}) {
 
 /**
  * Sign a login code for `token`.
- *
- * @param {string} token
- * @param {{ttlMs?: number, now?: number}} [opts]
- * @returns {string}  `<expiry base36>.<nonce>.<mac>`
  */
-export function signLoginCode(token, { ttlMs = LOGIN_TTL_MS, now = Date.now() } = {}) {
+export function signLoginCode(
+  token: string,
+  { ttlMs = LOGIN_TTL_MS, now = Date.now() }: { ttlMs?: number; now?: number } = {},
+): string {
   const exp = Math.floor((now + ttlMs) / 1000).toString(36)
   const nonce = crypto.randomBytes(12).toString('base64url')
   return `${exp}.${nonce}.${mac(token, exp, nonce)}`
 }
 
 /** MAC of a login code's expiry and nonce. */
-function mac(token, exp, nonce) {
+function mac(token: string, exp: string, nonce: string): string {
   return crypto
     .createHmac('sha256', token)
     .update(`harness-login:${exp}:${nonce}`)
@@ -111,21 +117,15 @@ function mac(token, exp, nonce) {
 /**
  * Name of the session cookie: per harness home, so two harnesses on one host (cookies ignore the
  * port) do not overwrite each other.
- *
- * @param {string} key  e.g. the harness home
- * @returns {string}
  */
-export const cookieName = (key) =>
+export const cookieName = (key: string): string =>
   `harness_${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 10)}`
 
 /**
  * Cookies of a request as an object.
- *
- * @param {import('node:http').IncomingMessage} req
- * @returns {Record<string, string>}
  */
-export function cookies(req) {
-  const out = {}
+export function cookies(req: Pick<IncomingMessage, 'headers'>): Record<string, string> {
+  const out: Record<string, string> = {}
   for (const part of String(req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=')
     if (i > 0) {
@@ -137,14 +137,14 @@ export function cookies(req) {
 
 /**
  * Create the sign-in state of one server process (shared by in-process kernel restarts).
- *
- * @param {{home?: string|null, token?: string, warn?: (line: string) => void}} [opts]
- *   home = harness home (token file there); without it the token is random and kept in memory
- * @returns {object}
  */
-export function createAuth({ home = null, token, warn } = {}) {
-  token ||= home ? loadToken(home, warn) : newToken()
-  const used = new Set() // nonces of login codes already exchanged (this process)
+export function createAuth({
+  home = null,
+  token: given,
+  warn,
+}: { home?: string | null; token?: string; warn?: (line: string) => void } = {}): Auth {
+  const token = given || (home ? loadToken(home, warn) : newToken())
+  const used = new Set<string>() // nonces of login codes already exchanged (this process)
   return {
     token,
     cookie: cookieName(home || token),
@@ -154,18 +154,14 @@ export function createAuth({ home = null, token, warn } = {}) {
     newCode: (opts) => signLoginCode(token, opts),
 
     /** Login URL for a server base URL such as "http://127.0.0.1:8787". */
-    loginUrl(base, opts) {
+    loginUrl(base: string, opts?: { ttlMs?: number; now?: number }) {
       return `${String(base).replace(/\/+$/, '')}/api/login?code=${signLoginCode(token, opts)}`
     },
 
     /**
      * Check and consume a login code.
-     *
-     * @param {string} code
-     * @param {number} [now]
-     * @returns {boolean}
      */
-    useCode(code, now = Date.now()) {
+    useCode(code: string, now: number = Date.now()) {
       const [exp, nonce, m] = String(code || '').split('.')
       if (!exp || !nonce || !m || !tokenMatches(mac(token, exp, nonce), m)) {
         return false
@@ -174,14 +170,18 @@ export function createAuth({ home = null, token, warn } = {}) {
         return false
       }
       used.add(nonce)
+      if (used.size > MAX_USED) {
+        // a Set iterates in insertion order: drop the oldest nonce
+        used.delete(used.values().next().value as string)
+      }
       return true
     },
 
     /** Does the request carry the session cookie? */
-    fromCookie: (req) => tokenMatches(token, cookies(req)[cookieName(home || token)]),
+    fromCookie: (req: Pick<IncomingMessage, 'headers'>) => tokenMatches(token, cookies(req)[cookieName(home || token)]),
 
     /** Set-Cookie value that signs a browser in (`clear`: signs it out). */
-    setCookie(clear = false) {
+    setCookie(clear: boolean = false) {
       const v = clear ? '' : token
       const age = clear ? 0 : COOKIE_MAX_AGE_S
       return `${cookieName(home || token)}=${v}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${age}`

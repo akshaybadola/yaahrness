@@ -38,7 +38,7 @@ import {
   writeEnvFile,
   writeJsonAtomic,
   KERNEL_ENV,
-} from './settings.js'
+} from './settings.ts'
 
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
 const MAX_USER_EVENT = 1_000_000

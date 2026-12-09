@@ -11,7 +11,7 @@
  */
 import path from 'node:path'
 import fs from 'node:fs'
-import { createAuth, TOKEN_FILE } from '../kernel/auth.js'
+import { createAuth, TOKEN_FILE } from '../kernel/auth.ts'
 
 const args = process.argv.slice(2)
 /** Value of a `--name value` argument. */
