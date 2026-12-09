@@ -145,6 +145,10 @@ test('access rules: last match wins, basename globs, approve, path normalization
   assert.throws(() => normalizePath('../etc/passwd'), /outside/)
   assert.throws(() => normalizePath('/etc/passwd', '/work'), /outside/)
   assert.throws(() => new Access({ rules: [{ path: 'x', access: 'write' }] }), /bad rule/)
+  for (const access of ['toString', 'constructor', '__proto__']) {
+    assert.throws(() => new Access({ rules: [{ path: 'x', access }] }), /bad rule/)
+  }
+  assert.throws(() => new Access({ default: 'valueOf' }), /default access/)
 })
 
 /** Boot the fake sandbox with sandbox-files and the given config. */

@@ -17,7 +17,8 @@ const LEVEL = { none: 0, r: 1, rw: 2 } as const
 
 export type AccessLevel = keyof typeof LEVEL
 
-const isLevel = (a: unknown): a is AccessLevel => typeof a === 'string' && a in LEVEL
+/** Is `a` one of the access levels (`none`, `r`, `rw`)? Own keys only: not `toString`. */
+const isLevel = (a: unknown): a is AccessLevel => typeof a === 'string' && Object.hasOwn(LEVEL, a)
 
 /** A rule as configured: `{path: glob, access, approve?}`. */
 export interface RuleSpec {
