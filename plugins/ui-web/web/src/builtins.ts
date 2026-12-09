@@ -21,11 +21,15 @@
  *   const commands = buildRegistry(BUILTINS, contributed)   // commands.js
  *   await run(resolve('/tools ask', commands), { api, ui })
  */
-import * as http from './api.js'
-import { helpText, lastArg, listCommands, matching } from './commands.js'
+import * as http from './api.ts'
+import { helpText, lastArg, listCommands, matching } from './commands.ts'
+import type { AppUi, Builtin, RunCtx, ToolsMode } from './types.ts'
+
+/** Is it a tool mode? */
+const isToolsMode = (x: unknown): x is ToolsMode => x === 'ask' || x === 'auto' || x === 'off'
 
 /** Compact token count: 950, 12.3k, 1.05M. */
-const fmtTok = (n) =>
+const fmtTok = (n: number) =>
   n >= 1e6
     ? `${(n / 1e6).toFixed(2)}M`
     : n >= 1e4
@@ -35,7 +39,7 @@ const fmtTok = (n) =>
         : String(n ?? 0)
 
 /** The open chat's id, or an Error the dispatcher shows. */
-function needSession(ui) {
+function needSession(ui: AppUi): string {
   const id = ui.session()
   if (!id) {
     throw new Error('no chat is open')
@@ -44,17 +48,17 @@ function needSession(ui) {
 }
 
 /** Refuse while the agent runs (actions that rewrite or reshape the chat). */
-function notRunning(ui) {
+function notRunning(ui: AppUi) {
   if (ui.running()) {
     throw new Error('the agent is running (Stop first)')
   }
 }
 
 /** Escape `|` for a markdown table cell. */
-const cell = (s) => String(s ?? '').replace(/\|/g, '\\|')
+const cell = (s: unknown) => String(s ?? '').replace(/\|/g, '\\|')
 
 /** Tool calls waiting for approval in the open chat, oldest first. */
-async function pendingHere(ui) {
+async function pendingHere(ui: AppUi) {
   const id = ui.session()
   if (!id) {
     return []
@@ -64,7 +68,7 @@ async function pendingHere(ui) {
 }
 
 /** Completion for a pending call id (first argument of /approve and /deny). */
-async function completePending({ argv, ui }) {
+async function completePending({ argv, ui }: RunCtx) {
   if (argv.length > 1) {
     return []
   }
@@ -80,11 +84,8 @@ async function completePending({ argv, ui }) {
 
 /**
  * Approve or deny pending calls: `[callId|all] [rest…]`. No id: the oldest pending call.
- *
- * @param {boolean} granted
- * @param {{argv: string[], ui: object}} ctx
  */
-async function decideCalls(granted, { argv, ui }) {
+async function decideCalls(granted: boolean, { argv, ui }: RunCtx) {
   const session = needSession(ui)
   const list = await pendingHere(ui)
   if (!list.length) {
@@ -102,7 +103,7 @@ async function decideCalls(granted, { argv, ui }) {
       throw new Error(`no pending call ${which}`)
     }
     // no id (or, for /deny, the first word starts the reason): the oldest pending call
-    targets = [list[0]]
+    targets = list.slice(0, 1)
     if (which) {
       rest.unshift(which)
     }
@@ -120,7 +121,7 @@ async function decideCalls(granted, { argv, ui }) {
   )
 }
 
-export const BUILTINS = [
+export const BUILTINS: Builtin[] = [
   {
     name: 'help',
     aliases: ['?'],
@@ -205,7 +206,7 @@ export const BUILTINS = [
     run({ argv, ui }) {
       needSession(ui)
       const kind = (argv[0] || 'md').toLowerCase()
-      if (!['md', 'json'].includes(kind)) {
+      if (kind !== 'md' && kind !== 'json') {
         throw new Error('md or json')
       }
       return ui.exportChat(kind)
@@ -227,9 +228,10 @@ export const BUILTINS = [
             .join('\n') || 'No models are configured.',
         )
       }
-      const exact = models.find((m) => m === argv[0])
-      const loose = models.filter((m) => m.toLowerCase().includes(argv[0].toLowerCase()))
-      const m = exact || (loose.length === 1 ? loose[0] : null)
+      const want = argv[0]
+      const exact = models.find((m) => m === want)
+      const loose = models.filter((m) => m.toLowerCase().includes(want.toLowerCase()))
+      const m = exact || (loose.length === 1 ? loose[0] : undefined)
       if (!m) {
         throw new Error(loose.length ? `ambiguous: ${loose.join(', ')}` : `no model ${argv[0]}`)
       }
@@ -274,7 +276,7 @@ export const BUILTINS = [
       if (!argv[0]) {
         return ui.notice(`Tools: ${ui.settings().tools}`)
       }
-      if (!['ask', 'auto', 'off'].includes(argv[0])) {
+      if (!isToolsMode(argv[0])) {
         throw new Error('ask, auto or off')
       }
       ui.setTools(argv[0])
@@ -303,13 +305,14 @@ export const BUILTINS = [
       const { plugins, disabled } = await http.sessionPlugins(id)
       if (!argv.length) {
         const rows = plugins.map(
-          (p) =>
-            `| ${p.enabled ? 'on' : 'off'} | ${p.id} | ${cell(p.tools.join(', '))} |`,
+          (p) => `| ${p.enabled ? 'on' : 'off'} | ${p.id} | ${cell(p.tools.join(', '))} |`,
         )
-        return ui.show(['| enabled | plugin | tools |', '| :--- | :--- | :--- |', ...rows].join('\n'))
+        return ui.show(
+          ['| enabled | plugin | tools |', '| :--- | :--- | :--- |', ...rows].join('\n'),
+        )
       }
       const [mode, pid] = argv
-      if (!['on', 'off'].includes(mode) || !pid) {
+      if ((mode !== 'on' && mode !== 'off') || !pid) {
         throw new Error('/plugins on|off <id>')
       }
       notRunning(ui)
@@ -326,10 +329,11 @@ export const BUILTINS = [
       if (argv.length <= 1) {
         return matching(['on', 'off'], lastArg(argv)).map((v) => ({ ...v, keepOpen: true }))
       }
-      if (argv.length > 2 || !ui.session()) {
+      const sid = ui.session()
+      if (argv.length > 2 || !sid) {
         return []
       }
-      const { plugins } = await http.sessionPlugins(ui.session())
+      const { plugins } = await http.sessionPlugins(sid)
       const want = argv[0] === 'on'
       return matching(
         plugins.filter((p) => p.enabled !== want).map((p) => p.id),
@@ -346,12 +350,12 @@ export const BUILTINS = [
       const id = needSession(ui)
       notRunning(ui)
       const keep = argv[0] ? Number(argv[0]) : undefined
-      if (argv[0] && !(Number.isInteger(keep) && keep > 0)) {
+      if (keep !== undefined && !(Number.isInteger(keep) && keep > 0)) {
         throw new Error('keep must be a positive whole number')
       }
       const r = await http.compact(id, keep)
       ui.notice(
-        r.upto
+        r.upto !== undefined
           ? `Compacted up to #${r.upto}: context ≈ ${Math.round(r.before / 1000)}k → ` +
               `${Math.round(r.after / 1000)}k tokens (estimate; the stats line updates after the ` +
               `next reply)`
@@ -366,7 +370,7 @@ export const BUILTINS = [
     async run({ ui }) {
       const p = await http.contextBreakdown(needSession(ui))
       const rows = Object.entries(p)
-        .filter(([, v]) => typeof v === 'number')
+        .filter((e): e is [string, number] => typeof e[1] === 'number')
         .map(([k, v]) => `| ${k} | ${k === 'messages' ? v : `≈ ${fmtTok(v)} tokens`} |`)
       ui.show(['| part | size |', '|---|---|', ...rows].join('\n'))
     },
@@ -463,7 +467,7 @@ export const BUILTINS = [
 ]
 
 /** Examples for each built-in, shown by `/help <cmd>` and `/<cmd> --help`. */
-const USAGE = {
+const USAGE: Record<string, string> = {
   help: '```\n/help              all commands\n/help schedule     one command, with examples\n/schedule --help   the same\n```',
   new: '```\n/new      a new chat with the same model and settings\n/clear    the same\n```',
   fork: '```\n/fork                 copy this chat up to now, switch to the copy\n/fork try the other way\n```\nThe original chat stays as it is.',

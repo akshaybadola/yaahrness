@@ -113,4 +113,10 @@ export interface CommandCtx {
 }
 
 export type Completion =
-  string | { value: string; label?: string; help?: string; keepOpen?: boolean }
+  | string
+  | {
+      value: string
+      label?: string | undefined
+      help?: string | undefined
+      keepOpen?: boolean | undefined
+    }

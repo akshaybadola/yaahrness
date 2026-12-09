@@ -8,13 +8,13 @@
  */
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from './Markdown.jsx'
-import * as api from './api.js'
+import * as api from './api.ts'
 import ConfigEditor from './config/ConfigEditor.jsx'
 import Requests from './Requests.jsx'
 import Toasts from './Toasts.jsx'
-import { setToastAlways, toastAlways } from './toasts.js'
-import { fold, usageStats, msgTime } from './events.js'
-import { useSession } from './session.js'
+import { setToastAlways, toastAlways } from './toasts.ts'
+import { fold, usageStats, msgTime } from './events.ts'
+import { useSession } from './session.ts'
 
 /** Three bouncing dots: the model is working on a reply. */
 function Dots() {
@@ -184,10 +184,10 @@ import ToolCard from './tools/ToolCard.jsx'
 import PluginEvent from './PluginEvent.jsx'
 import Mount from './Mount.jsx'
 import Icon from './Icon.jsx'
-import { ExtContext, loadExtensions, makeApi } from './extensions.js'
-import { MAX_IMAGES, fileToDataUrl } from './images.js'
-import { exportJson, exportMarkdown, parseImport } from './exportImport.js'
-import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.js'
+import { ExtContext, loadExtensions, makeApi } from './extensions.ts'
+import { MAX_IMAGES, fileToDataUrl } from './images.ts'
+import { exportJson, exportMarkdown, parseImport } from './exportImport.ts'
+import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.ts'
 import {
   applyArg,
   buildRegistry,
@@ -195,8 +195,8 @@ import {
   resolve,
   run as runCommand,
   unescape,
-} from './commands.js'
-import { BUILTINS } from './builtins.js'
+} from './commands.ts'
+import { BUILTINS } from './builtins.ts'
 
 /** LLM providers the server's llm plugin knows, with their display names. */
 const PROVIDER_LABELS = {

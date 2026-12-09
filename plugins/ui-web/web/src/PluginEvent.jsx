@@ -10,7 +10,7 @@
  *   }
  */
 import { useContext, useMemo } from 'react'
-import { ExtContext } from './extensions.js'
+import { ExtContext } from './extensions.ts'
 import Mount from './Mount.jsx'
 
 /**

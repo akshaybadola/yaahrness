@@ -9,8 +9,8 @@
  *   <Toasts activeId={activeId} onOpenSession={setActiveId} />
  */
 import { useEffect, useRef, useState } from 'react'
-import * as api from './api.js'
-import { pushToast, shouldShow, toastAlways, toastFor } from './toasts.js'
+import * as api from './api.ts'
+import { pushToast, shouldShow, toastAlways, toastFor } from './toasts.ts'
 
 /**
  * @param {{activeId: string|null, onOpenSession: (id: string) => void}} props

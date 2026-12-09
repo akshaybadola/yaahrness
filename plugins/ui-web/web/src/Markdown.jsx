@@ -15,7 +15,7 @@ import rehypeKatex from 'rehype-katex'
 import rehypeHighlight from 'rehype-highlight'
 import 'katex/dist/katex.min.css'
 import 'highlight.js/styles/github-dark.css'
-import { nodeText, normalizeMath } from './markdown.js'
+import { nodeText, normalizeMath } from './markdown.ts'
 
 /**
  * A `<pre>` replacement that shows the language and a copy button.

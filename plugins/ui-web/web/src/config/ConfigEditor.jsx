@@ -9,7 +9,7 @@
  *   {showConfig && <ConfigEditor onClose={() => setShowConfig(false)} />}
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import * as api from '../api.js'
+import * as api from '../api.ts'
 import { FieldEditor } from './fields.jsx'
 
 /** Read a dot path. */

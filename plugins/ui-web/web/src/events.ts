@@ -6,16 +6,39 @@
  *   fold([{ seq: 1, kind: 'user', payload: { text: 'hi' } }])
  *   // [ { id: 'e1', seq: 1, role: 'user', content: 'hi' } ]
  */
-import { blobUrl } from './api.js'
-import { costOf } from './pricing.js'
+import { blobUrl } from './api.ts'
+import { costOf } from './pricing.ts'
+import { dict } from './util.ts'
+import type {
+  Extensions,
+  ImageRef,
+  LastUsage,
+  LiveState,
+  Msg,
+  PluginMsg,
+  ToolMsg,
+  ToolStatus,
+  UiEvent,
+  UiModule,
+  UsageStats,
+} from './types.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- payloads are whatever the log holds */
+
+/** The fields of a tool_result payload fold() reads. */
+interface ResultPayload {
+  aborted?: boolean
+  denied?: boolean
+  interrupted?: boolean
+  ok?: boolean
+}
 
 /**
  * Status of a tool message once its result arrived.
  *
- * @param {object} p  payload of the tool_result event
- * @returns {'cancelled'|'denied'|'interrupted'|'done'|'error'}
+ * @param p  payload of the tool_result event
  */
-function resultStatus(p) {
+function resultStatus(p: ResultPayload): ToolStatus {
   if (p.aborted) {
     return 'cancelled'
   }
@@ -29,24 +52,26 @@ function resultStatus(p) {
 }
 
 /**
- * Turn events into UI messages.
+ * Turn events into UI messages (role user | assistant | tool | banner | plugin).
  *
- * @param {object[]} events  persisted events of one session branch
- * @param {{progress?: object, draft?: object|null}} [live]  ephemeral state (tool output, streamed text)
- * @param {Set<string>|{renderers?: object, attach?: object}} [ext]  plugin renderers
- *   (extensions.js): kinds they draw, and kinds that attach to their blocks by `foldKey`. A plain
- *   Set of kinds also works (no grouping).
- * @returns {object[]} messages with role user | assistant | tool | banner | plugin
+ * @param events  persisted events of one session branch
+ * @param live  ephemeral state (tool output, streamed text)
+ * @param ext  plugin renderers (extensions.ts): kinds they draw, and kinds that attach to their
+ *   blocks by `foldKey`. A plain Set of kinds also works (no grouping).
  */
-export function fold(events, live = {}, ext = new Set()) {
-  const out = []
-  const calls = new Map()
-  const renderers = ext instanceof Set ? {} : ext.renderers || {}
+export function fold(
+  events: UiEvent[],
+  live: Partial<LiveState> = {},
+  ext: Set<string> | Partial<Pick<Extensions, 'renderers' | 'attach'>> = new Set(),
+): Msg[] {
+  const out: (Msg | null)[] = []
+  const calls = new Map<string, ToolMsg>()
+  const renderers = ext instanceof Set ? dict<never>() : ext.renderers || dict<never>()
   const rendererKinds = ext instanceof Set ? ext : new Set(Object.keys(renderers))
-  const attach = ext instanceof Set ? {} : ext.attach || {}
-  const groups = new Map() // module -> Map(foldKey -> plugin block)
+  const attach = ext instanceof Set ? dict<never>() : ext.attach || dict<never>()
+  const groups = new Map<UiModule | undefined, Map<unknown, PluginMsg>>() // module -> Map(foldKey -> plugin block)
   /** The module's group key for an event (undefined: no grouping). */
-  const keyOf = (mod, e) => {
+  const keyOf = (mod: UiModule | undefined, e: UiEvent): unknown => {
     try {
       return mod?.foldKey?.(e) ?? undefined
     } catch {
@@ -59,36 +84,38 @@ export function fold(events, live = {}, ext = new Set()) {
    * same kind and key joins the existing block instead of adding one: the block's `event` becomes
    * the newest, `related` keeps all of them in order, and the block moves to the newest position.
    */
-  const at = new Map() // plugin block -> its index in out (for merges)
-  const pluginBlock = (e) => {
+  const at = new Map<PluginMsg, number>() // plugin block -> its index in out (for merges)
+  const pluginBlock = (e: UiEvent) => {
     const r = renderers[e.kind]
     const mod = r?.mod
     const key = keyOf(mod, e)
     const prev = key !== undefined && r?.merge ? groups.get(mod)?.get(key) : undefined
     if (prev && prev.kind === e.kind) {
-      out[at.get(prev)] = null // moved to the end below (holes removed before returning)
+      out[at.get(prev) ?? -1] = null // moved to the end below (holes removed before returning)
       at.set(prev, out.length)
       prev.event = e
       prev.seq = e.seq
-      prev.related.push(e)
+      prev.related?.push(e)
       out.push(prev)
       return
     }
-    const block = { id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e }
+    const block: PluginMsg = { id: `e${e.seq}`, seq: e.seq, role: 'plugin', kind: e.kind, event: e }
     if (key !== undefined) {
       block.related = r?.merge ? [e] : []
-      if (!groups.has(mod)) {
-        groups.set(mod, new Map())
+      let group = groups.get(mod)
+      if (!group) {
+        group = new Map()
+        groups.set(mod, group)
       }
-      groups.get(mod).set(key, block)
+      group.set(key, block)
     }
     at.set(block, out.length)
     out.push(block)
   }
   /** Image reference (data URL string or stored blob) -> URL. */
-  const img = (x) => (typeof x === 'string' ? x : blobUrl(x))
+  const img = (x: ImageRef) => (typeof x === 'string' ? x : blobUrl(x))
   for (const e of events) {
-    const p = e.payload
+    const p: any = e.payload
     switch (e.kind) {
       case 'user':
         out.push({
@@ -117,7 +144,7 @@ export function fold(events, live = {}, ext = new Set()) {
         })
         break
       case 'tool_call': {
-        const m = {
+        const m: ToolMsg = {
           id: `e${e.seq}`,
           seq: e.seq,
           session: e.session,
@@ -175,15 +202,14 @@ export function fold(events, live = {}, ext = new Set()) {
         break
       }
       case 'notify':
-        if (p.data?.qid && rendererKinds.has('notify.question')) {
+      case 'inject':
+        if (e.kind === 'notify' && p.data?.qid && rendererKinds.has('notify.question')) {
           break // an ask_user question: its own card shows it
         }
-        if (rendererKinds.has('notify')) {
+        if (e.kind === 'notify' && rendererKinds.has('notify')) {
           pluginBlock(e) // the notify plugin's card (level, time, source, links)
           break
         }
-      // falls through
-      case 'inject':
         out.push({
           id: `e${e.seq}`,
           seq: e.seq,
@@ -213,25 +239,19 @@ export function fold(events, live = {}, ext = new Set()) {
         } else if (attach[e.kind]) {
           const block = groups.get(attach[e.kind])?.get(keyOf(attach[e.kind], e))
           if (block) {
-            block.related = [...block.related, e]
+            block.related = [...(block.related || []), e]
           }
         } else if (p?.call_id && calls.has(p.call_id)) {
           // a plugin event about a tool call (e.g. sandbox-files.change): tool card modules get it
           const m = calls.get(p.call_id)
-          m.related = [...(m.related || []), e]
+          if (m) {
+            m.related = [...(m.related || []), e]
+          }
         }
     }
   }
   // merged plugin blocks left holes where they used to be
-  if (out.includes(null)) {
-    let j = 0
-    for (const m of out) {
-      if (m !== null) {
-        out[j++] = m
-      }
-    }
-    out.length = j
-  }
+  const msgs = out.filter((m): m is Msg => m !== null)
   // live (ephemeral) overlays
   for (const [callId, o] of Object.entries(live.progress || {})) {
     const m = calls.get(callId)
@@ -240,16 +260,17 @@ export function fold(events, live = {}, ext = new Set()) {
       m.stderr = o.stderr
     }
   }
-  if (live.draft && !out.some((m) => m.role === 'assistant' && m.stream === live.draft.stream)) {
-    out.push({
-      id: `draft-${live.draft.stream}`,
+  const draft = live.draft
+  if (draft && !msgs.some((m) => m.role === 'assistant' && m.stream === draft.stream)) {
+    msgs.push({
+      id: `draft-${draft.stream}`,
       role: 'assistant',
-      content: live.draft.content,
-      ...(live.draft.reasoning ? { reasoning: live.draft.reasoning } : {}),
+      content: draft.content,
+      ...(draft.reasoning ? { reasoning: draft.reasoning } : {}),
       draft: true,
     })
   }
-  return out
+  return msgs
 }
 
 /**
@@ -258,12 +279,10 @@ export function fold(events, live = {}, ext = new Set()) {
  *
  * Example: usageStats(events).last  // {in: 1200, out: 80, ttftMs: 700, totalMs: 4100, ctx: 1280, window: 32768}
  *
- * @param {object[]} events  session log events
- * @returns {{last: object|null, totalIn: number, totalOut: number, totalCached: number,
- *   replies: number, cost: number, unpriced: number}}
+ * @param events  session log events
  */
-export function usageStats(events) {
-  let last = null
+export function usageStats(events: UiEvent[]): UsageStats {
+  let last: LastUsage | null = null
   let totalIn = 0
   let totalOut = 0
   let replies = 0
@@ -271,7 +290,7 @@ export function usageStats(events) {
   let cost = 0
   let unpriced = 0 // replies whose model has no price (cost is then a lower bound)
   for (const e of events) {
-    const p = e.payload
+    const p: any = e.payload
     // side calls (summaries, plugins' llm.complete) cost money too, but are not "replies"
     if (e.kind === 'llm_call' && p?.response?.usage) {
       const c = costOf(p.request?.model, p.response.usage)
@@ -313,17 +332,15 @@ export function usageStats(events) {
  * Short time of a message: "14:05" today, "Mon 14:05" within a week, "3 Dec 14:05" this year,
  * "3 Dec 2025" before. Empty without a timestamp.
  *
- * @param {number} ts  seconds since the epoch (log events' `ts`)
- * @param {Date} [now]
- * @returns {string}
+ * @param ts  seconds since the epoch (log events' `ts`)
  */
-export function msgTime(ts, now = new Date()) {
+export function msgTime(ts: number | undefined, now = new Date()): string {
   if (!ts) {
     return ''
   }
   const d = new Date(ts * 1000)
   const hm = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
   const days = Math.round((day(now) - day(d)) / 86400000)
   if (days === 0) {
     return hm

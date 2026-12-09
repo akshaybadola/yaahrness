@@ -10,20 +10,22 @@
  * LLMs often emit \( ... \) and \[ ... \] for math; remark-math wants $ ... $ and $$ ... $$.
  * Convert those, leaving fenced and inline code untouched.
  *
- * @param {string} src  Markdown source
- * @returns {string}
+ * @param src  Markdown source
  */
-export function normalizeMath(src) {
+export function normalizeMath(src: string | null | undefined): string {
   return String(src ?? '')
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
     .map((part, i) =>
       i % 2
         ? part
         : part
-            .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `\n$$\n${m.trim()}\n$$\n`)
-            .replace(/\\\(([\s\S]+?)\\\)/g, (_, m) => `$${m.trim()}$`)
+            .replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`)
+            .replace(/\\\(([\s\S]+?)\\\)/g, (_, m: string) => `$${m.trim()}$`)
             // a lone-line $$...$$ should be display math, not inline
-            .replace(/^[ \t]*\$\$([^\n$]+)\$\$[ \t]*$/gm, (_, m) => `\n$$\n${m.trim()}\n$$\n`),
+            .replace(
+              /^[ \t]*\$\$([^\n$]+)\$\$[ \t]*$/gm,
+              (_, m: string) => `\n$$\n${m.trim()}\n$$\n`,
+            ),
     )
     .join('')
 }
@@ -31,10 +33,9 @@ export function normalizeMath(src) {
 /**
  * Concatenate the text of a React node tree (used for the copy button on highlighted code).
  *
- * @param {any} n  React node
- * @returns {string}
+ * @param n  React node
  */
-export function nodeText(n) {
+export function nodeText(n: unknown): string {
   if (n == null || typeof n === 'boolean') {
     return ''
   }
@@ -44,5 +45,5 @@ export function nodeText(n) {
   if (Array.isArray(n)) {
     return n.map(nodeText).join('')
   }
-  return nodeText(n.props?.children)
+  return nodeText((n as { props?: { children?: unknown } }).props?.children)
 }

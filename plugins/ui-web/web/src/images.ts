@@ -11,21 +11,25 @@ export const MAX_IMAGES = 4
 /**
  * Downscale (long edge <= max) and re-encode as JPEG so messages stay small.
  *
- * @param {File} file  an image file
- * @param {number} [max]  longest edge in pixels
- * @param {number} [quality]  JPEG quality 0..1
- * @returns {Promise<string>} data URL
+ * @param file  an image file
+ * @param max  longest edge in pixels
+ * @param quality  JPEG quality 0..1
+ * @returns data URL
  */
-export async function fileToDataUrl(file, max = 1568, quality = 0.85) {
+export async function fileToDataUrl(file: File, max = 1568, quality = 0.85): Promise<string> {
   const bmp = await createImageBitmap(file)
   const scale = Math.min(1, max / Math.max(bmp.width, bmp.height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(bmp.width * scale))
   canvas.height = Math.max(1, Math.round(bmp.height * scale))
   const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    bmp.close()
+    throw new Error('no 2D canvas')
+  }
   ctx.fillStyle = '#fff' // flatten transparency
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
-  bmp.close?.()
+  bmp.close()
   return canvas.toDataURL('image/jpeg', quality)
 }

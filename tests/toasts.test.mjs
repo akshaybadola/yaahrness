@@ -10,7 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
 import { brief } from '../kernel/routes.ts'
-import { MAX_TOASTS, pushToast, shouldShow, toastFor } from '../plugins/ui-web/web/src/toasts.js'
+import { MAX_TOASTS, pushToast, shouldShow, toastFor } from '../plugins/ui-web/web/src/toasts.ts'
 
 test('brief: only notify events, texts capped, qid and session kept', () => {
   assert.deepEqual(brief({ kind: 'user', payload: { content: 'x' } }), {})
@@ -135,4 +135,12 @@ test('shouldShow: open, visible chat only for critical or when asked; elsewhere 
   assert.equal(shouldShow(warn, { activeId: 's1', visible: false }), true) // tab hidden
   assert.equal(shouldShow(warn, { activeId: 's2', visible: true }), true)
   assert.equal(shouldShow(null, { activeId: 's2', visible: true }), false)
+})
+
+test('toastFor: an unknown level is info, inherited names included', () => {
+  for (const level of ['loud', 'constructor', 'toString']) {
+    const t = toastFor({ session: 's', seq: 1, kind: 'notify', notify: { level, title: 'x' } })
+    assert.equal(t.level, 'info', level)
+    assert.equal(t.ttlMs, 6000, level)
+  }
 })

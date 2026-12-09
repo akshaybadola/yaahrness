@@ -12,7 +12,7 @@
  *   <Requests activeId={activeId} hidden={showSettings} onOpenSession={setActiveId} />
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import * as api from './api.js'
+import * as api from './api.ts'
 
 /** Event kinds on the global stream that change the list of pending tool approvals. */
 const APPROVAL_KINDS = new Set(['approval_request', 'approval', 'tool_result'])

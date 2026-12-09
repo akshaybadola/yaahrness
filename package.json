@@ -15,12 +15,12 @@
     "sandbox:check": "bash scripts/sandbox-check.sh",
     "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs",
     "lint:style": "REPO=$PWD node --test tests/style.test",
-    "format": "prettier --write 'kernel/**/*.js' 'sdk/**/*.ts' 'plugins/**/*.{js,jsx,css}' 'tests/**/*.mjs' 'tests/fixtures/**/*.js' 'sandbox/**/*.mjs' vite.config.js && black -q -l 100 tests examples plugins",
+    "format": "prettier --write 'kernel/**/*.js' 'sdk/**/*.ts' 'plugins/**/*.{js,jsx,css}' 'plugins/ui-web/web/src/**/*.{ts,tsx}' 'tests/**/*.mjs' 'tests/fixtures/**/*.js' 'sandbox/**/*.mjs' vite.config.js && black -q -l 100 tests examples plugins",
     "test:config-ui": "bash tests/e2e/config-ui.sh",
     "bundle": "node scripts/bundle.mjs",
     "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins') && echo 'optional: npm run pty:install for terminals in the sandbox console'",
     "pty:install": "npm install --no-save --no-audit --no-fund node-pty@^1.1.0 || echo 'node-pty did not build (needs make, g++, python3; offline: npm_config_nodedir=<node prefix> npm run pty:install). The sandbox console falls back to commands.'",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json && tsc -p tsconfig.web.json",
     "typecheck:tcb": "node scripts/typecheck.mjs"
   },
   "dependencies": {
@@ -44,6 +44,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
     "@types/semver": "^7.8.0",
     "@vitejs/plugin-react": "^4.3.4",
     "acorn": "^8.19.0",

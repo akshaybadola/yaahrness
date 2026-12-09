@@ -7,6 +7,8 @@
  *   uid()                                    // "lq3k9x2f8a1b"
  */
 
+import type { Settings } from './types.ts'
+
 /** localStorage keys. */
 export const KEYS = {
   convs: 'chatui.conversations.v1', // legacy: chats now live on the server; kept only to offer an import
@@ -22,11 +24,9 @@ export const KEYS = {
 /**
  * Read and parse a stored value.
  *
- * @param {string} key
- * @param {any} fallback  returned when missing, invalid or storage is unavailable
- * @returns {any}
+ * @param fallback  returned when missing, invalid or storage is unavailable
  */
-export function load(key, fallback) {
+export function load<T>(key: string, fallback: T): T {
   try {
     const value = localStorage.getItem(key)
     return value ? JSON.parse(value) : fallback
@@ -38,11 +38,9 @@ export function load(key, fallback) {
 /**
  * Store a value as JSON.
  *
- * @param {string} key
- * @param {any} value
- * @returns {boolean} false when the write failed (quota, private mode)
+ * @returns false when the write failed (quota, private mode)
  */
-export function save(key, value) {
+export function save(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value))
     return true
@@ -54,13 +52,11 @@ export function save(key, value) {
 
 /**
  * Create a short unique id.
- *
- * @returns {string}
  */
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
 
 /** Settings used until the user changes them. */
-export const DEFAULT_SETTINGS = {
+export const DEFAULT_SETTINGS: Settings = {
   provider: 'azure', // 'azure' | 'openai' | 'gemini' — connection details come from env vars on the server
   models: { azure: '', openai: '', gemini: '' }, // selected model/deployment per provider ('' = server default)
   effort: '', // reasoning effort: '' (omit) | minimal | low | medium | high

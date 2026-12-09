@@ -12,8 +12,8 @@
 import { memo, useContext, useMemo, useState } from 'react'
 import Markdown from '../Markdown.jsx'
 import Mount from '../Mount.jsx'
-import { fileUrl } from '../api.js'
-import { ExtContext } from '../extensions.js'
+import { fileUrl } from '../api.ts'
+import { ExtContext } from '../extensions.ts'
 
 const LANG = {
   python: 'python',

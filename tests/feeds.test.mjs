@@ -15,7 +15,7 @@ import path from 'node:path'
 import { boot, tmp } from './helpers.mjs'
 import { SessionStore } from '../kernel/log.ts'
 import { kernelMethods } from '../kernel/remote.ts'
-import { fold } from '../plugins/ui-web/web/src/events.js'
+import { fold } from '../plugins/ui-web/web/src/events.ts'
 import { model } from '../plugins/notify/ui/notice.ts'
 
 test('log: feed from the header or the newest meta event; listed', () => {

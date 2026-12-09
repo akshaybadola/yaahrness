@@ -23,28 +23,52 @@
  *   ext.renderers['notify.question'].mod.mount(div, { event, related, session, api })
  */
 import { createContext } from 'react'
-import { contributions, onGlobal, postEvent, REQUEST_HEADERS } from './api.js'
+import { contributions, onGlobal, postEvent, REQUEST_HEADERS } from './api.ts'
+import type { Contribution, Extensions, ExtValue, UiApi, UiModule } from './types.ts'
+import { dict } from './util.ts'
 
-/** The loaded contributions and the host API factory, shared with deep components. */
-export const ExtContext = createContext({
-  renderers: {},
-  attach: {},
-  panels: {},
-  toolcards: {},
+/** No UI contributions (before they load, or when none load). */
+export const emptyExtensions = (): Extensions => ({
+  renderers: dict(),
+  attach: dict(),
+  panels: dict(),
+  toolcards: dict(),
   toolbar: [],
   links: [],
   commands: [],
-  /** Host API for a session (the real one is set by App). */
-  makeApi: () => ({}),
 })
+
+/** The loaded contributions and the host API factory, shared with deep components. */
+export const ExtContext = createContext<ExtValue>({
+  ...emptyExtensions(),
+  /** Host API for a session (the real one is set by App): nothing works before it is. */
+  makeApi: (session) =>
+    makeApi({
+      session,
+      openPanel: () => undefined,
+      closePanel: () => undefined,
+      savePanelState: () => undefined,
+      composer: { attach: () => undefined, focus: () => undefined },
+    }),
+})
+
+/** What App gives makeApi: the chat, the panel (for panel modules) and the app actions. */
+export interface ApiHost {
+  session: string | null
+  panel?: string | undefined
+  openPanel(id: string, props: Record<string, unknown> | undefined, session: string | null): void
+  closePanel(id: string | undefined, session: string | null): void
+  savePanelState(id: string, state: Record<string, unknown>, session: string | null): void
+  composer: UiApi['composer']
+  openSettings?: ((pluginId: string) => void) | undefined
+  sendMessage?: UiApi['sendMessage'] | undefined
+  openChat?: ((id: string) => void) | undefined
+}
 
 /**
  * Import one plugin module.
- *
- * @param {{plugin: string, data: {module: string}}} c
- * @returns {Promise<object|null>}
  */
-async function load(c) {
+async function load(c: Contribution): Promise<UiModule | null> {
   try {
     return await import(/* @vite-ignore */ `/api/assets/${c.plugin}/${c.data.module}`)
   } catch (e) {
@@ -55,27 +79,16 @@ async function load(c) {
 
 /**
  * Fetch and import every UI contribution.
- *
- * @returns {Promise<{renderers: object, attach: object, panels: object, toolcards: object,
- *   toolbar: object[], links: object[], commands: object[]}>}
  */
-export async function loadExtensions() {
-  const all = await contributions('').catch(() => [])
-  const of = (point) => all.filter((c) => c.point === point)
-  const out = {
-    renderers: {},
-    attach: {},
-    panels: {},
-    toolcards: {},
-    toolbar: [],
-    links: [],
-    commands: [],
-  }
+export async function loadExtensions(): Promise<Extensions> {
+  const all = await contributions('').catch((): Contribution[] => [])
+  const of = (point: string) => all.filter((c) => c.point === point)
+  const out = emptyExtensions()
   for (const c of of('ui.renderer')) {
     const mod = await load(c)
     if (mod?.mount && c.data.kind) {
       out.renderers[c.data.kind] = { mod, plugin: c.plugin, merge: c.data.merge === true }
-      for (const k of c.data.also || []) {
+      for (const k of Array.isArray(c.data.also) ? (c.data.also as string[]) : []) {
         out.attach[k] = mod // events of kind k attach to a block of this module by foldKey
       }
     }
@@ -83,12 +96,16 @@ export async function loadExtensions() {
   for (const c of of('ui.panel')) {
     const mod = await load(c)
     if (mod?.mount && c.data.id) {
-      out.panels[c.data.id] = { ...c.data, mod, plugin: c.plugin }
+      out.panels[c.data.id] = { ...c.data, id: String(c.data.id), mod, plugin: c.plugin }
     }
   }
   for (const c of of('ui.toolcard')) {
     const mod = await load(c)
-    for (const tool of mod?.mount ? c.data.tools || [] : []) {
+    const tools: string[] = Array.isArray(c.data.tools) ? c.data.tools : []
+    if (!mod?.mount) {
+      continue
+    }
+    for (const tool of tools) {
       out.toolcards[tool] = [...(out.toolcards[tool] || []), { mod, plugin: c.plugin }]
     }
   }
@@ -98,7 +115,7 @@ export async function loadExtensions() {
   }
   for (const c of of('ui.command')) {
     const mod = await load(c)
-    if (typeof mod?.run === 'function' && c.data.name) {
+    if (mod && typeof mod.run === 'function' && c.data.name) {
       out.commands.push({ plugin: c.plugin, data: c.data, mod }) // buildRegistry validates names
     }
   }
@@ -114,20 +131,14 @@ export async function loadExtensions() {
  * A same-origin API URL usable in <img>, <iframe>, pdf.js. Unchanged: the sign-in cookie
  * authenticates it (the token is no longer put into URLs, where previews could read it).
  *
- * @param {string} path  e.g. "/api/blobs/<sha>"
- * @returns {string}
+ * @param path  e.g. "/api/blobs/<sha>"
  */
-export function tokenUrl(path) {
+export function tokenUrl(path: string): string {
   return path
 }
 
 /**
  * Host API handed to plugin modules as `ctx.api`.
- *
- * @param {{session: string|null, panel?: string, openPanel: Function, closePanel: Function,
- *   savePanelState: Function, composer: object, openSettings?: Function,
- *   sendMessage?: Function, openChat?: Function}} host
- * @returns {object}
  */
 export function makeApi({
   session,
@@ -139,7 +150,7 @@ export function makeApi({
   openSettings,
   sendMessage,
   openChat,
-}) {
+}: ApiHost): UiApi {
   return {
     session,
     /** Switch the UI to another chat or feed: openChat(sessionId). */
@@ -157,7 +168,7 @@ export function makeApi({
     fetch: (path, init = {}) =>
       fetch(path, {
         ...init,
-        headers: { ...(init.headers || {}), ...REQUEST_HEADERS },
+        headers: { ...headersObject(init.headers), ...REQUEST_HEADERS },
       }),
     url: tokenUrl,
     /**
@@ -174,7 +185,11 @@ export function makeApi({
      * Panels only: remember live state (JSON) for this chat; the next mount (reload, chat switch)
      * gets it merged into props. Does not call update(). Cleared when openPanel sends new props.
      */
-    savePanelState: (state) => (panel ? savePanelState(panel, state, session) : undefined),
+    savePanelState: (state) => {
+      if (panel) {
+        savePanelState(panel, state, session)
+      }
+    },
     /**
      * Send a user message to the agent, as if typed: sendMessage(text, {images?, meta?, interrupt?}).
      * Idle, it starts a run; during a run it is queued for after the current tool step, unless
@@ -190,4 +205,12 @@ export function makeApi({
     theme: (name) =>
       getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim(),
   }
+}
+
+/**
+ * Request headers as a plain object, whatever form the caller used. A `Headers` object or an
+ * array of pairs spread with `...` gives no entries, so a plugin passing one lost its headers.
+ */
+function headersObject(h: HeadersInit | undefined): Record<string, string> {
+  return Object.fromEntries(new Headers(h ?? {}).entries())
 }

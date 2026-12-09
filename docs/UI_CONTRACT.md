@@ -5,7 +5,7 @@ Any other UI (CLI, mobile, Slack bot…) can replace it by implementing the same
 
 ## What a UI needs
 1. Sign in: a browser follows the one-time login link the server prints (`/api/login?code=…`) and gets an HttpOnly cookie; other clients send `x-harness-token` (from `<home>/api-token`). `GET /hello` → `{authenticated, plugins, tools, …}` (no token, ever). `GET /sessions` → list. With the cookie, every request that is not GET/HEAD sends `x-harness-request: 1`.
-2. Open a session: `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<lastSeq>` (SSE). Fold events into messages (`ui-web/web/src/events.js` is the reference fold).
+2. Open a session: `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<lastSeq>` (SSE). Fold events into messages (`ui-web/web/src/events.ts` is the reference fold).
 3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny (optionally with edited `args`): `POST /approvals/:callId`. Compact: `…/compact`; context breakdown: `GET …/context`.
 4. Settings (provider, model, effort, tool mode) are UI state; they are sent with each message and recorded on the `user` event.
 
@@ -59,7 +59,7 @@ checks `plugins/*/ui/**/*.ts` with `tsconfig.ui.json`.
 | `theme(name)` | a CSS variable of the app theme, e.g. `theme('muted')` |
 
 ### Slash commands
-Typing `/` in the composer opens a popup of commands (↑/↓, Tab picks, Enter picks or runs, Escape closes). A command runs in the browser and is never sent to the model; images and uploads stay in the box. `//text` sends `/text` as a message; an unknown `/name` stays in the box with a notice. Built-ins (`web/src/builtins.js`): `/help`, `/new` (`/clear`), `/fork`, `/title`, `/archive`, `/export`, `/model`, `/effort`, `/tools`, `/plugins`, `/compact`, `/context`, `/cost`, `/retry`, `/regen`, `/stop`, `/now`, `/upload`, `/approve`, `/deny`. Example plugin commands: `plugins/sandbox-git/ui/command.ts` (`/repos`), `plugins/scheduler/ui/cmd-*.ts` (`/schedule`, `/schedules`, `/unschedule`, with argument completion).
+Typing `/` in the composer opens a popup of commands (↑/↓, Tab picks, Enter picks or runs, Escape closes). A command runs in the browser and is never sent to the model; images and uploads stay in the box. `//text` sends `/text` as a message; an unknown `/name` stays in the box with a notice. Built-ins (`web/src/builtins.ts`): `/help`, `/new` (`/clear`), `/fork`, `/title`, `/archive`, `/export`, `/model`, `/effort`, `/tools`, `/plugins`, `/compact`, `/context`, `/cost`, `/retry`, `/regen`, `/stop`, `/now`, `/upload`, `/approve`, `/deny`. Example plugin commands: `plugins/sandbox-git/ui/command.ts` (`/repos`), `plugins/scheduler/ui/cmd-*.ts` (`/schedule`, `/schedules`, `/unschedule`, with argument completion).
 
 Tools open panels with an ephemeral event: `k.emit(session, 'ui.open', {panel, props})`.
 

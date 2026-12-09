@@ -21,7 +21,7 @@ test('onGlobal shares one EventSource, fans out, closes with the last listener',
       for (const f of this.handlers[type] || []) f({ data })
     }
   }
-  const { onGlobal } = await import('../plugins/ui-web/web/src/api.js')
+  const { onGlobal } = await import('../plugins/ui-web/web/src/api.ts')
   const got = []
   const offA = onGlobal('session', (e) => got.push(['a', e.data]))
   const offB = onGlobal('session', (e) => got.push(['b', e.data]))

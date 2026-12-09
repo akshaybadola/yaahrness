@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { fold, msgTime } from '../plugins/ui-web/web/src/events.js'
+import { fold, msgTime } from '../plugins/ui-web/web/src/events.ts'
 import { diffLines, hunks } from '../plugins/sandbox-files/ui/diff.ts'
 import * as question from '../plugins/notify/ui/question.ts'
 

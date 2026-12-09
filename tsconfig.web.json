@@ -1,0 +1,16 @@
+{
+  // ui-web's React app (plugins/ui-web/web/src), compiled by Vite. Type-check only. DOM lib, no
+  // Node types; shares UiApi and the ctx types with plugin ui modules through sdk/ui.ts. The
+  // non-React modules (api, events, commands, toasts, ...) are also imported by tests under Node,
+  // which strips their types: erasable syntax only, as everywhere else. Part of `npm run typecheck`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": []
+  },
+  "include": ["sdk/ui.ts", "plugins/ui-web/web/src/**/*.ts", "plugins/ui-web/web/src/**/*.tsx"],
+  "exclude": ["node_modules"]
+}

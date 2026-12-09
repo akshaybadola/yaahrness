@@ -8,15 +8,40 @@
  *   const t = toastFor({session: 's1', seq: 4, kind: 'notify', notify: {level: 'warn', title: 'Stall'}})
  *   // {id: 's1:4', session: 's1', level: 'warn', title: 'Stall', text: '', question: false, ttlMs: 10000}
  */
+import { own } from './util.ts'
+
+export type ToastLevel = 'info' | 'warn' | 'critical'
+
+/** A toast on screen. */
+export interface Toast {
+  id: string
+  session: string
+  level: ToastLevel
+  title: string
+  text: string
+  question: boolean
+  ttlMs: number
+}
+
+/** One global-feed ping (`GET /api/stream`, event `session`). */
+export interface Ping {
+  session: string
+  seq: number
+  kind: string
+  notify?: { level?: string; title?: string; text?: string; qid?: string; session?: string }
+}
 
 /** How long a toast stays, by level; 0 = until dismissed. */
-export const TTL_MS = { info: 6000, warn: 10000, critical: 0 }
+export const TTL_MS: Record<ToastLevel, number> = { info: 6000, warn: 10000, critical: 0 }
+
+/** Is it a toast level? (own keys only: a level `constructor` is not one) */
+const isLevel = (x: unknown): x is ToastLevel => own(TTL_MS, x) !== undefined
 
 /** localStorage key: toast notifications from the open chat too ('1'). */
 export const TOAST_ALWAYS_KEY = 'harness.toasts.always'
 
 /** Whether this browser wants toasts from the open chat too. */
-export function toastAlways() {
+export function toastAlways(): boolean {
   try {
     return localStorage.getItem(TOAST_ALWAYS_KEY) === '1'
   } catch {
@@ -26,10 +51,8 @@ export function toastAlways() {
 
 /**
  * Remember the open-chat toast preference in this browser.
- *
- * @param {boolean} on
  */
-export function setToastAlways(on) {
+export function setToastAlways(on: boolean): void {
   try {
     localStorage.setItem(TOAST_ALWAYS_KEY, on ? '1' : '0')
   } catch {
@@ -42,11 +65,16 @@ export function setToastAlways(on) {
  * and visible is already on screen (its card), so it toasts only when it is critical or the
  * browser asks for toasts from the open chat too.
  *
- * @param {object} toast  from toastFor
- * @param {{activeId: string|null, visible: boolean, always?: boolean}} where
- * @returns {boolean}
+ * @param toast  from toastFor
  */
-export function shouldShow(toast, { activeId, visible, always = false }) {
+export function shouldShow(
+  toast: Toast | null,
+  {
+    activeId,
+    visible,
+    always = false,
+  }: { activeId: string | null; visible: boolean; always?: boolean },
+): toast is Toast {
   if (!toast) {
     return false
   }
@@ -60,10 +88,9 @@ export const MAX_TOASTS = 5
 /**
  * The toast for one global-feed ping, or null when it is not one.
  *
- * @param {{session: string, seq: number, kind: string, notify?: object}} ping
- * @returns {object|null}  {id, session, level, title, text, question, ttlMs}
+ * @returns {id, session, level, title, text, question, ttlMs}
  */
-export function toastFor(ping) {
+export function toastFor(ping: Ping | null | undefined): Toast | null {
   const n = ping?.notify
   if (ping?.kind !== 'notify' || !n) {
     return null
@@ -72,7 +99,7 @@ export function toastFor(ping) {
   if (n.session && ping.session !== n.session) {
     return null
   }
-  const level = TTL_MS[n.level] !== undefined ? n.level : 'info'
+  const level = isLevel(n.level) ? n.level : 'info'
   return {
     id: `${ping.session}:${ping.seq}`,
     session: ping.session,
@@ -87,12 +114,8 @@ export function toastFor(ping) {
 
 /**
  * Add a toast to a list: newest last, no duplicates, at most MAX_TOASTS.
- *
- * @param {object[]} list
- * @param {object} toast
- * @returns {object[]}
  */
-export function pushToast(list, toast) {
+export function pushToast(list: Toast[], toast: Toast): Toast[] {
   if (list.some((t) => t.id === toast.id)) {
     return list
   }

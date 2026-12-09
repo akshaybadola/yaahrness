@@ -17,8 +17,10 @@ import {
   run,
   shellSplit,
   unescape,
-} from '../plugins/ui-web/web/src/commands.js'
-import { BUILTINS } from '../plugins/ui-web/web/src/builtins.js'
+} from '../plugins/ui-web/web/src/commands.ts'
+import { BUILTINS } from '../plugins/ui-web/web/src/builtins.ts'
+import { emptyExtensions } from '../plugins/ui-web/web/src/extensions.ts'
+import { fold } from '../plugins/ui-web/web/src/events.ts'
 
 /** A fake app-side `ui` that records what commands do. */
 function fakeUi(over = {}) {
@@ -227,4 +229,22 @@ test('help: every built-in has examples; --help, -h, ? and a bare command that n
   await run(resolve('/title', t), { api: {}, ui })
   assert.match(ui.log.at(-1)[1], /\/title Trainer r1 debugging/, 'bare /title shows examples')
   assert.ok(!ui.log.some(([k]) => k === 'notice'), 'no errors')
+})
+
+test('names from plugins and the model never resolve to inherited properties', async () => {
+  const t = buildRegistry(BUILTINS)
+  for (const name of ['constructor', 'tostring', 'hasownproperty', '__proto__']) {
+    assert.equal(resolve(`/${name}`, t)?.cmd ?? null, null, name)
+  }
+  const ext = emptyExtensions()
+  assert.equal(ext.toolcards.constructor, undefined, 'tool card list of a tool named constructor')
+  assert.equal(ext.renderers.toString, undefined)
+  // a model calling a tool named `constructor`: an ordinary tool card, no crash
+  const msgs = fold(
+    [{ seq: 1, kind: 'tool_call', payload: { call_id: 'c1', name: 'constructor', args: {} } }],
+    {},
+    ext,
+  )
+  assert.equal(msgs[0].role, 'tool')
+  assert.equal(msgs[0].name, 'constructor')
 })
