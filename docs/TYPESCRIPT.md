@@ -41,6 +41,7 @@ In JS files, use the types from JSDoc:
 | 6b plugins | `sdk/services.ts` + typed `PluginApi`; `.ts` ui assets (kernel strips types); sandbox group: sandbox-podman, sandbox-egress, code-exec, sandbox-files, sandbox-git, sandbox-console (server and `ui/` modules; in the TCB ratchet) | sandbox group done |
 | 6b plugins (rest) | llm, notify, agent-loop, scheduler, trajectory, ui-web (server part), with their `ui/` modules; `Kernel.api()` returns `PluginApi` (the kernel's API object is checked against the type plugins see) | done |
 | 6c ui-web | React app (separate Vite build, `plugins/ui-web/web/src`): every module `.ts`/`.tsx`, checked by `tsconfig.web.json`; app types in `web/src/types.ts`, `/config` view in `web/src/config/view.ts` | done: no JS left in the web app |
+| 6d plugins outside the repo | the trainer repo's train-ops and trainer-console (server and `ui/`), typed against `sdk/` through a `paths` mapping (below); `k.tools.dispatch` typed as the `tool_result` payload (`DispatchResult`) | done (trainer 0.4.5) |
 
 ## Typing a plugin
 
@@ -63,3 +64,27 @@ provider implements synchronously are `Awaitable<T>` in the contract for the sam
 
 Policies get `settingsOf(owner)` (the plugin's own view, never used to loosen a check) and
 `configOf(owner)` (the operator's `plugins.config.<id>`, which may).
+
+`k.tools.dispatch` returns the logged `tool_result` payload (`DispatchResult`: `ok`, `content`,
+`denied?`, `aborted?`), not a tool's own `ToolResult`: test `ok`, never `isError`.
+
+## Plugins in other repos
+
+Type-only imports are erased when Node strips types, so a plugin in another repo needs the harness
+only for `tsc`. Map a module name to the SDK in its own tsconfig (same strict flags as ours):
+
+```ts
+import type { PluginApi } from '@harness/sdk'        // sdk/types.ts
+import type { PanelCtx } from '@harness/sdk/ui.ts'   // browser modules
+```
+
+```jsonc
+// <repo>/tsconfig.json
+"paths": { "@harness/sdk": ["./.harness/sdk/types.ts"], "@harness/sdk/*": ["./.harness/sdk/*"] },
+"typeRoots": ["./.harness/node_modules/@types"]
+```
+
+`.harness` is a git-ignored link to a harness checkout that the repo's type-check script points
+at `$HARNESS` and then runs the harness's own `tsc` (example: the trainer repo's
+`harness/scripts/typecheck.mjs`). Limit: Node does not strip types under `node_modules`, so a
+plugin distributed through npm ships compiled `.js`.
