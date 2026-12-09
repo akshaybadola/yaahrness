@@ -32,10 +32,10 @@ request per plain-HTTP connection; ALLOW/DENY lines go to the kernel log.
 ## Files
 | file | purpose |
 |---|---|
-| `index.js` | plugin entry: service, tools, proxy process |
+| `index.ts` | plugin entry: service, tools, proxy process |
 | `egress_proxy.py` | the host proxy (HTTP + CONNECT, whitelist file, SIGHUP reload) |
-| `filter.js` | `matches`, `parseAllow` |
-| `allowlist.js` | `normalizeDomain`, `createAllowlist` (file-backed list) |
+| `filter.ts` | `matches`, `parseAllow` |
+| `allowlist.ts` | `normalizeDomain`, `createAllowlist` (file-backed list) |
 
 ## Example
 ```js

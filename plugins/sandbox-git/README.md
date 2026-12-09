@@ -11,7 +11,7 @@ Forks get everything for free: the workspace (with the clone) is copied by the s
 ## Interfaces
 | kind | name | details |
 |---|---|---|
-| uses (service) | `sandbox` | `exec`, `writeFile`, `readFile` (scripts in `sandbox.js`; transfer files under `.harness/` in the workdir, removed after use; the image needs `git` and `tar`) |
+| uses (service) | `sandbox` | `exec`, `writeFile`, `readFile` (scripts in `sandbox.ts`; transfer files under `.harness/` in the workdir, removed after use; the image needs `git` and `tar`) |
 | tools | `repo_import` | APPROVE. `{root, path, name?, branch?, depth?}` → imports (or updates) `./<name>` |
 | | `repo_export` | READ. `{name}` → `sandbox-git.export` event (`data.export` = its seq), or "nothing to export" |
 | routes | `POST /api/sandbox-git/sessions/:id/import` | token. same body as `repo_import` → the `sandbox-git.repo` payload |
@@ -22,9 +22,9 @@ Forks get everything for free: the workspace (with the clone) is copied by the s
 | | `sandbox-git.export` | `{repo, origin: {root, path, branch}\|null, base\|null, head, uncommitted, stat, files: [{status, path}], commits: [{sha, subject}], bundle, patch (blob shas), bytes}` |
 | | `sandbox-git.applied` | `{seq, root, path, branch, head, created}` (actor `user`) |
 | context | `sandbox-git` | how to hand changes over (commit, `repo_export`) and the repos imported in this session |
-| ui | `ui.renderer` `sandbox-git.export` (+ `sandbox-git.applied`) → `ui/export.js` | commits, files, patch view, downloads, "Apply to my machine" |
-| | `ui.renderer` `sandbox-git.repo` → `ui/repo.js` | one line per import/update |
-| | `ui.panel` `sandbox-git` → `ui/panel.js` | "Data & repos": read-only data folders (sandbox-podman) and repo import/update/export |
+| ui | `ui.renderer` `sandbox-git.export` (+ `sandbox-git.applied`) → `ui/export.ts` | commits, files, patch view, downloads, "Apply to my machine" |
+| | `ui.renderer` `sandbox-git.repo` → `ui/repo.ts` | one line per import/update |
+| | `ui.panel` `sandbox-git` → `ui/panel.ts` | "Data & repos": read-only data folders (sandbox-podman) and repo import/update/export |
 | processes | host `git` (`clone --no-local`, `bundle create/verify`, `fetch`, `init`), `tar` | only on repos under `roots` |
 | policies / lifecycle | – | |
 
