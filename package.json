@@ -15,7 +15,7 @@
     "sandbox:check": "bash scripts/sandbox-check.sh",
     "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs",
     "lint:style": "REPO=$PWD node --test tests/style.gate.mjs",
-    "format": "prettier --write 'sdk/**/*.ts' 'kernel/**/*.ts' 'plugins/**/*.{js,ts,tsx,css}' 'tests/**/*.mjs' 'tests/fixtures/**/*.ts' 'sandbox/**/*.mjs' 'examples/**/*.ts' vite.config.js && black -q -l 100 tests examples plugins",
+    "format": "prettier --write 'sdk/**/*.ts' 'kernel/**/*.ts' 'plugins/**/*.{js,ts,tsx,css}' 'tests/**/*.mjs' 'tests/fixtures/**/*.ts' 'sandbox/**/*.mjs' 'examples/**/*.ts' vite.config.ts && black -q -l 100 tests examples plugins",
     "test:config-ui": "bash tests/e2e/config-ui.sh",
     "bundle": "node scripts/bundle.mjs",
     "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins') && echo 'optional: npm run pty:install for terminals in the sandbox console'",

@@ -1,7 +1,7 @@
 # TypeScript
 
-The port is incremental: `.js` and `.ts` live side by side. Node (>= 22.18) runs `.ts` by
-stripping types, so there is **no build step and no `dist/`**. Only erasable syntax is allowed
+The port is done: the repo's code is TypeScript (tests and scripts stay `.mjs`). Node (>= 22.18)
+runs `.ts` by stripping types, so there is **no build step and no `dist/`**. Only erasable syntax is allowed
 (`erasableSyntaxOnly`): no `enum`, `namespace`, parameter properties or `import =`.
 
 | file | role |
@@ -9,23 +9,17 @@ stripping types, so there is **no build step and no `dist/`**. Only erasable syn
 | `sdk/types.ts` | shared types: branded ids (`SessionId`, `PluginId`, `CallId`, `OwnSessionId`), `Actor`, `LogEvent`, `Decision`, `Policy`, `ToolSpec`, `Capabilities`, `Manifest`, the plugin API `PluginApi` (`k`) |
 | `sdk/services.ts` | service contracts (`SandboxService`, `EgressService`, `LlmService`, `NotifyService`, `BudgetService`, `ApprovalModesService`, `AgentService`, `SchedulerService`) and the `Services` registry that types `k.services.provide/get/optional` |
 | `sdk/ui.ts` | browser side: `UiApi` (`ctx.api`), the ctx of each ui extension point, `CommandCtx` |
-| `tsconfig.ui.json` | plugin ui modules (`plugins/*/ui/**/*.ts`, DOM lib); the kernel's assets route serves them type-stripped |
+| `tsconfig.ui.json` | plugin ui modules (`plugins/*/ui/**/*.ts`, `examples/plugins/*/ui/**/*.ts`, DOM lib); the kernel's assets route serves them type-stripped |
 | `tsconfig.web.json` | ui-web's React app (`plugins/ui-web/web/src`, compiled by Vite; `jsx: react-jsx`, DOM lib); app-side types in `web/src/types.ts`, `UiApi` shared with plugin ui modules through `sdk/ui.ts` |
 | `sdk/settings.ts` | the settings field schema (`Field`): validated by `kernel/settings.ts`, rendered by ui-web's config editor |
 | `sdk/roots.ts` | named host roots (`parseRoots`, `insideRoot`, `checkRelative`): sandbox-podman's data folders and sandbox-git's repos |
 | `sdk/grants.ts` | `isTrustedGrant` (type guard): the one definition of a trusted grant, used by the kernel, approvals and guard |
-| `tsconfig.json` | strict settings; type-checks `.ts` files (`npm run typecheck`) |
-| `tsconfig.tcb.json` | the trusted computing base, still mostly `.js`, checked with `checkJs` |
+| `tsconfig.json` | strict settings; type-checks the server side, examples, test fixtures and `vite.config.ts` (`npm run typecheck`) |
+| `tsconfig.tcb.json` | the trusted computing base (every file `.ts`; the ratchet below is at 0 errors) |
 | `tsc-baseline.json` + `scripts/typecheck.mjs` | ratchet: `npm run typecheck:tcb` fails if any TCB file gains errors; after fixing some, `npm run typecheck:tcb -- --update` |
 
-Order: TCB first (decision core → approvals → confinement → edges), then the rest; new code is
-written in TypeScript. Imports keep their extension (`'../sdk/grants.ts'`).
-
-In JS files, use the types from JSDoc:
-
-```js
-/** @param {import('../sdk/types.ts').SessionId} session */
-```
+New code is written in TypeScript. Imports keep their extension (`'../sdk/grants.ts'`). A plugin's
+`entry` defaults to `index.js`: a TypeScript plugin names `"entry": "index.ts"` in its manifest.
 
 ## Progress
 
@@ -42,6 +36,7 @@ In JS files, use the types from JSDoc:
 | 6b plugins (rest) | llm, notify, agent-loop, scheduler, trajectory, ui-web (server part), with their `ui/` modules; `Kernel.api()` returns `PluginApi` (the kernel's API object is checked against the type plugins see) | done |
 | 6c ui-web | React app (separate Vite build, `plugins/ui-web/web/src`): every module `.ts`/`.tsx`, checked by `tsconfig.web.json`; app types in `web/src/types.ts`, `/config` view in `web/src/config/view.ts` | done: no JS left in the web app |
 | 6d plugins outside the repo | the trainer repo's train-ops and trainer-console (server and `ui/`), typed against `sdk/` through a `paths` mapping (below); `k.tools.dispatch` typed as the `tool_result` payload (`DispatchResult`) | done (trainer 0.4.5) |
+| 6e the rest | `examples/plugins/scratchpad` (and its panel), the test fixtures in `tests/fixtures/plugins`, `vite.config.ts`; outside the repo: the plugins repo (jupyter, notify-desktop, fs-attach's `/attach` module) and discovery's `ui/` | done |
 
 ## Typing a plugin
 
