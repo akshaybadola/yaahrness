@@ -10,10 +10,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sendJson } from '../../kernel/util.ts'
+import type { PluginApi } from '../../sdk/types.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- imported chats are untrusted JSON */
+
+/** A chat to import (a localStorage chat or a chat-ui JSON export). */
+interface Conversation {
+  title?: unknown
+  messages: any[]
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DIST = path.resolve(HERE, '../../dist')
-const TYPES = {
+const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript',
   '.css': 'text/css',
@@ -29,24 +38,23 @@ const TYPES = {
 
 /**
  * Import one old chat (a localStorage chat or chat-ui JSON export) as a session with real events.
- *
- * @param {object} k  kernel API object
- * @param {{title?: string, messages: object[]}} conversation
- * @returns {string} the new session id
  */
-function importConversation(k, conversation) {
+function importConversation(k: PluginApi<{ dist?: string }>, conversation: Conversation): string {
   const session = k.log.create({
     title: String(conversation.title || 'Imported chat').slice(0, 120),
   })
 
   /** Append one event to the new session. */
-  const add = (kind, payload, actor) => k.log.append(session.id, kind, payload, { actor })
+  const add = (kind: string, payload: object, actor: string) =>
+    k.log.append(session.id, kind, payload, { actor })
 
   for (const message of conversation.messages) {
     if (message.role === 'user') {
       const images = (message.images || [])
-        .filter((url) => typeof url === 'string' && url.startsWith('data:image/'))
-        .map((url) => k.log.blobs.putDataUrl(url))
+        .filter(
+          (url: unknown): url is string => typeof url === 'string' && url.startsWith('data:image/'),
+        )
+        .map((url: string) => k.log.blobs.putDataUrl(url))
       const payload = {
         text: message.content || '',
         ...(images.length ? { images } : {}),
@@ -55,7 +63,7 @@ function importConversation(k, conversation) {
       }
       add('user', payload, 'user')
     } else if (message.role === 'assistant') {
-      const calls = (message.toolCalls || []).map((call) => {
+      const calls = (message.toolCalls || []).map((call: any) => {
         let args = call.arguments
         try {
           args = JSON.parse(call.arguments)
@@ -108,10 +116,8 @@ function importConversation(k, conversation) {
 export default {
   /**
    * Plugin entry point: mounts the web app at "/" and registers the import route.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<{ dist?: string }>) {
     // config `dist`: serve another build of the UI (relative to the project root)
     const DIST = k.config?.dist ? path.resolve(k.root, k.config.dist) : DEFAULT_DIST
     k.settings.effective(() => ({ dist: DIST }))
@@ -120,10 +126,18 @@ export default {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return next()
       }
-      const url = new URL(req.url, 'http://x')
-      const relative = path.normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
+      const url = new URL(req.url ?? '/', 'http://x')
+      let decoded
+      try {
+        decoded = decodeURIComponent(url.pathname)
+      } catch {
+        // a malformed %-escape: threw out of the request handler and ended the server
+        res.writeHead(400, { 'Content-Type': 'text/plain' })
+        return res.end('Bad path')
+      }
+      const relative = path.normalize(decoded).replace(/^(\.\.[/\\])+/, '')
       let file = path.join(DIST, relative)
-      if (!file.startsWith(DIST)) {
+      if (file !== DIST && !file.startsWith(DIST + path.sep)) {
         return next()
       }
       if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -134,7 +148,7 @@ export default {
         return res.end('UI is not built. Run: npm run build')
       }
       res.writeHead(200, {
-        'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+        'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream',
         'Cache-Control': file.endsWith('.html')
           ? 'no-cache'
           : 'public, max-age=31536000, immutable',
@@ -158,15 +172,15 @@ export default {
         if (!terms.length) {
           return sendJson(res, 200, { results: [] })
         }
-        const has = (t) => terms.every((w) => t.includes(w))
-        const results = []
+        const has = (t: string) => terms.every((w) => t.includes(w))
+        const results: Array<{ id: string; title: unknown; updated: unknown; hits: unknown[] }> = []
         for (const s of k.log.list()) {
-          const hits = []
+          const hits: Array<{ seq: number; kind: string; snippet: string }> = []
           for (const e of k.log.read(s.id, { kinds: ['user', 'assistant'] })) {
             const text = String(e.payload?.text || '')
             const low = text.toLowerCase()
             if (text && has(low)) {
-              const at = low.indexOf(terms[0])
+              const at = low.indexOf(terms[0] as string)
               const from = Math.max(0, at - 60)
               const snippet =
                 (from ? '…' : '') +
@@ -176,7 +190,7 @@ export default {
             }
           }
           if (hits.length || has(String(s.title).toLowerCase())) {
-            results.push({ id: s.id, title: s.title, updated: s.updated, hits: hits.slice(-5) })
+            results.push({ id: s.id, title: s.title, updated: s['updated'], hits: hits.slice(-5) })
             if (results.length >= limit) {
               break
             }
@@ -189,13 +203,13 @@ export default {
 
     // POST {conversations:[...]} -> { ids }
     k.http.route('POST', '/import', async (req, res, { json }) => {
-      const { conversations } = await json()
+      const { conversations } = (await json()) || {}
       if (!Array.isArray(conversations)) {
         return sendJson(res, 400, { error: { message: 'conversations[] required' } })
       }
       const ids = conversations
-        .filter((conversation) => conversation && Array.isArray(conversation.messages))
-        .map((conversation) => importConversation(k, conversation))
+        .filter((c: any): c is Conversation => !!c && Array.isArray(c.messages))
+        .map((c: Conversation) => importConversation(k, c))
       sendJson(res, 200, { ids })
     })
   },

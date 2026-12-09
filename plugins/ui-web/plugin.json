@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "The web chat UI (React). A plain plugin: it only uses the kernel's HTTP/SSE API, the agent-loop/llm/code-exec routes, and the 'ui.renderer' extension point. Serves itself at / in standalone mode and converts old localStorage chats on import.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "permissions": [
     "http:root"
   ],

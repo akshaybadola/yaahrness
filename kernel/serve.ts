@@ -28,13 +28,34 @@ const server = http.createServer((req, res) => {
     return api(req, res, () => notFound(res))
   }
   let index = 0
+  /** A root handler that throws or rejects answers 500; it must not end the server. */
+  const failed = (e: unknown) => {
+    console.error(`root handler failed for ${req.method} ${url}:`, e)
+    if (!res.headersSent) {
+      res.statusCode = 500
+      res.end('Internal error')
+    } else {
+      res.destroy()
+    }
+  }
   /**
    * Call the next root handler (the web UI), or 404 when there are no more.
    */
-  function next() {
+  function next(): unknown {
     const handler = host.rootHandlers[index]
     index += 1
-    return handler ? handler(req, res, next) : notFound(res)
+    if (!handler) {
+      return notFound(res)
+    }
+    try {
+      const r = handler(req, res, next)
+      if (r && typeof (r as Promise<unknown>).then === 'function') {
+        ;(r as Promise<unknown>).catch(failed)
+      }
+      return r
+    } catch (e) {
+      return failed(e)
+    }
   }
   return next()
 })

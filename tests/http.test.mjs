@@ -9,8 +9,11 @@ import test from 'node:test'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
+
+const REPO = process.env.REPO || process.cwd()
 
 const P = ['fake-llm', 'agent-loop', 'approvals', 'ui-web']
 
@@ -272,5 +275,35 @@ test('archive: move to sessions/archive, list, restore, forks, delete for good',
     ])
   } finally {
     await b.close()
+  }
+})
+
+test('standalone server: a malformed %-escape in a page path is a 400, not the end of the server', async () => {
+  const { spawn } = await import('node:child_process')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-'))
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const child = spawn(process.execPath, [path.join(REPO, 'kernel/serve.ts')], {
+    cwd: REPO,
+    env: { ...process.env, HARNESS_HOME: home, PORT: String(port), HARNESS_PLUGINS: 'ui-web' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  try {
+    const base = `http://127.0.0.1:${port}`
+    const up = async () => {
+      for (let i = 0; i < 100; i++) {
+        try {
+          return await fetch(`${base}/api/hello`)
+        } catch {
+          await new Promise((r) => setTimeout(r, 100))
+        }
+      }
+      throw new Error('server did not start')
+    }
+    await up()
+    // unauthenticated: one request used to throw URIError out of the request handler
+    assert.equal((await fetch(`${base}/%E0%A4%A`)).status, 400)
+    assert.equal((await fetch(`${base}/api/hello`)).status, 200, 'still serving')
+  } finally {
+    child.kill()
   }
 })
