@@ -19,7 +19,7 @@ import { containedDir, env, fail, readJson } from './util.ts'
 import { defaultConfigPath, readConfig } from './configfile.ts'
 import { loadPlugins } from './plugins.ts'
 import { envFilePath } from './settings.ts'
-import { coreRoutes } from './routes.js'
+import { coreRoutes } from './routes.ts'
 import { compileRoute, newRecord } from './router.ts'
 import { Capabilities, declared } from './caps.ts'
 import { secretRefusal } from './secrets.ts'
@@ -44,7 +44,14 @@ const asList = (d: string[] | boolean | null): string[] => (Array.isArray(d) ? d
 export type KernelConfig = Record<string, any>
 
 /** A plugin manifest as the kernel holds it (plugin.json plus what the loader sets). */
-export type KManifest = CapManifest & { id: string; mode?: string; dir?: string; [k: string]: any }
+export type KManifest = Omit<CapManifest, 'settings'> & {
+  id: string
+  mode?: string
+  dir?: string
+  runtime?: string
+  settings?: any
+  [k: string]: any
+}
 
 /** One entry of kernel.plugins. */
 export interface PluginEntry {
@@ -112,7 +119,7 @@ export async function createKernel({
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  config ||= readConfig(defaultConfigPath(root), {}) as KernelConfig
+  config ||= readConfig(defaultConfigPath(root), {})
   // sign-in state: the host's (token file, survives in-process restarts) or a fresh in-memory one
   const k = new Kernel({ root, home, config, pluginDirs, auth: auth || host?.auth })
   k.configPath = configPath || null

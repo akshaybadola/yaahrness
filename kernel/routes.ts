@@ -7,6 +7,10 @@
  *   POST /api/sessions {"title":"x"}     -> { id }
  *   GET  /api/sessions/<id>/stream       -> server-sent events (persisted + ephemeral)
  */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Kernel, PluginEntry } from './index.ts'
+import type { Route } from './router.ts'
+import type { MountRequest } from './confine.ts'
 import {
   requestedMounts,
   normaliseApprovals,
@@ -44,22 +48,29 @@ import {
 const MAX_USER_EVENT = 1_000_000
 const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/
 /** Shorthand: build a kernel-owned route. */
-const R = (method, p, handler, auth) => compileRoute(method, p, handler, auth, 'kernel')
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** What a route handler gets besides req and res. */
+export interface RouteCtx {
+  params: Record<string, any>
+  query: URLSearchParams
+  json: () => Promise<any>
+  kernel?: Kernel
+}
+export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RouteCtx) => unknown
+const R = (method: string, p: string, handler: Handler, auth?: string) =>
+  compileRoute(method, p, handler as (...a: any[]) => unknown, auth, 'kernel')
 
 /**
  * Extra fields for an event on the global feed (`GET /stream`), so a UI can react without
  * reading the session: a `notify` event carries `notify: {level, title, text, session?, qid?}`
  * (texts capped). Other kinds carry nothing extra.
- *
- * @param {{kind: string, payload?: object}} ev
- * @returns {object}
  */
-export function brief(ev) {
+export function brief(ev: any) {
   if (ev.kind !== 'notify' || !ev.payload) {
     return {}
   }
   const p = ev.payload
-  const cap = (s, n) => String(s ?? '').slice(0, n)
+  const cap = (s: any, n: number) => String(s ?? '').slice(0, n)
   return {
     notify: {
       level: p.level || 'info',
@@ -73,13 +84,10 @@ export function brief(ev) {
 
 /**
  * Build the list of core routes for a kernel.
- *
- * @param {object} k  the kernel
- * @returns {object[]} compiled routes (see router.js)
  */
-export function coreRoutes(k) {
+export function coreRoutes(k: Kernel): Route[] {
   /** Find a session or throw a 404 error. */
-  const sess = (id) => {
+  const sess = (id: string) => {
     const s = k.store.open(id)
     if (!s) {
       throw Object.assign(new Error('No such session'), { status: 404 })
@@ -90,7 +98,7 @@ export function coreRoutes(k) {
    * Start a server-sent-events response. `init(send)` registers listeners and returns a cleanup
    * function that runs when the client disconnects.
    */
-  const sse = (req, res, init) => {
+  const sse = (req: any, res: any, init: any) => {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -99,7 +107,7 @@ export function coreRoutes(k) {
     })
     res.write(': ok\n\n')
     const hb = setInterval(() => res.write(': hb\n\n'), 15000)
-    const off = init((id, event, data) =>
+    const off = init((id: string, event: any, data: any) =>
       res.write(
         `${id != null ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
       ),
@@ -115,7 +123,7 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/hello',
-      (req, res) => {
+      (req: any, res: any) => {
         if (k.authenticate(req, new URL(req.url, 'http://x'), 'token')) {
           return sendJson(res, 200, {
             kernel: { version: '1.0.0' },
@@ -132,8 +140,8 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/login',
-      (req, res, { query }) => {
-        if (!k.auth.useCode(query.get('code'))) {
+      (req: any, res: any, { query }) => {
+        if (!k.auth.useCode(query.get('code') ?? '')) {
           res.writeHead(403, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -155,13 +163,13 @@ export function coreRoutes(k) {
       },
       'none',
     ),
-    R('POST', '/logout', (req, res) => {
+    R('POST', '/logout', (req: any, res: any) => {
       res.setHeader('Set-Cookie', k.auth.setCookie(true))
       sendJson(res, 200, { ok: true })
     }),
   ]
   /** The signed-in /hello payload. */
-  function hello(res) {
+  function hello(res: any) {
     sendJson(res, 200, {
       kernel: { version: '1.0.0' },
       authenticated: true,
@@ -191,7 +199,7 @@ export function coreRoutes(k) {
   return [
     ...publicRoutes,
 
-    R('GET', '/plugins/:id/capabilities', (req, res, { params }) => {
+    R('GET', '/plugins/:id/capabilities', (req: any, res: any, { params }) => {
       const p = k.plugins.get(params.id)
       if (!p) {
         return fail(res, 404, `no plugin "${params.id}"`)
@@ -206,7 +214,7 @@ export function coreRoutes(k) {
       })
     }),
     // revoke one: the plugin no longer reaches that session (unless it created or works in it)
-    R('DELETE', '/plugins/:id/session-grants/:session', (req, res, { params }) => {
+    R('DELETE', '/plugins/:id/session-grants/:session', (req: any, res: any, { params }) => {
       const had = k.sessionGrants.revoke(params.id, params.session)
       k.invoked.get(params.id)?.delete(params.session)
       sendJson(res, had ? 200 : 404, { ok: had })
@@ -216,13 +224,13 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/logs',
-      (req, res, { query }) => {
-        const order = { debug: 10, info: 20, warn: 30, error: 40 }
-        const min = order[query.get('level')] || 0
+      (req: any, res: any, { query }) => {
+        const order: Record<string, number> = { debug: 10, info: 20, warn: 30, error: 40 }
+        const min = order[query.get('level') ?? ''] || 0
         const scope = query.get('scope')
         const limit = Math.min(Number(query.get('limit')) || 200, 1000)
         const lines = k.logger.ring.filter(
-          (l) => order[l.level] >= min && (!scope || l.scope === scope),
+          (l: any) => (order[l.level] ?? 0) >= min && (!scope || l.scope === scope),
         )
         sendJson(res, 200, {
           level: k.logger.level,
@@ -236,7 +244,7 @@ export function coreRoutes(k) {
     R(
       'POST',
       '/logs/level',
-      async (req, res, { json }) => {
+      async (req: any, res: any, { json }) => {
         const b = await json()
         k.logger.setLevel(String(b.level))
         sendJson(res, 200, { level: k.logger.level })
@@ -244,8 +252,8 @@ export function coreRoutes(k) {
       'token',
     ),
 
-    R('GET', '/sessions', (req, res) => sendJson(res, 200, { sessions: k.store.list() })),
-    R('POST', '/sessions', async (req, res, { json }) => {
+    R('GET', '/sessions', (req: any, res: any) => sendJson(res, 200, { sessions: k.store.list() })),
+    R('POST', '/sessions', async (req: any, res: any, { json }) => {
       const b = await json()
       const s = k.store.create({
         title: String(b.title || 'New chat').slice(0, 120),
@@ -253,11 +261,11 @@ export function coreRoutes(k) {
       })
       sendJson(res, 200, { id: s.id })
     }),
-    R('GET', '/sessions/:id', (req, res, { params }) => {
+    R('GET', '/sessions/:id', (req: any, res: any, { params }) => {
       const s = sess(params.id)
       sendJson(res, 200, { id: s.id, title: s.title, lastSeq: s.lastSeq, fork: s.fork })
     }),
-    R('DELETE', '/sessions/:id', async (req, res, { params }) => {
+    R('DELETE', '/sessions/:id', async (req: any, res: any, { params }) => {
       const s = sess(params.id)
       if ([...k.store.sessions.values()].some((x) => x.fork?.parent === s.id)) {
         return fail(res, 409, 'This session has forks; delete them first.')
@@ -267,7 +275,7 @@ export function coreRoutes(k) {
       sendJson(res, 200, { ok: true })
     }),
     // archive: the log moves to sessions/archive/ (files, workspace and blobs are kept)
-    R('POST', '/sessions/:id/archive', async (req, res, { params }) => {
+    R('POST', '/sessions/:id/archive', async (req: any, res: any, { params }) => {
       const s = sess(params.id)
       if ([...k.store.sessions.values()].some((x) => x.fork?.parent === s.id)) {
         return fail(res, 409, 'This session has forks; archive them first.')
@@ -276,8 +284,8 @@ export function coreRoutes(k) {
       k.store.archive(s.id)
       sendJson(res, 200, { ok: true })
     }),
-    R('GET', '/archive', (req, res) => sendJson(res, 200, { sessions: k.store.listArchived() })),
-    R('POST', '/archive/:id/restore', async (req, res, { params }) => {
+    R('GET', '/archive', (req: any, res: any) => sendJson(res, 200, { sessions: k.store.listArchived() })),
+    R('POST', '/archive/:id/restore', async (req: any, res: any, { params }) => {
       let fork
       try {
         fork = k.store.archivedFork(params.id)
@@ -290,23 +298,23 @@ export function coreRoutes(k) {
       try {
         k.store.unarchive(params.id)
       } catch (e) {
-        return fail(res, 409, e.message)
+        return fail(res, 409, (e as Error).message)
       }
       await k.runLifecycle('session.restored', params.id)
       sendJson(res, 200, { ok: true, id: params.id })
     }),
-    R('DELETE', '/archive/:id', async (req, res, { params }) => {
-      if (!k.store.listArchived().some((x) => x.id === params.id)) {
+    R('DELETE', '/archive/:id', async (req: any, res: any, { params }) => {
+      if (!k.store.listArchived().some((x: any) => x.id === params.id)) {
         return fail(res, 404, 'No such archived session')
       }
-      if (k.store.listArchived().some((x) => x.fork?.parent === params.id)) {
+      if (k.store.listArchived().some((x: any) => x.fork?.parent === params.id)) {
         return fail(res, 409, 'Archived forks of this chat need it; delete them first.')
       }
       await k.runLifecycle('session.deleted', params.id)
       k.store.deleteArchived(params.id)
       sendJson(res, 200, { ok: true })
     }),
-    R('POST', '/sessions/:id/title', async (req, res, { params, json }) => {
+    R('POST', '/sessions/:id/title', async (req: any, res: any, { params, json }) => {
       const s = sess(params.id)
       const t = String((await json()).title || '')
         .trim()
@@ -317,13 +325,13 @@ export function coreRoutes(k) {
       s.append('meta', { title: t }, { actor: 'user' })
       sendJson(res, 200, { ok: true })
     }),
-    R('GET', '/sessions/:id/events', (req, res, { params, query }) => {
+    R('GET', '/sessions/:id/events', (req: any, res: any, { params, query }) => {
       const s = sess(params.id)
       const since = Number(query.get('since')) || 0
-      sendJson(res, 200, { events: s.readAll().filter((e) => e.seq > since), lastSeq: s.lastSeq })
+      sendJson(res, 200, { events: s.readAll().filter((e: any) => e.seq > since), lastSeq: s.lastSeq })
     }),
     // UI-originated events of kinds a plugin accepted with k.events.acceptUser (e.g. a triage decision).
-    R('POST', '/sessions/:id/events', async (req, res, { params, json }) => {
+    R('POST', '/sessions/:id/events', async (req: any, res: any, { params, json }) => {
       const s = sess(params.id)
       const b = await json()
       const owner = k.userKinds.get(b.kind)
@@ -340,12 +348,12 @@ export function coreRoutes(k) {
       try {
         await owner.validate?.(payload)
       } catch (e) {
-        return fail(res, 400, e.message || 'invalid payload')
+        return fail(res, 400, (e as Error).message || 'invalid payload')
       }
       const ev = s.append(b.kind, payload, { actor: 'user' })
       sendJson(res, 200, { seq: ev.seq })
     }),
-    R('GET', '/sessions/:id/log', (req, res, { params }) => {
+    R('GET', '/sessions/:id/log', (req: any, res: any, { params }) => {
       const s = sess(params.id)
       res.writeHead(200, {
         'Content-Type': 'application/x-ndjson',
@@ -354,11 +362,11 @@ export function coreRoutes(k) {
       res.end(
         s
           .readAll()
-          .map((e) => JSON.stringify(e))
+          .map((e: any) => JSON.stringify(e))
           .join('\n') + '\n',
       )
     }),
-    R('POST', '/sessions/:id/fork', async (req, res, { params, json }) => {
+    R('POST', '/sessions/:id/fork', async (req: any, res: any, { params, json }) => {
       sess(params.id)
       const b = await json()
       const f = k.store.fork(params.id, Number(b.at), { title: b.title })
@@ -366,15 +374,15 @@ export function coreRoutes(k) {
       sendJson(res, 200, { id: f.id })
     }),
     // Live events: persisted ones carry id=seq (EventSource resumes via Last-Event-ID); ephemeral ones have no id.
-    R('GET', '/sessions/:id/stream', (req, res, { params, query }) => {
+    R('GET', '/sessions/:id/stream', (req: any, res: any, { params, query }) => {
       const s = sess(params.id)
       const since = Number(query.get('since') || req.headers['last-event-id']) || 0
-      sse(req, res, (send) => {
+      sse(req, res, (send: any) => {
         let last = since
-        const buf = []
+        const buf: any[] = []
         let replaying = true
         /** A persisted event: buffer it while replaying history, else send it if it is new. */
-        const onEv = (ev) => {
+        const onEv = (ev: any) => {
           if (ev.session !== s.id) {
             return
           }
@@ -386,7 +394,7 @@ export function coreRoutes(k) {
           }
         }
         /** An ephemeral event (live deltas, progress): send it as is. */
-        const onEph = (e) => {
+        const onEph = (e: any) => {
           if (e.session === s.id) {
             send(null, 'ephemeral', e)
           }
@@ -413,10 +421,10 @@ export function coreRoutes(k) {
       })
     }),
     // Cheap global feed so the UI can refresh its session list (new sessions from watchdog wakes, titles…)
-    R('GET', '/stream', (req, res) =>
-      sse(req, res, (send) => {
+    R('GET', '/stream', (req: any, res: any) =>
+      sse(req, res, (send: any) => {
         /** Tell the UI that a session changed. */
-        const on = (ev) =>
+        const on = (ev: any) =>
           send(null, 'session', { session: ev.session, seq: ev.seq, kind: ev.kind, ...brief(ev) })
         k.store.on('event', on)
         return () => k.store.off('event', on)
@@ -424,7 +432,7 @@ export function coreRoutes(k) {
     ),
 
     // Tool calls waiting for a human, in every session, oldest first (the UI's request modal)
-    R('GET', '/approvals', (req, res) =>
+    R('GET', '/approvals', (req: any, res: any) =>
       sendJson(res, 200, {
         approvals: [...k.tools.pending.values()]
           .map((p) => p.request)
@@ -437,7 +445,7 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/access-requests',
-      (req, res) => {
+      (req: any, res: any) => {
         const file = readConfigFile(k)
         const out = []
         for (const p of k.plugins.values()) {
@@ -462,7 +470,7 @@ export function coreRoutes(k) {
     ),
 
     // Approvals are log events: the request was appended by the dispatcher, the answer is appended here.
-    R('POST', '/approvals/:callId', async (req, res, { params, json }) => {
+    R('POST', '/approvals/:callId', async (req: any, res: any, { params, json }) => {
       const b = await json()
       const s = sess(b.session)
       const key = `${s.id}:${params.callId}`
@@ -473,8 +481,8 @@ export function coreRoutes(k) {
           'No pending approval for that call (it may have been answered or cancelled).',
         )
       }
-      const req_ = s.events.findLast(
-        (e) => e.kind === 'approval_request' && e.payload.call_id === params.callId,
+      const req_: any = s.events.findLast(
+        (e: any) => e.kind === 'approval_request' && e.payload.call_id === params.callId,
       )
       let args
       if (b.granted && b.args !== undefined) {
@@ -519,7 +527,7 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/blobs/:sha',
-      (req, res, { params, query }) => {
+      (req: any, res: any, { params, query }) => {
         if (!SHA_RE.test(params.sha) || !k.blobs.has(params.sha)) {
           return fail(res, 404, 'Not found')
         }
@@ -540,11 +548,11 @@ export function coreRoutes(k) {
     // Extension points other plugins declared with k.contribute(point, data) — e.g. 'ui.renderer'
     // ---- configuration (docs/KERNEL_HTTP_API.md "Configuration"): typed plugin settings from
     // manifests, enable/disable, the env file, and an in-process restart through the host.
-    R('GET', '/config', (req, res) => sendJson(res, 200, configView(k)), 'token'),
+    R('GET', '/config', (req: any, res: any) => sendJson(res, 200, configView(k)), 'token'),
     R(
       'PUT',
       '/config/plugins/:id',
-      async (req, res, { params, json }) => {
+      async (req: any, res: any, { params, json }) => {
         const p = k.plugins.get(params.id)
         if (!p) {
           return fail(res, 404, `No plugin "${params.id}"`)
@@ -553,20 +561,20 @@ export function coreRoutes(k) {
         const fields = p.manifest.settings?.fields || []
         const file = readConfigFile(k)
         const current = file.plugins?.config?.[params.id] || {}
-        let next
+        let next: any
         let errors
         if (b.config !== undefined) {
           if (!b.config || typeof b.config !== 'object' || Array.isArray(b.config)) {
             return fail(res, 400, 'config must be an object')
           }
           next = b.config
-          errors = fields.flatMap((f) => validateField(f, getPath(next, f.key)))
+          errors = fields.flatMap((f: any) => validateField(f, getPath(next, f.key)))
         } else {
           const r = applyValues(current, fields, b.values)
           next = r.config
           errors = r.errors
         }
-        for (const f of fields.filter((x) => x.handEdit)) {
+        for (const f of fields.filter((x: any) => x.handEdit)) {
           if (JSON.stringify(getPath(next, f.key)) !== JSON.stringify(getPath(current, f.key))) {
             errors.push(`${f.key} decides which programs run: change it by editing ${k.configPath}`)
           }
@@ -596,7 +604,7 @@ export function coreRoutes(k) {
     R(
       'POST',
       '/config/mounts/:id',
-      async (req, res, { params, json }) => {
+      async (req: any, res: any, { params, json }) => {
         const p = k.plugins.get(params.id)
         if (!p) {
           return fail(res, 404, `No plugin "${params.id}"`)
@@ -631,9 +639,9 @@ export function coreRoutes(k) {
           list.push({ path: r.path, mode })
           denied = denied.filter((x) => x.path !== r.path)
         }
-        const revoke = b.revoke === 'all' ? null : (b.revoke || []).map((x) => x.path ?? x)
+        const revoke = b.revoke === 'all' ? null : (b.revoke || []).map((x: any) => x.path ?? x)
         list = revoke
-          ? list.filter((x) => !revoke.some((r) => path.resolve(k.root, expandHome(r)) === x.path))
+          ? list.filter((x) => !revoke.some((r: any) => path.resolve(k.root, expandHome(r)) === x.path))
           : []
         file.plugins ||= {}
         file.plugins.approvedMounts ||= {}
@@ -667,13 +675,13 @@ export function coreRoutes(k) {
     R(
       'GET',
       '/config/plan',
-      (req, res, { query }) => {
-        const p = k.plugins.get(query.get('id'))
+      (req: any, res: any, { query }) => {
+        const p = k.plugins.get(query.get('id') ?? '')
         if (!p) {
           return fail(res, 404, `No plugin "${query.get('id')}"`)
         }
         const on = query.get('enabled') === 'true'
-        const enabled = new Set(readConfigFile(k).plugins?.enabled || enabledIds(k))
+        const enabled = new Set<string>(readConfigFile(k).plugins?.enabled || enabledIds(k))
         const plan = graphOf(k).plan(p.manifest.id, on, enabled)
         sendJson(res, 200, {
           ...plan,
@@ -685,7 +693,7 @@ export function coreRoutes(k) {
     R(
       'PUT',
       '/config/enabled',
-      async (req, res, { json }) => {
+      async (req: any, res: any, { json }) => {
         const b = await json()
         const p = k.plugins.get(b.id)
         if (!p) {
@@ -696,7 +704,7 @@ export function coreRoutes(k) {
           return sendJson(res, 409, { error: { message: confirm }, confirm })
         }
         const file = readConfigFile(k)
-        const list = new Set(file.plugins?.enabled || enabledIds(k))
+        const list = new Set<string>(file.plugins?.enabled || enabledIds(k))
         const plan = graphOf(k).plan(b.id, !!b.enabled, list)
         if (b.enabled) {
           list.add(b.id)
@@ -738,7 +746,7 @@ export function coreRoutes(k) {
     R(
       'PUT',
       '/config/locations',
-      async (req, res, { json }) => {
+      async (req: any, res: any, { json }) => {
         if (!k.host) {
           return fail(
             res,
@@ -747,10 +755,10 @@ export function coreRoutes(k) {
           )
         }
         const b = await json()
-        const where = resolveLocations(k.root, k.home)
+        const where: Record<string, any> = resolveLocations(k.root, k.home)
         const file = locationsPath(k.home)
         const saved = readJsonFile(file, {})
-        const current = { config: k.configPath, env: k.envPath }
+        const current: Record<string, string | null> = { config: k.configPath, env: k.envPath }
         for (const key of ['config', 'env']) {
           if (!(key in b)) {
             continue
@@ -772,8 +780,9 @@ export function coreRoutes(k) {
           if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
             return fail(res, 400, `${key}: ${target} is a folder`)
           }
-          if (b.copy && !fs.existsSync(target) && current[key] && fs.existsSync(current[key])) {
-            fs.copyFileSync(current[key], target)
+          const from = current[key]
+          if (b.copy && !fs.existsSync(target) && from && fs.existsSync(from)) {
+            fs.copyFileSync(from, target)
             fs.chmodSync(target, key === 'env' ? 0o600 : 0o644)
           }
           saved[key] = target
@@ -791,7 +800,7 @@ export function coreRoutes(k) {
     R(
       'PUT',
       '/config/env',
-      async (req, res, { json }) => {
+      async (req: any, res: any, { json }) => {
         const b = await json()
         const file = k.envPath
         const values = readEnvFile(file)
@@ -827,7 +836,7 @@ export function coreRoutes(k) {
     R(
       'POST',
       '/config/sandbox/restart',
-      async (req, res) => {
+      async (req: any, res: any) => {
         const s = k.services.get('sandbox')?.impl
         if (!s?.restartAll) {
           return fail(res, 404, 'The sandbox backend cannot restart its containers')
@@ -840,7 +849,7 @@ export function coreRoutes(k) {
     R(
       'POST',
       '/config/restart',
-      async (req, res) => {
+      async (req: any, res: any) => {
         if (!k.host) {
           return fail(
             res,
@@ -853,24 +862,21 @@ export function coreRoutes(k) {
       },
       'token',
     ),
-    R('GET', '/contributions', (req, res, { query }) => {
+    R('GET', '/contributions', (req: any, res: any, { query }) => {
       const point = query.get('point')
       sendJson(res, 200, {
-        contributions: k.contributions.filter((c) => !point || c.point === point),
+        contributions: k.contributions.filter((c: any) => !point || c.point === point),
       })
     }),
-    R('GET', '/assets/:plugin/:file', (req, res, { params }) => serveAsset(res, params)),
+    R('GET', '/assets/:plugin/:file', (req: any, res: any, { params }) => serveAsset(res, params)),
     // one level of subdirectory, for vendored libraries (e.g. ui/vendor/pdf.mjs -> /assets/<id>/vendor/pdf.mjs)
-    R('GET', '/assets/:plugin/:sub/:file', (req, res, { params }) => serveAsset(res, params)),
+    R('GET', '/assets/:plugin/:sub/:file', (req: any, res: any, { params }) => serveAsset(res, params)),
   ]
 
   /**
    * Serve one static file from a plugin's assets directory (no traversal: names are checked).
-   *
-   * @param {import('node:http').ServerResponse} res
-   * @param {{plugin: string, sub?: string, file: string}} params
    */
-  function serveAsset(res, params) {
+  function serveAsset(res: any, params: any) {
     const dir = k.assetDirs.get(params.plugin)
     const subOk = params.sub === undefined || /^[\w-][\w.-]*$/.test(params.sub)
     if (!dir || !subOk || !/^[\w-][\w.-]*\.(js|mjs|css|json|svg|png)$/.test(params.file)) {
@@ -906,11 +912,8 @@ export function coreRoutes(k) {
 
 /**
  * Is a plugin enabled by the config (not its current status)?
- *
- * @param {object} k
- * @returns {string[]}  ids
  */
-function enabledIds(k) {
+function enabledIds(k: Kernel): string[] {
   const list = k.config.plugins?.enabled
   return [...k.plugins.values()]
     .filter((p) => (list ? list.includes(p.manifest.id) : p.manifest.default !== false))
@@ -919,11 +922,8 @@ function enabledIds(k) {
 
 /**
  * The config file as on disk now (the kernel's copy may be older), or 409 when not writable.
- *
- * @param {object} k
- * @returns {object}
  */
-function readConfigFile(k) {
+function readConfigFile(k: Kernel) {
   if (!k.configPath) {
     throw Object.assign(new Error('Configuration is read-only here (no config file).'), {
       status: 409,
@@ -934,12 +934,9 @@ function readConfigFile(k) {
 
 /**
  * Write the config file and flag that a restart is needed.
- *
- * @param {object} k
- * @param {object} data
  */
-function writeConfigFile(k, data, restart = true) {
-  writeConfig(k.configPath, data)
+function writeConfigFile(k: Kernel, data: any, restart = true) {
+  writeConfig(k.configPath as string, data)
   if (k.host && restart) {
     k.host.restartNeeded = true
   }
@@ -948,16 +945,8 @@ function writeConfigFile(k, data, restart = true) {
 /**
  * Apply a plugin's new config without a restart when it can: the plugin is running, registered
  * `settings.onChange`, and every changed key is a field with `apply: 'live'` or `'sandbox'`.
- *
- * @param {object} k
- * @param {object} p  plugin entry
- * @param {object[]} fields
- * @param {object} current  saved config before
- * @param {object} next  saved config after
- * @returns {Promise<false|'live'|'sandbox'>}  false: a restart is needed; 'sandbox': applied, but
- *   running sandboxes keep the old settings until restarted
  */
-async function applyLive(k, p, fields, current, next) {
+async function applyLive(k: Kernel, p: PluginEntry, fields: any, current: any, next: any) {
   const fn = k.onConfig.get(p.manifest.id)
   if (!fn || p.status !== 'loaded') {
     return false
@@ -968,7 +957,7 @@ async function applyLive(k, p, fields, current, next) {
   )
   let sandbox = false
   for (const key of changed) {
-    const f = fields.find((x) => x.key === key || x.key.startsWith(key + '.'))
+    const f = fields.find((x: any) => x.key === key || x.key.startsWith(key + '.'))
     if (!f || !['live', 'sandbox'].includes(f.apply)) {
       return false
     }
@@ -977,7 +966,8 @@ async function applyLive(k, p, fields, current, next) {
   try {
     await fn(structuredClone(next))
   } catch (e) {
-    k.logger.warn(`${p.manifest.id}: live config change failed, restart needed: ${e.message}`)
+    // k.logger is the factory (no .warn): this line used to throw TypeError instead of logging
+    k.log.warn(`${p.manifest.id}: live config change failed, restart needed: ${(e as Error).message}`)
     return false
   }
   return sandbox ? 'sandbox' : 'live'
@@ -985,31 +975,26 @@ async function applyLive(k, p, fields, current, next) {
 
 /**
  * Env variables the kernel and the loaded plugins declare (what PUT /config/env may write).
- *
- * @param {object} k  kernel
- * @returns {{fields: object[], secrets: string[]}}
  */
-function declaredEnv(k) {
+function declaredEnv(k: Kernel) {
   const fields = [...KERNEL_ENV]
   const secrets = []
   for (const p of k.plugins.values()) {
     fields.push(...(p.manifest.settings?.env || []))
-    secrets.push(...(declared(p.manifest, 'secrets') || []))
+    const d = declared(p.manifest, 'secrets')
+    secrets.push(...(Array.isArray(d) ? d : []))
   }
   return { fields, secrets }
 }
 
 /**
  * Everything the configuration editor shows.
- *
- * @param {object} k
- * @returns {object}
  */
-function configView(k) {
+function configView(k: Kernel) {
   const file = k.configPath ? readConfig(k.configPath, {}) : k.config
   const listed = file.plugins?.enabled
   // handEdit: the API refuses to write it (the UI shows it read-only, with the file to edit)
-  const hand = (f) => Boolean(f.handEdit || HAND_EDIT_ENV.some((re) => re.test(f.key)))
+  const hand = (f: any) => Boolean(f.handEdit || HAND_EDIT_ENV.some((re) => re.test(f.key)))
   const envFields = KERNEL_ENV.map((f) => ({
     ...f,
     plugin: 'kernel',
@@ -1017,7 +1002,7 @@ function configView(k) {
     handEdit: hand(f),
   }))
   const graph = graphOf(k)
-  const enabledNow = new Set(listed || enabledIds(k))
+  const enabledNow = new Set<string>(listed || enabledIds(k))
   const plugins = [...k.plugins.values()].map((p) => {
     const m = p.manifest
     const s = m.settings || {}
@@ -1066,7 +1051,7 @@ function configView(k) {
     enabledListed: !!listed,
     // where plugins run (read-only here: edit harness.config.json); values as the kernel uses them
     runtimeConfig: {
-      trusted: (k.config.plugins?.trusted || ['plugins']).map((d) => ({
+      trusted: (k.config.plugins?.trusted || ['plugins']).map((d: any) => ({
         path: path.resolve(k.root, d),
         given: d,
       })),
@@ -1088,12 +1073,8 @@ function configView(k) {
 
 /**
  * A plugin's reported effective config (k.settings.effective), or null.
- *
- * @param {object} k
- * @param {string} id
- * @returns {object|null}
  */
-function effectiveOf(k, id) {
+function effectiveOf(k: Kernel, id: string) {
   const fn = k.effective.get(id)
   if (!fn) {
     return null
@@ -1108,23 +1089,16 @@ function effectiveOf(k, id) {
 
 /**
  * The dependency graph of every discovered plugin.
- *
- * @param {object} k
- * @returns {object}  see kernel/deps.js
  */
-function graphOf(k) {
+function graphOf(k: Kernel) {
   const manifests = [...k.plugins.values()].map((p) => p.manifest).filter((m) => m.version)
   return depGraph(manifests, KERNEL_VERSION)
 }
 
 /**
  * How a plugin is isolated, for GET /hello and the capability report (docs/SECURITY.md).
- *
- * @param {object} kernel
- * @param {{manifest: object, mode?: string}} p  a kernel.plugins entry
- * @returns {{mode: string, why?: string, ro?: string[], rw?: string[], net?: boolean}}
  */
-function confinementOf(kernel, p) {
+function confinementOf(kernel: Kernel, p: PluginEntry) {
   if (p.manifest.runtime === 'process') {
     return p.manifest.confinement || { mode: 'none', why: 'not started' }
   }
@@ -1140,13 +1114,8 @@ function confinementOf(kernel, p) {
  * A plugin's folder requests as the config editor shows them, from the config file on disk (the
  * kernel's copy may be older): `[{path, mode, source, approved, refused?, denied?}]`; `denied`:
  * the user said no (`plugins.deniedMounts`), so the request modal does not ask again.
- *
- * @param {object} kernel
- * @param {object} m  manifest
- * @param {object} file  config file contents
- * @returns {object[]}
  */
-function mountsView(kernel, m, file) {
+function mountsView(kernel: Kernel, m: any, file: Record<string, any>): Array<MountRequest & { refused?: string; denied?: boolean }> {
   return requestedMounts(kernel, m, {
     config: file.plugins?.config?.[m.id] || {},
     approvals: file.plugins?.approvedMounts?.[m.id] || [],
@@ -1166,12 +1135,8 @@ function mountsView(kernel, m, file) {
  * Where a plugin runs and why, for the config editor: `{mode, reason, confinement}`.
  * `mode`: inproc | host:<group> | process; computed for disabled plugins too (what enabling
  * them would give).
- *
- * @param {object} kernel
- * @param {{manifest: object, mode?: string}} p  a kernel.plugins entry
- * @returns {{mode: string|null, reason: string, confinement: object|null}}
  */
-function whereOf(kernel, p) {
+function whereOf(kernel: Kernel, p: PluginEntry) {
   const m = p.manifest
   if (!m.dir) {
     return { mode: null, reason: 'broken manifest', confinement: null }
@@ -1180,7 +1145,7 @@ function whereOf(kernel, p) {
   try {
     mode ||= runtimeOf(kernel, m)
   } catch (e) {
-    return { mode: null, reason: e.message, confinement: null }
+    return { mode: null, reason: (e as Error).message, confinement: null }
   }
   const cfg = kernel.config.plugins || {}
   const reason =

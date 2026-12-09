@@ -204,7 +204,7 @@ export function discover(
  *
  * Where a plugin runs: "process", "inproc" or "host:<group>".
  */
-export function runtimeOf(kernel: Kernel, m: { runtime?: string; id: string; dir: string }): string {
+export function runtimeOf(kernel: Kernel, m: { runtime?: string | undefined; id: string; dir?: string | undefined }): string {
   if (m.runtime === 'process') {
     return 'process'
   }
@@ -220,7 +220,7 @@ export function runtimeOf(kernel: Kernel, m: { runtime?: string; id: string; dir
     path.resolve(kernel.root, d),
   )
   // exact parent: a repo copied into plugins/ does not bring its own plugins/ folder in with it
-  const parent = path.dirname(path.resolve(m.dir))
+  const parent = path.dirname(path.resolve(m.dir ?? '.'))
   const inTrusted = trusted.some((d) => parent === d)
   return inTrusted ? 'inproc' : `host:${m.id}`
 }

@@ -9,7 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, until } from './helpers.mjs'
-import { brief } from '../kernel/routes.js'
+import { brief } from '../kernel/routes.ts'
 import { MAX_TOASTS, pushToast, shouldShow, toastFor } from '../plugins/ui-web/web/src/toasts.js'
 
 test('brief: only notify events, texts capped, qid and session kept', () => {

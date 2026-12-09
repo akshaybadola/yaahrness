@@ -34,7 +34,7 @@ export function defaultConfigPath(root: string): string {
  *
  * @throws {Error} on a parse error, or when the top level is not a mapping
  */
-export function readConfig<T>(file: string, fallback: T): Record<string, any> | T {
+export function readConfig(file: string, fallback: Record<string, any>): Record<string, any> {
   let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
