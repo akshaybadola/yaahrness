@@ -1,6 +1,9 @@
 /**
  * Style gate: formatting, one statement per line, a header comment with an example in every
- * module, and a doc comment on every named function.
+ * module, and a doc comment on every named function. JavaScript and TypeScript: `.ts`/`.tsx`
+ * files are checked after their types are blanked out (tests/ts-erase.mjs keeps every line and
+ * column), so the same rules apply to both. Not part of `npm test` (PLAN.md, style enforcement):
+ * run it with `npm run lint:style`.
  *
  * Example (what a passing module looks like):
  *   // File starts with a block comment that contains "Example:"
@@ -15,12 +18,13 @@ import { execFileSync } from 'node:child_process'
 import * as acorn from 'acorn'
 import jsx from 'acorn-jsx'
 import { REPO } from './helpers.mjs'
+import { eraseTypes } from './ts-erase.mjs'
 
 const Parser = acorn.Parser.extend(jsx())
-const ROOTS = ['kernel', 'plugins', 'tests', 'sandbox', 'examples']
+const ROOTS = ['sdk', 'kernel', 'plugins', 'tests', 'sandbox', 'examples']
 const SKIP = new Set(['node_modules', 'dist', 'harness-data', 'vendor'])
 
-/** Recursively list source files (js, mjs, jsx) under a directory. */
+/** Recursively list source files (js, mjs, jsx, ts, tsx) under a directory. */
 function listSources(dir) {
   const out = []
   if (!fs.existsSync(dir)) {
@@ -33,7 +37,7 @@ function listSources(dir) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       out.push(...listSources(full))
-    } else if (/\.(js|mjs|jsx)$/.test(entry.name) || full.endsWith('tests/bin/podman')) {
+    } else if (/\.(js|mjs|jsx|ts|tsx)$/.test(entry.name) || full.endsWith('tests/bin/podman')) {
       out.push(full)
     }
   }
@@ -42,9 +46,12 @@ function listSources(dir) {
 
 const FILES = ROOTS.flatMap((root) => listSources(path.join(REPO, root)))
 
-/** Parse a source file, keeping comments and positions. */
+/** Parse a source file, keeping comments and positions (TypeScript: types blanked first). */
 function parse(file) {
-  const text = fs.readFileSync(file, 'utf8').replace(/^#!.*\n/, '\n')
+  let text = fs.readFileSync(file, 'utf8').replace(/^#!.*\n/, '\n')
+  if (/\.tsx?$/.test(file)) {
+    text = eraseTypes(text, file)
+  }
   const comments = []
   const ast = Parser.parse(text, {
     ecmaVersion: 'latest',

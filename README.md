@@ -103,7 +103,7 @@ Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOS
 The stub runs commands on the host without isolation: it tests the plumbing, not the sandbox. See "Not verified" in `docs/SANDBOX_CONTRACT.md`.
 
 ## Code style
-One statement per line, braces on every `if`/`for`/`while`, a doc comment on every named function and a header comment with an `Example:` in every module. `npm run format` applies prettier (JS) and black (Python); `npm run lint:style` checks all of it (formatting, comments, one statement per line).
+One statement per line, braces on every `if`/`for`/`while`, a doc comment on every named function and a header comment with an `Example:` in every module. `npm run format` applies prettier (JavaScript and TypeScript) and black (Python); `npm run lint:style` checks all of it (formatting, comments, one statement per line; TypeScript files after `tests/ts-erase.mjs` blanks their types, keeping lines and columns).
 
 ## Using the web UI
 - **Chats** (left sidebar): ✎ rename, ⤓ archive, ✕ delete; **Archived** (below the list) restores or deletes archived chats. Runs live on the server, so switching chats never stops one.
