@@ -19,6 +19,7 @@ import {
   requireLevel,
 } from './confine.ts'
 import fs from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import path from 'node:path'
 import { compileRoute } from './router.ts'
 import { declared } from './caps.ts'
@@ -879,7 +880,9 @@ export function coreRoutes(k: Kernel): Route[] {
   function serveAsset(res: any, params: any) {
     const dir = k.assetDirs.get(params.plugin)
     const subOk = params.sub === undefined || /^[\w-][\w.-]*$/.test(params.sub)
-    if (!dir || !subOk || !/^[\w-][\w.-]*\.(js|mjs|css|json|svg|png)$/.test(params.file)) {
+    const nameOk =
+      /^[\w-][\w.-]*\.(js|mjs|ts|css|json|svg|png)$/.test(params.file) && !params.file.endsWith('.d.ts')
+    if (!dir || !subOk || !nameOk) {
       return fail(res, 404, 'Not found')
     }
     let p = params.sub ? `${dir}/${params.sub}/${params.file}` : `${dir}/${params.file}`
@@ -891,6 +894,9 @@ export function coreRoutes(k: Kernel): Route[] {
     }
     if (!within(dir, p)) {
       return fail(res, 404, 'Not found')
+    }
+    if (params.file.endsWith('.ts')) {
+      return serveStripped(res, p)
     }
     const type = params.file.endsWith('.css')
       ? 'text/css'
@@ -908,6 +914,35 @@ export function coreRoutes(k: Kernel): Route[] {
     })
     fs.createReadStream(p).pipe(res)
   }
+}
+
+/** Stripped `.ts` ui modules by real path, rebuilt when the file changes. */
+const stripped = new Map<string, { mtimeMs: number; size: number; js: string }>()
+
+/**
+ * Serve a plugin's TypeScript browser module as JavaScript: Node's type stripping (erasable
+ * syntax only, which tsc enforces; whitespace keeps line and column numbers for the devtools).
+ * Imports between ui modules keep `.ts` and come back through this route.
+ */
+function serveStripped(res: ServerResponse, abs: string) {
+  let hit
+  try {
+    const st = fs.statSync(abs)
+    hit = stripped.get(abs)
+    if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
+      hit = { mtimeMs: st.mtimeMs, size: st.size, js: stripTypeScriptTypes(fs.readFileSync(abs, 'utf8')) }
+      stripped.set(abs, hit)
+    }
+  } catch (e) {
+    // a syntax error or non-erasable TypeScript (enum, namespace): say so instead of a blank page
+    return fail(res, 500, `${path.basename(abs)}: ${(e as Error).message}`)
+  }
+  res.writeHead(200, {
+    'Content-Type': 'text/javascript; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-cache',
+  })
+  res.end(hit.js)
 }
 
 /**

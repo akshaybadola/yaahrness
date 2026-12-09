@@ -37,6 +37,11 @@ export const foldKey = (event) => event.payload.qid   // ui.renderer only, optio
 ```
 A module that throws shows a one-line error in its place.
 
+Modules may be TypeScript (`module: 'panel.ts'`): the kernel serves `.ts` assets type-stripped
+(erasable syntax only; imports between modules keep `.ts`). Types for `ctx` and `ctx.api` are in
+`sdk/ui.ts` (`RendererCtx`, `ToolCardCtx`, `PanelCtx`, `CommandCtx`, `UiApi`); `npm run typecheck`
+checks `plugins/*/ui/**/*.ts` with `tsconfig.ui.json`.
+
 ### `ctx.api` (the host API)
 | member | |
 |---|---|

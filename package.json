@@ -20,7 +20,7 @@
     "bundle": "node scripts/bundle.mjs",
     "setup": "npm ci && vite build && (command -v bwrap >/dev/null || echo 'note: install bubblewrap (apt install bubblewrap) to confine process plugins') && echo 'optional: npm run pty:install for terminals in the sandbox console'",
     "pty:install": "npm install --no-save --no-audit --no-fund node-pty@^1.1.0 || echo 'node-pty did not build (needs make, g++, python3; offline: npm_config_nodedir=<node prefix> npm run pty:install). The sandbox console falls back to commands.'",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
     "typecheck:tcb": "node scripts/typecheck.mjs"
   },
   "dependencies": {

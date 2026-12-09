@@ -217,6 +217,25 @@ test('sandbox-files contributes its diff module to tool cards; assets serve one 
       assert.ok((await get('..%2F..%2Fx/x.mjs')) >= 400)
       assert.ok((await get('../x.mjs')) >= 400)
       assert.ok((await get('vendor-test/x.sh')) >= 400)
+      // TypeScript ui modules are served type-stripped, as JavaScript
+      const ts = 'import type { A } from "./a.ts"\nexport const y: number = 2\n'
+      fs.writeFileSync(path.join(dir, 'y.ts'), ts)
+      const r = await b.api('GET', '/assets/sandbox-files/vendor-test/y.ts')
+      assert.equal(r.status, 200)
+      assert.match(r.headers.get('content-type'), /^text\/javascript/)
+      assert.equal(r.text.split('\n').length, ts.split('\n').length) // line numbers kept
+      assert.doesNotMatch(r.text, /: number|import type/)
+      const mod = await import(`data:text/javascript,${encodeURIComponent(r.text)}`)
+      assert.equal(mod.y, 2)
+      // edits are picked up; non-erasable syntax is a readable 500; declaration files are not served
+      fs.writeFileSync(path.join(dir, 'y.ts'), 'export const y: string = "three, changed"\n')
+      assert.match((await b.api('GET', '/assets/sandbox-files/vendor-test/y.ts')).text, /changed/)
+      fs.writeFileSync(path.join(dir, 'e.ts'), 'export enum E { a }\n')
+      const bad = await b.api('GET', '/assets/sandbox-files/vendor-test/e.ts')
+      assert.equal(bad.status, 500)
+      assert.match(bad.text, /enum/)
+      fs.writeFileSync(path.join(dir, 'z.d.ts'), 'export type Z = 1\n')
+      assert.equal(await get('vendor-test/z.d.ts'), 404)
     } finally {
       fs.rmSync(dir, { recursive: true })
     }
