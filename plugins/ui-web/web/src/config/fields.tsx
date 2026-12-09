@@ -1,6 +1,7 @@
 /**
  * Typed field editors for the configuration editor. A field comes from a plugin manifest
- * (`settings.fields` / `settings.env`, docs/PLUGIN_CONTRACT.md); `editors[type]` renders it.
+ * (`settings.fields` / `settings.env`, docs/PLUGIN_CONTRACT.md) or is a kernel option;
+ * `editors[type]` renders it.
  * `undefined` means "unset" (the plugin's default applies). Add a type by adding an editor here.
  *
  * Example:
@@ -123,15 +124,19 @@ function EnumEditor({ field, value, onChange }: EditorProps) {
   )
 }
 
-/** A comma-separated string, edited as removable chips plus an input. */
+/**
+ * A list of words (a comma-separated string or a list in the file), edited as removable chips plus
+ * an input; written back as a list.
+ */
 function CsvEditor({ field, value, onChange }: EditorProps) {
-  const items: string[] = String(value || '')
-    .split(',')
+  const items: string[] = (
+    Array.isArray(value) ? value.map(String) : String(value || '').split(',')
+  )
     .map((s) => s.trim())
     .filter(Boolean)
   const [draft, setDraft] = useState('')
-  /** Write the chip list back as a string. */
-  const set = (list: string[]) => onChange(list.length ? list.join(',') : undefined)
+  /** Write the chip list back. */
+  const set = (list: string[]) => onChange(list.length ? list : undefined)
   /** Turn the draft into chips. */
   const add = () => {
     const more = draft
@@ -323,6 +328,7 @@ export function FieldEditor({
   masked,
   extra,
   locked,
+  meta,
 }: EditorProps & {
   error?: string | undefined
   /** the editor alone (list items) */
@@ -333,6 +339,8 @@ export function FieldEditor({
   extra?: ReactNode
   /** why it cannot be edited here (e.g. a shell variable overrides it); disables the editor */
   locked?: string | undefined
+  /** a line under the help (where the file holds it, its shell variable) */
+  meta?: ReactNode
 }) {
   const E = own(editors, field.type) || JsonEditor
   let editor = <E field={field} value={value} onChange={onChange} masked={masked} />
@@ -359,7 +367,7 @@ export function FieldEditor({
           {label}
           {field.required ? ' *' : ''}
         </span>
-        {label !== field.key && !inline && <code className="field-key">{field.key}</code>}
+        {label !== field.key && !inline && !meta && <code className="field-key">{field.key}</code>}
         <span className="spacer" />
         {extra}
         {value !== undefined && !inline && !field.handEdit && (
@@ -375,6 +383,7 @@ export function FieldEditor({
       </div>
       {editor}
       {field.help && <div className="hint">{field.help}</div>}
+      {meta}
       {field.handEdit && (
         <div className="hint">
           Read-only here: it decides which programs run. Edit the file by hand.

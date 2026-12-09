@@ -16,7 +16,9 @@ import { execFileSync } from 'node:child_process'
 import YAML from 'yaml'
 import {
   applyConfigEnv,
+  claimShellNames,
   maskSecrets,
+  normalizeSettings,
   optionsOf,
   parseShell,
   shellValue,
@@ -25,7 +27,7 @@ import {
 } from '../kernel/options.ts'
 import { legacyFiles } from '../kernel/host.ts'
 import { tightenMode } from '../kernel/configfile.ts'
-import { validateField } from '../kernel/settings.ts'
+import { kernelFields, validateField } from '../kernel/settings.ts'
 import { boot, tmp, REPO } from './helpers.mjs'
 
 /** A harness plugin's manifest. */
@@ -50,6 +52,119 @@ test('parseShell: numbers, booleans, lists, JSON, envScale, validation', () => {
   assert.deepEqual(parseShell({ key: 's', type: 'string' }, 'x y'), { value: 'x y' })
 })
 
+test('normalizeSettings: an old settings.env entry with a path becomes a field (warned)', () => {
+  const warned = []
+  const m = normalizeSettings(
+    {
+      id: 'old',
+      settings: {
+        fields: [{ key: 'a', type: 'string' }],
+        env: [
+          { key: 'OLD_URL', path: 'url', type: 'string', group: 'G' },
+          { key: 'OLD_PROXY', type: 'string' },
+        ],
+      },
+    },
+    (l) => warned.push(l),
+  )
+  assert.deepEqual(m.settings.fields, [
+    { key: 'a', type: 'string' },
+    { key: 'url', type: 'string', group: 'G', env: 'OLD_URL' },
+  ])
+  assert.deepEqual(m.settings.env, [{ key: 'OLD_PROXY', type: 'string' }])
+  assert.match(warned[0], /plugin "old": settings.env entries with a path are deprecated.*OLD_URL/)
+  const same = { id: 'new', settings: { fields: [] } }
+  assert.equal(normalizeSettings(same), same, 'nothing to change: the same object')
+})
+
+test('claimShellNames: one variable, one option (the kernel first, then plugins in order)', () => {
+  const warned = []
+  const [a, b] = claimShellNames(
+    [
+      { id: 'a', settings: { fields: [{ key: 'x', env: 'SHARED_X' }] } },
+      {
+        id: 'b',
+        settings: {
+          fields: [
+            { key: 'y', env: 'SHARED_X' },
+            { key: 'p', env: 'PORT' },
+          ],
+          env: [{ key: 'SHARED_X' }, { key: 'B_OWN' }],
+        },
+      },
+    ],
+    (l) => warned.push(l),
+  )
+  assert.equal(a.settings.fields[0].env, 'SHARED_X')
+  assert.deepEqual(b.settings.fields, [{ key: 'y' }, { key: 'p' }], 'later claims dropped')
+  assert.deepEqual(b.settings.env, [{ key: 'B_OWN' }])
+  assert.equal(warned.length, 3)
+  assert.match(
+    warned[0],
+    /plugin "b": field y claims SHARED_X, already used by a \(field x\); ignored/,
+  )
+  assert.match(warned[1], /claims PORT, already used by the kernel/)
+})
+
+test('kernelFields: every kernel option with a place in the file, keyed by its path', () => {
+  const byKey = new Map(kernelFields().map((f) => [f.key, f]))
+  assert.equal(byKey.get('server.port').env, 'PORT')
+  assert.equal(byKey.get('log.file').env, undefined, 'file only')
+  assert.equal(byKey.get('plugins.confine.mode').handEdit, true)
+  assert.equal(byKey.has('HARNESS_HOME'), false, 'shell-only variables are not in the file')
+  for (const f of byKey.values()) {
+    assert.ok(f.section, `${f.key} has a Config tab section`)
+  }
+})
+
+test('PUT /config/kernel: typed values at their path; hand-edit options refused; shell shadows', async () => {
+  const b = await boot({ env: { HARNESS_LOG_LEVEL: 'warn' } })
+  b.kernel.configPath = path.join(tmp(), 'harness.config.yaml')
+  fs.writeFileSync(b.kernel.configPath, 'server: { port: 8790 }\n')
+  const file = () => YAML.parse(fs.readFileSync(b.kernel.configPath, 'utf8'))
+  try {
+    let r = await b.api('PUT', '/config/kernel', {
+      values: {
+        'log.file': false,
+        'server.allowedHosts': ['a:1', 'b:2'],
+        'log.level': 'debug',
+      },
+    })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    assert.deepEqual(r.json.shadowed, ['log.level (HARNESS_LOG_LEVEL)'])
+    assert.deepEqual(file(), {
+      server: { port: 8790, allowedHosts: ['a:1', 'b:2'] },
+      log: { file: false, level: 'debug' },
+    })
+    r = await b.api('PUT', '/config/kernel', { values: { 'plugins.confine.mode': 'none' } })
+    assert.equal(r.status, 400)
+    assert.match(r.json.error.message, /plugins.confine.mode decides what code runs/)
+    r = await b.api('PUT', '/config/kernel', { values: { 'server.port': 'x', nope: 1 } })
+    assert.equal(r.status, 400)
+    assert.deepEqual(r.json.errors, [
+      'server.port: must be a number',
+      'nope: not a setting of this plugin',
+    ])
+    r = await b.api('PUT', '/config/kernel', { values: { 'server.allowedHosts': null } })
+    assert.equal(file().server.allowedHosts, undefined, 'null removes it from the file')
+    const v = (await b.api('GET', '/config')).json
+    assert.equal(v.kernel.config.log.level, 'debug')
+    assert.deepEqual(v.kernel.shellValues['log.level'], {
+      name: 'HARNESS_LOG_LEVEL',
+      value: 'warn',
+    })
+    assert.equal(v.kernel.shell['log.level'], 'HARNESS_LOG_LEVEL')
+    assert.equal(v.kernel.fields.find((f) => f.key === 'pluginDirs').handEdit, true)
+    assert.ok(
+      !v.envFields.some((f) => f.key === 'PORT'),
+      'kernel options with a place in the file are in kernel, not envFields',
+    )
+    assert.ok(v.envFields.some((f) => f.key === 'HARNESS_HOME' && f.shellOnly))
+  } finally {
+    await b.close()
+  }
+})
+
 test('withShell: a set shell variable overrides the file; empty or bad ones do not', () => {
   const m = manifest('sandbox-podman')
   const saved = { ...process.env }
@@ -64,7 +179,7 @@ test('withShell: a set shell variable overrides the file; empty or bad ones do n
     assert.equal(r.config.idleMs, 300000, 'minutes scaled to ms')
     assert.equal(r.config.pids, 100, 'a bad shell value is ignored')
     assert.equal(r.config.tmpfs, '/tmp:rw', 'an empty shell value counts as unset')
-    assert.equal(r.config.trackFiles, false, 'a settings.env entry with a path')
+    assert.equal(r.config.trackFiles, false, 'a field that was a settings.env entry')
     assert.deepEqual(r.overridden, {
       memory: 'SANDBOX_MEMORY',
       idleMs: 'SANDBOX_IDLE_MIN',
@@ -161,8 +276,14 @@ test('llm: provider settings come from the config file, the shell on top; GET /c
     const card = v.plugins.find((p) => p.id === 'llm')
     assert.equal(card.config.providers.openai.key, '••••6789')
     assert.equal(JSON.stringify(card.effective).includes('k-123456789'), false)
-    assert.equal(v.env.OPENAI_API_KEY.value, '••••6789')
-    assert.equal(v.env.OPENAI_API_MODEL.source, 'shell')
+    // provider settings are llm fields now: the shell override is listed with its value
+    assert.equal(v.env.OPENAI_API_KEY, undefined, 'not a process variable')
+    assert.deepEqual(card.shellValues['providers.openai.model'], {
+      name: 'OPENAI_API_MODEL',
+      value: 'm-shell',
+    })
+    assert.equal(card.shell['providers.openai.model'], 'OPENAI_API_MODEL')
+    assert.equal(card.section, 'Provider')
     // saving the masked "Edit as JSON" view keeps the key
     const r = await b.api('PUT', '/config/plugins/llm', { config: { ...card.config, retries: 4 } })
     assert.equal(r.status, 200, JSON.stringify(r.json))

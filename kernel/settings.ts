@@ -114,8 +114,12 @@ export function validateField(f: Field, v: any, where: string = f.key): string[]
     case 'string':
     case 'text':
     case 'secret':
-    case 'csv':
       return typeof v === 'string' ? [] : bad('must be a string')
+    case 'csv':
+      // comma-separated text, or (as the editor and config:migrate write it) a list of strings
+      return typeof v === 'string' || (Array.isArray(v) && v.every((x) => typeof x === 'string'))
+        ? []
+        : bad('must be a list of strings')
     case 'integer':
     case 'number': {
       if (typeof v !== 'number' || !Number.isFinite(v)) {
@@ -236,8 +240,8 @@ function writeAtomic(file: string, text: string, mode: number): void {
 }
 
 /**
- * The kernel's and server's own options (shown in the Config tab, in the section named by
- * `group`). `path` is where the config file holds one; the variable named by `key` overrides it
+ * The kernel's and server's own options that have a shell variable (shown in the Config tab, in
+ * `section`, under `group`). `path` is where the config file holds one; the variable named by `key` overrides it
  * from the shell. `shellOnly` ones are never in the file: they say where the file is, or override
  * a list the Plugins tab edits. `default` is used when neither sets it. Internal variables the
  * harness sets for its own child processes are not listed (see tests/env-declared.test.mjs).
@@ -245,77 +249,288 @@ function writeAtomic(file: string, text: string, mode: number): void {
 export const KERNEL_ENV: Field[] = [
   {
     key: 'PORT',
+    label: 'Port',
     path: 'server.port',
     default: 8787,
     type: 'integer',
     min: 1,
     max: 65535,
-    group: 'Server',
+    section: 'Server',
     placeholder: '8787',
     help: 'Port the web UI and API listen on. Needs a full server restart (npm start), not a kernel reload.',
   },
   {
     key: 'HOST',
+    label: 'Bind address',
     path: 'server.host',
     default: '127.0.0.1',
     type: 'string',
-    group: 'Server',
+    section: 'Server',
     placeholder: '127.0.0.1',
     help: 'Address to bind. Anything but localhost exposes an API that runs code: use with ALLOWED_HOSTS and a firewall. Needs a full server restart.',
   },
   {
     key: 'ALLOWED_HOSTS',
+    label: 'Allowed Host headers',
     path: 'server.allowedHosts',
     type: 'csv',
-    group: 'Server',
+    section: 'Server',
     placeholder: 'myhost:8787',
     help: 'Extra Host header values accepted besides localhost (host:port each), e.g. when reached through a proxy or another name.',
   },
   {
     key: 'HARNESS_PLUGINS',
+    label: 'Enabled plugins (shell)',
     shellOnly: true,
     type: 'csv',
-    group: 'Kernel',
+    section: 'Kernel',
+    group: 'Shell only',
     placeholder: 'llm,agent-loop,ui-web',
     help: 'Shell only: plugins to enable, overriding plugins.enabled (the Plugins tab).',
   },
   {
     key: 'HARNESS_LOG_LEVEL',
+    label: 'Log level',
     path: 'log.level',
     default: 'info',
     type: 'enum',
     values: ['debug', 'info', 'warn', 'error'],
-    group: 'Kernel',
+    section: 'Kernel',
+    group: 'Logs',
     help: 'Level for the terminal and logs/harness.log.',
   },
   {
     key: 'HARNESS_KERNEL_LOG_LEVEL',
+    label: 'Kernel log level',
     path: 'log.kernelLevel',
     default: 'debug',
     type: 'enum',
     values: ['debug', 'info', 'warn', 'error'],
-    group: 'Kernel',
+    section: 'Kernel',
+    group: 'Logs',
     help: 'Level for logs/kernel.log, the detailed file-only log.',
   },
   {
     key: 'HARNESS_HOME',
+    label: 'Data folder',
     shellOnly: true,
     default: '<repo>/harness-data',
     type: 'string',
-    group: 'Kernel',
+    section: 'Kernel',
+    group: 'Shell only',
     placeholder: '<repo>/harness-data',
     help: 'Shell only: data folder (sessions, logs, the API token).',
   },
   {
     key: 'HARNESS_CONFIG',
+    label: 'Config file',
     shellOnly: true,
     default: '<repo>/harness.config.yaml',
     type: 'string',
-    group: 'Kernel',
+    section: 'Kernel',
+    group: 'Shell only',
     placeholder: '<repo>/harness.config.yaml',
     help: 'Shell only: the config file (wins over the one chosen under General).',
   },
 ]
+
+/**
+ * Kernel options the config file holds that have no shell variable (docs/SECURITY.md,
+ * docs/PLUGIN_CONTRACT.md); `key` is the path. `handEdit` ones decide what code runs and with
+ * which privileges: the Config tab shows them read-only (edit the file).
+ */
+export const KERNEL_FILE_OPTIONS: Field[] = [
+  {
+    key: 'log.file',
+    label: 'Write log files',
+    type: 'boolean',
+    default: true,
+    section: 'Kernel',
+    group: 'Logs',
+    help: 'Write logs/harness.log and logs/kernel.log in the data folder.',
+  },
+  {
+    key: 'log.kernelFile',
+    label: 'Write kernel.log',
+    type: 'boolean',
+    default: true,
+    section: 'Kernel',
+    group: 'Logs',
+    help: 'Write the detailed logs/kernel.log.',
+  },
+  {
+    key: 'log.console',
+    label: 'Terminal log output',
+    type: 'enum',
+    values: ['stdout', 'stderr', 'off'],
+    default: 'stdout',
+    section: 'Kernel',
+    group: 'Logs',
+    help: 'Where terminal log lines go (off: nowhere).',
+  },
+  {
+    key: 'pluginDirs',
+    label: 'Extra plugin folders',
+    type: 'list',
+    item: { type: 'string' },
+    default: [],
+    handEdit: true,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Extra plugin folders, e.g. ["examples/plugins", "~/src/my-plugins"].',
+  },
+  {
+    key: 'plugins.trusted',
+    label: 'In-process (trusted) plugin folders',
+    type: 'list',
+    item: { type: 'string' },
+    default: ['plugins'],
+    handEdit: true,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Folders whose plugins run in-process with full kernel privileges (only plugins directly inside).',
+  },
+  {
+    key: 'plugins.runtime',
+    label: 'Plugin runtimes',
+    type: 'json',
+    default: {},
+    handEdit: true,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Where a Node plugin runs instead of its default, e.g. {"sandbox-console": "host:console"} (a plugin host).',
+  },
+  {
+    key: 'plugins.grants',
+    label: 'Operator grants',
+    type: 'json',
+    default: {},
+    handEdit: true,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Capabilities the operator adds to a plugin\'s declaration, e.g. {"sandbox-console": {"approvals": {"grant": ["sandbox_console_*", "bash"]}}}.',
+  },
+  {
+    key: 'plugins.approvedMounts',
+    label: 'Approved folders',
+    type: 'json',
+    default: {},
+    handEdit: true,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Folders the user approved per plugin (Settings → Plugins → Folder access writes this).',
+  },
+  {
+    key: 'plugins.blobs.maxBytes',
+    label: 'Largest plugin blob (bytes)',
+    type: 'integer',
+    min: 1,
+    default: 536870912,
+    section: 'Security',
+    group: 'Plugins',
+    help: 'Largest streamed blob a plugin may upload (bytes).',
+  },
+  {
+    key: 'capabilities.undeclared',
+    label: 'Undeclared capabilities',
+    type: 'enum',
+    values: ['deny', 'warn', 'allow'],
+    default: 'deny',
+    handEdit: true,
+    section: 'Security',
+    group: 'Capabilities',
+    help: 'What happens when a plugin uses a capability it did not declare (deny: refused; a plugin without a capabilities block fails to load).',
+  },
+  {
+    key: 'capabilities.mode',
+    label: 'Capability enforcement',
+    type: 'enum',
+    values: ['enforce', 'warn'],
+    default: 'enforce',
+    handEdit: true,
+    section: 'Security',
+    group: 'Capabilities',
+    help: 'warn: log capability violations of declared plugins instead of refusing them.',
+  },
+  {
+    key: 'capabilities.netAllowPrivate',
+    label: 'Plugin egress to private addresses',
+    type: 'boolean',
+    default: false,
+    handEdit: true,
+    section: 'Security',
+    group: 'Capabilities',
+    help: 'Let the plugin egress proxy reach private addresses (tests only).',
+  },
+  {
+    key: 'plugins.hostPermissions',
+    label: 'Node permission model for plugin hosts',
+    type: 'boolean',
+    default: true,
+    handEdit: true,
+    section: 'Security',
+    group: 'Confinement',
+    help: 'Start plugin hosts with Node --permission (false is refused by confine.require strict).',
+  },
+  {
+    key: 'plugins.confine.mode',
+    label: 'Process plugin confinement',
+    type: 'enum',
+    values: ['auto', 'bwrap', 'none'],
+    default: 'auto',
+    handEdit: true,
+    section: 'Security',
+    group: 'Confinement',
+    help: 'Process plugins under bubblewrap: auto (when it works, else a warning), bwrap (required), none.',
+  },
+  {
+    key: 'plugins.confine.require',
+    label: 'Required confinement',
+    type: 'enum',
+    values: ['off', 'process', 'strict'],
+    default: 'off',
+    handEdit: true,
+    section: 'Security',
+    group: 'Confinement',
+    help: 'Refuse to start with weaker confinement than this (docs/SECURITY.md).',
+  },
+  {
+    key: 'plugins.confine.ro',
+    label: 'Extra read-only folders',
+    type: 'list',
+    item: { type: 'string' },
+    default: [],
+    handEdit: true,
+    section: 'Security',
+    group: 'Confinement',
+    help: 'Extra folders mounted read-only into every confined process plugin.',
+  },
+  {
+    key: 'plugins.confine.python',
+    label: 'Mount Python import folders',
+    type: 'boolean',
+    default: true,
+    handEdit: true,
+    section: 'Security',
+    group: 'Confinement',
+    help: "Mount a Python plugin's import folders read-only (found by running its interpreter once).",
+  },
+]
+
+/**
+ * Every kernel option the config file holds, keyed by its path, as one list of fields: the ones
+ * with a shell variable (KERNEL_ENV, `env` = the variable) and the file-only ones. Shell-only
+ * variables are not included (the file never holds them).
+ */
+export function kernelFields(): Field[] {
+  const withShell = KERNEL_ENV.filter((f) => !f['shellOnly'] && typeof f['path'] === 'string').map(
+    (f) => {
+      const { path: where, ...rest } = f
+      return { ...rest, key: where as string, env: f.key }
+    },
+  )
+  return [...withShell, ...KERNEL_FILE_OPTIONS]
+}
 
 /** Where the env file was before the config file held everything (`npm run config:migrate`). */
 export const legacyEnvPath = (home: string): string => path.join(home, 'harness.env')

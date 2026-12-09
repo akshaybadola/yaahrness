@@ -20,6 +20,7 @@
 import { declared } from './caps.ts'
 import type { CapManifest } from './caps.ts'
 import { KERNEL_ENV } from './settings.ts'
+import { ownVariables } from './options.ts'
 
 /** A manifest as these checks read it. */
 export interface SecretManifest extends CapManifest {
@@ -50,7 +51,7 @@ function ownDeclarations(m: SecretManifest): string[] {
   const caps = Array.isArray(m.capabilities?.['secrets'])
     ? (m.capabilities['secrets'] as unknown[])
     : []
-  const env = (m.settings?.env || []).map((f) => f.key)
+  const env = ownVariables(m)
   return [...caps.map(String).filter((n) => !granted.has(n)), ...env]
 }
 

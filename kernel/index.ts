@@ -221,7 +221,10 @@ export class Kernel {
     this.logger = createLogger({
       level: env('HARNESS_LOG_LEVEL') || config.log?.level || 'info',
       dir: config.log?.file === false ? null : path.join(home, 'logs'),
-      console: config.log?.console ?? (config.log?.stderr === false ? false : 'stdout'),
+      console:
+        config.log?.console === 'off'
+          ? false
+          : (config.log?.console ?? (config.log?.stderr === false ? false : 'stdout')),
       detailLevel: env('HARNESS_KERNEL_LOG_LEVEL') || config.log?.kernelLevel || 'debug',
       detailFile: config.log?.kernelFile !== false,
     })

@@ -138,12 +138,17 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal(v.restartNeeded, false)
     const demo = v.plugins.find((p) => p.id === 'settings-demo')
     assert.equal(demo.enabled, false)
-    assert.equal(demo.fields.length, 12)
+    // the old-style settings.env entry with a path (DEMO_ENDPOINT) is read as a field
+    assert.equal(demo.fields.length, 13)
+    assert.deepEqual(
+      demo.fields.find((f) => f.key === 'endpoint'),
+      { key: 'endpoint', type: 'string', group: 'Demo', env: 'DEMO_ENDPOINT' },
+    )
     assert.deepEqual(demo.schemaErrors, [])
     assert.deepEqual(
       v.envFields.filter((f) => f.plugin === 'settings-demo').map((f) => f.key),
-      ['DEMO_API_KEY', 'DEMO_MODEL', 'DEMO_ENDPOINT'],
-      'settings.env only: a field with a shell variable (count, DEMO_COUNT) stays in its plugin card',
+      ['DEMO_API_KEY', 'DEMO_MODEL'],
+      'process variables only: options with a place in the config are the plugin fields',
     )
 
     let r = await h.api('PUT', '/config/plugins/settings-demo', {
@@ -209,7 +214,7 @@ test('config routes: view, validate, write, enable, env, restart applies everyth
     assert.equal(v.restartNeeded, true)
     assert.equal(v.env.DEMO_API_KEY.value, '••••abcd', 'secrets are masked')
     assert.equal(v.env.DEMO_MODEL.source, 'file')
-    assert.equal(v.env.DEMO_ENDPOINT.source, 'file')
+    assert.equal(v.plugins.find((p) => p.id === 'settings-demo').config.endpoint, 'http://e')
     assert.equal(fs.statSync(path.join(h.root, 'harness.config.yaml')).mode & 0o777, 0o600)
 
     assert.equal(

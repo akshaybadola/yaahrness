@@ -23,6 +23,7 @@ import type {
   Field,
   PluginView,
   SaveResult,
+  ShellView,
   Where,
 } from './view.ts'
 
@@ -403,6 +404,146 @@ function FolderAccess({
   )
 }
 
+/** The owner name of the kernel's options among the units. */
+const KERNEL = 'kernel'
+
+/**
+ * Fields saved together: the kernel's options (keys are paths in the file) or one plugin's
+ * (keys are paths in `plugins.config.<id>`), with the saved values and the shell's overrides.
+ */
+interface Unit {
+  owner: string
+  fields: Field[]
+  /** saved values (secrets masked) */
+  config: Obj
+  shellValues: Record<string, ShellView>
+  effective: Obj | null
+}
+
+/** A plugin as a unit of fields. */
+const pluginUnit = (p: PluginView): Unit => ({
+  owner: p.id,
+  fields: p.fields,
+  config: p.config || {},
+  shellValues: p.shellValues || {},
+  effective: p.effective,
+})
+
+/** Where the config file holds a field of a unit. */
+const pathOf = (u: Unit, f: Field) =>
+  u.owner === KERNEL ? f.key : `plugins.config.${u.owner}.${f.key}`
+
+/** The unit of a shell variable that is not the field's ("minutes" for envScale 60000). */
+function scaleText(f: Field): string {
+  const s = f.envScale
+  if (typeof s !== 'number' || s === 1) {
+    return ''
+  }
+  const named: Record<number, string> = { 1000: 'seconds', 60000: 'minutes', 3600000: 'hours' }
+  return ` (${own(named, String(s)) || `× ${s}`})`
+}
+
+/**
+ * The line under a field: where the config file holds it and the shell variable that overrides
+ * it (with the shell's value when set), or that none does.
+ */
+function OptionMeta({ unit, field }: { unit: Unit; field: Field }) {
+  const sv = own(unit.shellValues, field.key)
+  return (
+    <div className="hint option-meta">
+      <code>{pathOf(unit, field)}</code> ·{' '}
+      {field.env ? (
+        <>
+          shell: <code>{field.env}</code>
+          {scaleText(field)}
+          {sv &&
+            (sv.error ? (
+              <span className="warntext">
+                {' '}
+                = {sv.value} (ignored: {sv.error})
+              </span>
+            ) : (
+              <>
+                {' '}
+                = <code>{sv.value}</code>
+              </>
+            ))}
+        </>
+      ) : (
+        <span className="muted">no shell variable</span>
+      )}
+    </div>
+  )
+}
+
+/** Where a field's value comes from: the shell (it wins), the config file, or the default. */
+function SourceBadge({ unit, field }: { unit: Unit; field: Field }) {
+  const sv = own(unit.shellValues, field.key)
+  if (sv && !sv.error) {
+    return (
+      <span
+        className="pbadge warn"
+        title={`Set in the shell (wins over the config file): ${sv.name}`}
+      >
+        shell
+      </span>
+    )
+  }
+  if (getPath(unit.config, field.key) !== undefined) {
+    return (
+      <span className="pbadge ok" title="Set in the config file">
+        config file
+      </span>
+    )
+  }
+  return <span className="pbadge">default</span>
+}
+
+/**
+ * One option of a unit: its editor, where its value comes from, how a change applies, where the
+ * file holds it and its shell variable. Locked while the shell sets it.
+ */
+function OptionField({
+  unit,
+  field,
+  value,
+  error,
+  onChange,
+}: {
+  unit: Unit
+  field: Field
+  value: unknown
+  error?: string | undefined
+  onChange: (v: unknown) => void
+}) {
+  const sv = own(unit.shellValues, field.key)
+  const shell = sv && !sv.error ? sv : undefined
+  const f = withEffective(field, unit.effective)
+  return (
+    <FieldEditor
+      field={
+        shell && field.type !== 'secret' ? { ...f, placeholder: `${shell.value} (from shell)` } : f
+      }
+      // a read-only option shows what is in effect (lists and JSON have no placeholder)
+      value={value === undefined && field.handEdit ? field.default : value}
+      error={error}
+      extra={
+        <>
+          <SourceBadge unit={unit} field={field} />
+          {own(APPLY_BADGE, field.apply)}
+        </>
+      }
+      locked={
+        shell
+          ? `${shell.name} is set in the shell and wins; unset it there to edit this`
+          : undefined
+      }
+      meta={<OptionMeta unit={unit} field={field} />}
+      onChange={onChange}
+    />
+  )
+}
+
 /**
  * One plugin: enable toggle, status, and its settings form.
  */
@@ -412,12 +553,15 @@ function PluginCard({
   onSaved,
   focused = false,
   sandboxRestartable = false,
+  onOpenSection,
 }: {
   p: PluginView
   writable: boolean
   onSaved: () => void
   focused?: boolean
   sandboxRestartable?: boolean
+  /** show a Config tab section (where a plugin with `settings.section` has its options) */
+  onOpenSection?: ((section: string) => void) | undefined
 }) {
   const [open, setOpen] = useState(focused)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -434,7 +578,9 @@ function PluginCard({
   const [warn, setWarn] = useState<string[]>([])
   const [enabled, setEnabled] = useState(p.enabled) // optimistic while saving
   const [ask, setAsk] = useState<(EnablePlan & { on: boolean }) | null>(null) // pending enable/disable plan to confirm
-  const hasSettings = p.fields.length > 0
+  // a plugin with a Config tab section has its options there, not in this card
+  const elsewhere = p.fields.length > 0 && p.section ? p.section : null
+  const hasSettings = p.fields.length > 0 && !elsewhere
   useEffect(() => setEnabled(p.enabled), [p.enabled])
   useEffect(() => setDraft(p.config), [JSON.stringify(p.config)])
   const dirty = JSON.stringify(draft) !== JSON.stringify(p.config)
@@ -552,7 +698,18 @@ function PluginCard({
           {hasSettings ? (open ? '▾ ' : '▸ ') : ''}
           <b>{p.id}</b> <span className="ver">{p.version}</span>
         </button>
-        {!hasSettings && <span className="pbadge off">no settings</span>}
+        {elsewhere ? (
+          <button
+            type="button"
+            className="ghost small"
+            title="All its options are in the Config tab"
+            onClick={() => onOpenSection?.(elsewhere)}
+          >
+            Settings: Config → {elsewhere}
+          </button>
+        ) : (
+          !hasSettings && <span className="pbadge off">no settings</span>
+        )}
         <span className={`pbadge ${cls}`}>{text}</span>
         <WhereBadge where={p.where} />
         {(p.mounts || []).some((m) => !m.approved && !m.refused && !m.denied) && (
@@ -643,25 +800,12 @@ function PluginCard({
           )}
           {raw === null ? (
             p.fields.map((f) => (
-              <FieldEditor
+              <OptionField
                 key={f.key}
-                field={withEffective(f, p.effective)}
+                unit={pluginUnit(p)}
+                field={f}
                 value={getPath(draft, f.key)}
                 error={errors[f.key]}
-                extra={
-                  own(p.shell || {}, f.key) ? (
-                    <span className="pbadge warn" title="The shell variable wins over the file">
-                      shell: {own(p.shell || {}, f.key)}
-                    </span>
-                  ) : (
-                    own(APPLY_BADGE, f.apply)
-                  )
-                }
-                locked={
-                  own(p.shell || {}, f.key)
-                    ? `${own(p.shell || {}, f.key)} is set in the shell and wins; unset it there to edit this`
-                    : undefined
-                }
                 onChange={(v) => setDraft(setPath(draft, f.key, v))}
               />
             ))
@@ -717,25 +861,36 @@ function PluginCard({
 }
 
 /** Sidebar order; sections from other plugins' `settings.section` follow these. */
-const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Sandbox-Egress']
+const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Security']
+
+/** What a section shows: an option of a unit, or a variable by name (process / shell-only). */
+type Item = { kind: 'opt'; unit: Unit; field: Field } | { kind: 'env'; field: EnvField }
 
 /**
- * The config tab: a sidebar of sections (General, Server, Kernel, LLM, Sandbox, …) and the
- * selected section's options. An option's value comes from the shell the server started in, else
- * the config file, else its declared default. `extras` maps a section to
- * content shown above its variables (e.g. this browser's LLM settings). Edits in all sections are
- * saved together.
+ * The config tab: a sidebar of sections (General, Server, Kernel, Provider, Sandbox, Security, …)
+ * and the selected section's options in groups: the kernel's options, every option of each plugin
+ * that names the section (`settings.section`; its Plugins card links here), and process variables.
+ * A value comes from the shell the server started in, else the config file, else its default.
+ * `extras` maps a section to content shown above its options (this browser's LLM settings).
+ * Edits in all sections are saved together.
  */
 function ConfigTab({
   data,
   onSaved,
+  section,
+  onSection,
   extras = {},
 }: {
   data: ConfigView
   onSaved: () => void
+  section: string
+  onSection: (s: string) => void
   extras?: Record<string, ReactNode>
 }) {
-  const [draft, setDraft] = useState<Record<string, any>>({}) // key -> value (set) | null (remove from file)
+  const [edits, setEdits] = useState<Record<string, Obj>>({}) // owner -> key -> value | null (remove)
+  const [errs, setErrs] = useState<Record<string, Record<string, string>>>({}) // owner -> key -> error
+  const [sbx, setSbx] = useState(false) // saved options that apply to sandboxes started from now
+  const [draft, setDraft] = useState<Record<string, any>>({}) // variable -> value (set) | null (remove from file)
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [msg, setMsg] = useState('')
@@ -751,56 +906,107 @@ function ConfigTab({
       .then(setSp)
       .catch((e: Error) => setSp({ error: e.message }))
   }, [data])
+  const edited = Object.values(edits).reduce((n, e) => n + Object.keys(e).length, 0)
   const changes =
-    Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined ? 1 : 0)
-  const [section, setSection] = useState(() => {
-    try {
-      return sessionStorage.getItem('harness.configSection') || 'General'
-    } catch {
-      return 'General'
-    }
-  })
+    edited + Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined ? 1 : 0)
   const declared = new Set(data.envFields.map((f) => f.key))
-  /** section -> [group, fields][] */
+  /** The units shown here: the kernel's options and plugins with a section, in section order. */
+  const units = useMemo(() => {
+    const kernel: Unit = {
+      owner: KERNEL,
+      fields: data.kernel?.fields || [],
+      config: data.kernel?.config || {},
+      shellValues: data.kernel?.shellValues || {},
+      effective: null,
+    }
+    const plugins = data.plugins
+      .filter((p) => p.section && p.fields.length)
+      .sort((a, b) => (a.sectionOrder ?? 100) - (b.sectionOrder ?? 100) || a.id.localeCompare(b.id))
+    return new Map<string, { unit: Unit; plugin?: PluginView }>([
+      [KERNEL, { unit: kernel }],
+      ...plugins.map((p) => [p.id, { unit: pluginUnit(p), plugin: p }] as const),
+    ])
+  }, [data])
+  /** section -> group -> items (groups in the order first seen: kernel, plugins, variables) */
   const sections = useMemo(() => {
-    const m = new Map<string, Map<string, EnvField[]>>(SECTIONS.map((s) => [s, new Map()]))
-    for (const f of data.envFields) {
-      const s = f.section || f.plugin
+    const m = new Map<string, Map<string, Item[]>>(SECTIONS.map((s) => [s, new Map()]))
+    /** Add an item to a section's group. */
+    const add = (s: string, g: string, item: Item) => {
       let gm = m.get(s)
       if (!gm) {
         gm = new Map()
         m.set(s, gm)
       }
-      const g = f.group && f.group !== s ? f.group : ''
-      gm.set(g, [...(gm.get(g) || []), f])
+      gm.set(g, [...(gm.get(g) || []), item])
+    }
+    for (const { unit, plugin } of units.values()) {
+      for (const f of unit.fields) {
+        const s = plugin ? (plugin.section as string) : f.section || 'Kernel'
+        add(s, f.group || (plugin ? plugin.id : ''), { kind: 'opt', unit, field: f })
+      }
+    }
+    for (const f of data.envFields) {
+      const s = f.section || f.plugin
+      add(s, f.group && f.group !== s ? f.group : '', { kind: 'env', field: f })
     }
     return m
-  }, [data])
+  }, [data, units])
   const custom = Object.keys(data.env).filter(
     (k) => !declared.has(k) && data.env[k]?.source === 'file',
   )
   const current = sections.has(section) ? section : 'General'
-  /** Show a section (remembered for this tab). */
-  const pick = (s: string) => {
-    setSection(s)
-    try {
-      sessionStorage.setItem('harness.configSection', s)
-    } catch {
-      /* storage unavailable */
+  /** Plugins whose options (or variables) a section shows, e.g. the sandbox backend. */
+  const pluginsOf = (s: string) => {
+    const ids = new Set<string>()
+    for (const items of sections.get(s)?.values() || []) {
+      for (const it of items) {
+        const id = it.kind === 'opt' ? it.unit.owner : it.field.plugin
+        if (id !== KERNEL) {
+          ids.add(id)
+        }
+      }
     }
+    return data.plugins
+      .filter((p) => ids.has(p.id))
+      .sort((a, b) => (a.sectionOrder ?? 100) - (b.sectionOrder ?? 100))
   }
-  /** Plugins (by id) contributing to a section, e.g. the sandbox backend. */
-  const pluginsOf = (s: string) => [
-    ...new Set(data.envFields.filter((f) => (f.section || f.plugin) === s).map((f) => f.plugin)),
-  ]
   /** Unsaved edits per section (for the sidebar dot). */
   const dirtyIn = (s: string) =>
     (s === 'General' && (Object.keys(loc).length > 0 || spDraft !== undefined)) ||
-    Object.keys(draft).some((k) =>
-      s === 'General'
-        ? !declared.has(k)
-        : data.envFields.some((f) => f.key === k && (f.section || f.plugin) === s),
-    )
+    [...(sections.get(s)?.values() || [])].some((items) =>
+      items.some((it) =>
+        it.kind === 'opt'
+          ? Object.hasOwn(edits[it.unit.owner] || {}, it.field.key)
+          : Object.hasOwn(draft, it.field.key),
+      ),
+    ) ||
+    (s === 'General' && Object.keys(draft).some((k) => !declared.has(k)))
+
+  /** The editor's value of a unit's option: the edit, else the saved value. */
+  const optValue = (u: Unit, f: Field) => {
+    const e = edits[u.owner]
+    if (e && Object.hasOwn(e, f.key)) {
+      return e[f.key] === null ? undefined : e[f.key]
+    }
+    return getPath(u.config, f.key)
+  }
+  /** Record an edit (undefined: remove the saved value, or drop the edit when nothing is saved). */
+  const setOpt = (u: Unit, f: Field, v: unknown) => {
+    const e = { ...(edits[u.owner] || {}) }
+    const saved = getPath(u.config, f.key)
+    if (v === undefined) {
+      if (saved === undefined) {
+        delete e[f.key]
+      } else {
+        e[f.key] = null
+      }
+    } else if (JSON.stringify(v) === JSON.stringify(saved)) {
+      delete e[f.key]
+    } else {
+      e[f.key] = v
+    }
+    setEdits({ ...edits, [u.owner]: e })
+  }
 
   /** Current editor value of a variable (env values are strings; numbers for integer fields). */
   const valueOf = (f: EnvField) => {
@@ -833,6 +1039,46 @@ function ConfigTab({
       }
     }
     const done: string[] = []
+    let restart = false
+    let sandbox = false
+    const shadowed: string[] = []
+    const failed: Record<string, Record<string, string>> = {}
+    const left: Record<string, Obj> = {}
+    for (const [owner, values] of Object.entries(edits)) {
+      if (!Object.keys(values).length) {
+        continue
+      }
+      try {
+        const r: SaveResult =
+          owner === KERNEL
+            ? await api.saveKernel({ values })
+            : await api.savePluginConfig(owner, { values })
+        restart ||= !!r.restartNeeded
+        sandbox ||= !!r.sandboxRestart
+        shadowed.push(...(r.shadowed || []))
+      } catch (err) {
+        failed[owner] = fieldErrors((err as Error).message, units.get(owner)?.unit.fields || [])
+        left[owner] = values
+      }
+    }
+    setEdits(left)
+    setErrs(failed)
+    setSbx(sandbox && !restart)
+    if (edited) {
+      const n = Object.keys(failed).length
+      done.push(
+        n
+          ? `Not saved: ${Object.keys(failed).join(', ')} (see the fields).`
+          : restart
+            ? 'Saved to the config file. Restart to apply.'
+            : sandbox
+              ? 'Applied. Running sandboxes keep their old settings until restarted.'
+              : 'Saved and applied.',
+      )
+      if (shadowed.length) {
+        done.push(`The shell still overrides ${shadowed.join(', ')}.`)
+      }
+    }
     try {
       if (spDraft !== undefined) {
         await api.savePluginConfig('agent-loop', { values: { sessionPlugins: spDraft } })
@@ -1135,8 +1381,36 @@ function ConfigTab({
     </>
   )
 
-  const groups = [...(sections.get(current) || new Map())]
+  const groups = [...(sections.get(current) || new Map<string, Item[]>())]
   const owners = pluginsOf(current)
+  /** One item of a group: a unit's option or a variable. */
+  const item = (it: Item) =>
+    it.kind === 'env' ? (
+      field(it.field)
+    ) : (
+      <OptionField
+        key={`${it.unit.owner}:${it.field.key}`}
+        unit={it.unit}
+        field={it.field}
+        value={optValue(it.unit, it.field)}
+        error={errs[it.unit.owner]?.[it.field.key]}
+        onChange={(v) => setOpt(it.unit, it.field, v)}
+      />
+    )
+  /** Restart running sandbox containers (files kept) so new sandbox options apply. */
+  async function restartSandbox() {
+    try {
+      const r = await api.restartSandbox()
+      setSbx(false)
+      setMsg(
+        r.restarted
+          ? `Restarted ${r.restarted} sandbox(es); each starts again with the new settings on next use.`
+          : 'No sandbox was running; new ones start with the new settings.',
+      )
+    } catch (err) {
+      setMsg((err as Error).message)
+    }
+  }
   return (
     <div className="settings">
       <nav className="settings-nav">
@@ -1147,7 +1421,7 @@ function ConfigTab({
               key={s}
               type="button"
               className={s === current ? 'on' : ''}
-              onClick={() => pick(s)}
+              onClick={() => onSection(s)}
             >
               {s}
               {dirtyIn(s) && <span className="dot" title="Unsaved changes" />}
@@ -1156,24 +1430,59 @@ function ConfigTab({
       </nav>
       <div className="settings-main">
         <h3>{current}</h3>
-        {current === 'Sandbox' && owners.length > 0 && (
+        {owners.length > 0 && (
           <p className="hint">
-            Backend: <code>{owners.join(', ')}</code>
+            From{' '}
+            {owners.map((p, i) => (
+              <span key={p.id}>
+                {i > 0 && ', '}
+                <code>{p.id}</code>
+                {p.status !== 'loaded' && (
+                  <span
+                    className="pbadge off"
+                    title="Its options are saved; they apply once it runs"
+                  >
+                    {p.enabled ? p.status : 'off'}
+                  </span>
+                )}
+              </span>
+            ))}
+            . Under each option: where the config file holds it and the shell variable that
+            overrides it.
           </p>
+        )}
+        {Object.keys(errs[KERNEL] || {}).includes('_') && (
+          <div className="field-err">{errs[KERNEL]?._}</div>
         )}
         {own(extras, current)}
         {current === 'General' && general}
-        {groups.map(([g, fields]) =>
+        {groups.map(([g, items]) =>
           g ? (
             <fieldset key={g} className="envgroup">
               <legend>{g}</legend>
-              {fields.map(field)}
+              {items.map(item)}
             </fieldset>
           ) : (
-            <div key="_">{fields.map(field)}</div>
+            <div key="_">{items.map(item)}</div>
           ),
         )}
-        {msg && <div className="hint">{msg}</div>}
+        {Object.entries(errs)
+          .filter(([owner, e]) => owner !== KERNEL && e._)
+          .map(([owner, e]) => (
+            <div key={owner} className="field-err">
+              {owner}: {e._}
+            </div>
+          ))}
+        {msg && (
+          <div className="hint row gap">
+            {msg}
+            {sbx && data.sandboxRestartable && (
+              <button type="button" className="primary" onClick={restartSandbox}>
+                Restart sandbox
+              </button>
+            )}
+          </div>
+        )}
         <div className="row end gap settings-save">
           {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
           <button
@@ -1182,6 +1491,8 @@ function ConfigTab({
             disabled={!changes}
             onClick={() => {
               setDraft({})
+              setEdits({})
+              setErrs({})
               setLoc({})
               setSpDraft(undefined)
             }}
@@ -1220,6 +1531,23 @@ export default function ConfigEditor({
   const [tab, setTab] = useState(focus ? 'plugins' : 'config')
   const [restarting, setRestarting] = useState(false)
   const [filter, setFilter] = useState('')
+  const [section, setSection] = useState(() => {
+    try {
+      return sessionStorage.getItem('harness.configSection') || 'General'
+    } catch {
+      return 'General'
+    }
+  })
+  /** Show a Config tab section (remembered for this browser tab). */
+  const openSection = (s: string) => {
+    setSection(s)
+    setTab('config')
+    try {
+      sessionStorage.setItem('harness.configSection', s)
+    } catch {
+      // ignore: storage unavailable (private mode); the section is just not remembered
+    }
+  }
 
   /** (Re)load the configuration. */
   const load = () =>
@@ -1233,6 +1561,13 @@ export default function ConfigEditor({
   useEffect(() => {
     load()
   }, [])
+  // asked to show a plugin whose options are in a Config tab section: show that section
+  const focusSection = data?.plugins.find((p) => p.id === focus && p.fields.length)?.section
+  useEffect(() => {
+    if (focusSection) {
+      openSection(focusSection)
+    }
+  }, [focusSection])
 
   /** Restart the kernel, then reload the page (new token, new plugin set). */
   async function restart() {
@@ -1310,7 +1645,8 @@ export default function ConfigEditor({
         {data && tab === 'plugins' && (
           <>
             <p className="hint">
-              Saved in <code>{data.configPath}</code>. Click a plugin to edit its settings.
+              Saved in <code>{data.configPath}</code>. Click a plugin to edit its settings; llm and
+              the sandbox plugins have theirs in the Config tab.
             </p>
             <RuntimeSummary rc={data.runtimeConfig} path={data.configPath} />
             {plugins.map((p) => (
@@ -1321,12 +1657,19 @@ export default function ConfigEditor({
                 onSaved={load}
                 focused={p.id === focus}
                 sandboxRestartable={data.sandboxRestartable}
+                onOpenSection={openSection}
               />
             ))}
           </>
         )}
         {data && tab === 'config' && (
-          <ConfigTab data={data} onSaved={load} extras={llm ? { Provider: llm } : {}} />
+          <ConfigTab
+            data={data}
+            onSaved={load}
+            section={section}
+            onSection={openSection}
+            extras={llm ? { Provider: llm } : {}}
+          />
         )}
       </div>
     </div>

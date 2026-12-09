@@ -44,6 +44,8 @@
  */
 import fs from 'node:fs'
 import { serviceNames } from './deps.ts'
+import { ownVariables } from './options.ts'
+import type { Field } from '../sdk/settings.ts'
 
 /** Capability names and how their value is matched: a glob list, a boolean, or a word list. */
 export const CAPS = Object.freeze({
@@ -85,7 +87,7 @@ export interface CapManifest {
   capabilities?: Record<string, unknown> | undefined
   /** legacy: ["llm", "http:root"] */
   permissions?: string[] | undefined
-  settings?: { env?: Array<{ key: string }> } | undefined
+  settings?: { env?: Array<{ key: string }>; fields?: Field[] } | undefined
   /** raw operator grants (kernel config plugins.grants.<id>) */
   grants?: Record<string, unknown> | undefined
   requires?: unknown
@@ -155,8 +157,8 @@ export function declared(manifest: CapManifest, cap: Cap | string): Declared {
     return true
   }
   if (cap === 'secrets') {
-    // a plugin may always read the variables it asks the user to set (settings.env)
-    const own = (manifest.settings?.env || []).map((f) => f.key)
+    // a plugin may always read the variables it declares (settings.env, its fields' env)
+    const own = ownVariables(manifest)
     if (!c) {
       return own.length ? own : null
     }

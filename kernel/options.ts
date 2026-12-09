@@ -4,11 +4,12 @@
  *
  * Where an option lives:
  * - kernel options (KERNEL_ENV with `path`): at that path, e.g. `server.port` (shell `PORT`);
+ *   kernel options with no shell variable are KERNEL_FILE_OPTIONS (kernel/settings.ts);
  * - a plugin's `settings.fields` entry: `plugins.config.<id>.<key>`, overridden by the shell
  *   variable named in its `env` (e.g. sandbox-podman `memory` ← `SANDBOX_MEMORY`);
- * - a plugin's `settings.env` entry with `path`: `plugins.config.<id>.<path>` (e.g. llm
- *   `providers.azure.key` ← `AZURE_API_KEY`);
- * - a `settings.env` entry without `path`, or any undeclared variable: `env.<NAME>`. These are
+ *   (llm `providers.azure.key` ← `AZURE_API_KEY`); an old-style `settings.env` entry with a
+ *   `path` is read as such a field (normalizeSettings);
+ * - a `settings.env` entry (no `path`), or any undeclared variable: `env.<NAME>`. These are
  *   variables some process must find in its environment (cloud credentials of a process plugin,
  *   HTTPS_PROXY): the kernel exports them unless the shell set them.
  * - shell-only variables (`shellOnly`: HARNESS_HOME, HARNESS_CONFIG, HARNESS_PLUGINS) locate the
@@ -37,7 +38,7 @@ export interface Option {
   field: Field
   /** 'kernel' or the plugin id */
   owner: string
-  /** kernel option, plugin settings field, plugin settings.env entry (path or env:) */
+  /** kernel option, plugin settings field, plugin process variable (settings.env, at env:) */
   kind: 'kernel' | 'field' | 'env'
   /** the file never holds it: only the shell sets it */
   shellOnly: boolean
@@ -47,6 +48,95 @@ export interface Option {
 export interface OptionManifest {
   id: string
   settings?: { fields?: Field[]; env?: Field[] } | undefined
+}
+
+/** The part of a manifest `normalizeSettings` rewrites. */
+export interface SettingsManifest {
+  id: string
+  settings?: { fields?: Field[]; env?: Field[]; [k: string]: unknown } | undefined
+}
+
+/**
+ * Rewrite a manifest's `settings.env` entries that have a `path` as `settings.fields` entries
+ * (key = the path, `env` = the variable): an option with a place in the plugin's config is a
+ * field, whatever the manifest called it. Older manifests still load, with a warning. What stays
+ * in `settings.env` are process variables (no place in the config: `env.<NAME>`).
+ */
+export function normalizeSettings<M extends SettingsManifest>(
+  m: M,
+  warn: (s: string) => void = () => {},
+): M {
+  const env = m.settings?.env
+  if (!Array.isArray(env) || !env.some((f) => typeof f?.['path'] === 'string' && f['path'])) {
+    return m
+  }
+  const placed = env.filter((f) => typeof f?.['path'] === 'string' && f['path'])
+  warn(
+    `plugin "${m.id}": settings.env entries with a path are deprecated; declare them as settings.fields with "env" (${placed.map((f) => f.key).join(', ')})`,
+  )
+  const fields = [...(m.settings?.fields || [])]
+  for (const f of placed) {
+    const { path: where, ...rest } = f
+    fields.push({ ...rest, key: where as string, env: f.key })
+  }
+  return {
+    ...m,
+    settings: { ...m.settings, fields, env: env.filter((f) => !placed.includes(f)) },
+  }
+}
+
+/**
+ * Give each shell variable one owner: the kernel first, then plugins in the order given, fields
+ * before `settings.env`. A later claim (a field's `env`, a `settings.env` key), in another plugin
+ * or the same one, is dropped with a warning, so one variable never overrides two options. Returns the manifests with the dropped claims removed.
+ */
+export function claimShellNames<M extends SettingsManifest>(
+  manifests: M[],
+  warn: (s: string) => void = () => {},
+): M[] {
+  const owner = new Map<string, string>(KERNEL_ENV.map((f) => [f.key, 'the kernel']))
+  return manifests.map((m) => {
+    if (!m.settings) {
+      return m
+    }
+    /** Keep the claim when the name is free. */
+    const take = (name: string, what: string) => {
+      const o = owner.get(name)
+      if (o) {
+        warn(`plugin "${m.id}": ${what} claims ${name}, already used by ${o}; ignored`)
+        return false
+      }
+      owner.set(name, `${m.id} (${what})`)
+      return true
+    }
+    const fields = (m.settings.fields || []).map((f) => {
+      const name = f['env']
+      if (typeof name !== 'string' || !name || take(name, `field ${f.key}`)) {
+        return f
+      }
+      const copy: Field = { ...f }
+      delete copy['env']
+      return copy
+    })
+    const env = (m.settings.env || []).filter((f) => take(f.key, 'settings.env'))
+    return { ...m, settings: { ...m.settings, fields, env } }
+  })
+}
+
+/**
+ * Variables a plugin may read with `k.env` without declaring them as secrets: its process
+ * variables (`settings.env`) and the shell variables of its own fields.
+ */
+export function ownVariables(m: {
+  settings?: { fields?: Field[]; env?: Array<{ key: string }> } | undefined
+}): string[] {
+  const out = (m.settings?.env || []).map((f) => f.key)
+  for (const f of m.settings?.fields || []) {
+    if (typeof f['env'] === 'string' && f['env']) {
+      out.push(f['env'] as string)
+    }
+  }
+  return out
 }
 
 /** Names the kernel exported from the config file (so they do not count as "set in the shell"). */
@@ -72,7 +162,8 @@ export function optionsOf(manifests: Iterable<OptionManifest>): Option[] {
       shellOnly,
     })
   }
-  for (const m of manifests) {
+  for (const raw of manifests) {
+    const m = normalizeSettings(raw)
     const base = ['plugins', 'config', m.id]
     for (const f of m.settings?.fields || []) {
       if (typeof f['env'] === 'string' && f['env']) {
@@ -87,10 +178,9 @@ export function optionsOf(manifests: Iterable<OptionManifest>): Option[] {
       }
     }
     for (const f of m.settings?.env || []) {
-      const p = typeof f['path'] === 'string' && f['path'] ? split(f['path'] as string) : null
       out.push({
         name: f.key,
-        path: p ? [...base, ...p] : ['env', f.key],
+        path: ['env', f.key],
         field: f,
         owner: m.id,
         kind: 'env',
@@ -286,6 +376,42 @@ export function withShell(
   return { config: out, overridden, errors }
 }
 
+/** A field's shell override as the editor shows it. */
+export interface ShellView {
+  /** the variable */
+  name: string
+  /** its value as the shell gave it (masked for secrets) */
+  value: string
+  /** why the value is ignored (it does not parse for the field) */
+  error?: string
+}
+
+/**
+ * The shell overrides of a list of fields (`env` = the variable), keyed by field key: what the
+ * Config tab shows next to a locked field. Values that do not parse are listed with `error`
+ * (the file's value stays in effect).
+ */
+export function shellViews(fields: Field[]): Record<string, ShellView> {
+  const out: Record<string, ShellView> = {}
+  for (const f of fields) {
+    const name = f['env']
+    if (typeof name !== 'string' || !name) {
+      continue
+    }
+    const raw = shellValue(name)
+    if (raw === undefined) {
+      continue
+    }
+    const r = parseShell(f, raw)
+    out[f.key] = {
+      name,
+      value: f.type === 'secret' ? mask(raw) : raw,
+      ...('error' in r ? { error: r.error } : {}),
+    }
+  }
+  return out
+}
+
 /** Where an option's value comes from, and what it is (secrets masked). */
 export interface OptionState {
   source: 'shell' | 'file' | 'default' | 'unset'
@@ -374,11 +500,7 @@ export function unmaskSecrets(
 
 /** Keys (inside the plugin's config) of its secret-typed fields and env entries. */
 function secretKeys(m: OptionManifest): string[] {
-  const keys = (m.settings?.fields || []).filter((f) => f.type === 'secret').map((f) => f.key)
-  for (const f of m.settings?.env || []) {
-    if (f.type === 'secret' && typeof f['path'] === 'string') {
-      keys.push(f['path'] as string)
-    }
-  }
-  return keys
+  return (normalizeSettings(m).settings?.fields || [])
+    .filter((f) => f.type === 'secret')
+    .map((f) => f.key)
 }

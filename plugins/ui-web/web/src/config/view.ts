@@ -11,8 +11,8 @@ import type { Field } from '../../../../../sdk/settings.ts'
 export type { Field }
 
 /**
- * An option the Config tab shows, by its shell variable name (`key`): the kernel's and plugins'
- * `settings.env`. `path` is where the config file holds it (null: shell only).
+ * A variable the Config tab shows by name (`key`): a plugin's process variable (`settings.env`,
+ * held at `env.<key>`) or a shell-only kernel variable (`path` null).
  */
 export interface EnvField extends Field {
   plugin: string
@@ -87,8 +87,29 @@ export interface PluginView {
   config: Record<string, unknown>
   /** keys of its config the shell overrides -> the variable */
   shell?: Record<string, string>
+  /** the same with the shell's value (secrets masked); `error`: the value is ignored */
+  shellValues?: Record<string, ShellView>
+  /** the Config tab section that shows all its options (null: this card shows them) */
+  section?: string | null
+  /** order among the plugins of one section (lower first) */
+  sectionOrder?: number
   /** the values in effect, if the plugin reports them */
   effective: Record<string, unknown> | null
+}
+
+/** A shell override of a field: the variable, its value (masked secrets), why it is ignored. */
+export interface ShellView {
+  name: string
+  value: string
+  error?: string
+}
+
+/** The kernel's options with a place in the file, keyed by their path (PUT /config/kernel). */
+export interface KernelView {
+  fields: Field[]
+  config: Record<string, unknown>
+  shell: Record<string, string>
+  shellValues: Record<string, ShellView>
 }
 
 /** An option's value and where it comes from (secrets are masked): shell > file > default. */
@@ -125,7 +146,9 @@ export interface ConfigView {
     runtime: Record<string, string>
     confine: { mode?: string }
   }
+  kernel: KernelView
   plugins: PluginView[]
+  /** process variables (`env:`) and the shell-only kernel variables */
   envFields: EnvField[]
   env: Record<string, EnvState>
 }

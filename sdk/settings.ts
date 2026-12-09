@@ -9,7 +9,7 @@
  *   const cpus: Field = { key: 'cpus', type: 'number', min: 0.5, apply: 'sandbox' }
  */
 
-/** A settings field (from a plugin manifest's `settings.fields` or `settings.env`). */
+/** A settings field (a plugin manifest's `settings.fields` / `settings.env`, a kernel option). */
 export interface Field {
   /** may be a dot path ("limits.judge") */
   key: string
@@ -30,7 +30,14 @@ export interface Field {
   required?: boolean
   /** it picks programs to run: the API refuses to write it (edit the file by hand) */
   handEdit?: boolean
+  /** the group (a box) it is shown in, within its Config tab section or plugin card */
   group?: string
+  /** the shell variable that overrides it (the kernel applies it; default < file < shell) */
+  env?: string
+  /** the shell variable is in other units: its number is multiplied by this (minutes: 60000) */
+  envScale?: number
+  /** kernel options only: the Config tab section (a plugin names one in `settings.section`) */
+  section?: string
   /** how a saved value takes effect; none = after a restart */
   apply?: 'live' | 'sandbox'
   [k: string]: unknown

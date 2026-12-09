@@ -400,6 +400,10 @@ export const savePluginConfig = (
   body: { values: Record<string, unknown> } | { config: Record<string, unknown> },
 ) => post(`/api/config/plugins/${id}`, body, 'PUT')
 
+/** Save kernel options by their path in the config file: `{values: {'server.port': 8788}}`. */
+export const saveKernel = (body: { values: Record<string, unknown> }) =>
+  post('/api/config/kernel', body, 'PUT')
+
 /**
  * Approve, deny or revoke folders a plugin asks for:
  * `{approve: [{path, mode?}], deny: [{path}], revoke: [path] | 'all'}`. A denial mounts nothing; it
@@ -431,8 +435,8 @@ export const planPluginEnabled = (id: string, enabled: boolean): Promise<any> =>
   fetch(`/api/config/plan?id=${encodeURIComponent(id)}&enabled=${enabled}`).then(json)
 
 /**
- * Set or remove options by variable name: `{set: {KEY: value}, unset: [KEY]}`. Each is written
- * where the config file holds it (`server.port`, `plugins.config.llm.providers.azure.key`, `env.KEY`).
+ * Set or remove variables by name: `{set: {KEY: value}, unset: [KEY]}`. The Config tab uses it for
+ * process variables (`env.KEY`); a name that is an option is written where the file holds it.
  */
 export const saveEnv = (body: { set?: Record<string, string>; unset?: string[] }) =>
   post('/api/config/env', body, 'PUT')

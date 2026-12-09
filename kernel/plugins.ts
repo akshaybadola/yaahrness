@@ -33,7 +33,13 @@ import { mergeCaps } from './caps.ts'
 import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
 import { describeError } from './errors.ts'
 import { redact } from './logger.ts'
-import { applyConfigEnv, optionsOf, withShell } from './options.ts'
+import {
+  applyConfigEnv,
+  claimShellNames,
+  normalizeSettings,
+  optionsOf,
+  withShell,
+} from './options.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The kernel object (kernel/index.js, still JS): orchestration code here touches most of it. */
@@ -206,6 +212,15 @@ export function discover(
         found.set(`!${e.name}`, { id: e.name, error: `${mf}: ${msg}` })
       }
     }
+  }
+  // an option with a place in a plugin's config is a field; one shell variable, one option
+  const ok = [...found.values()].filter((m): m is Manifest => !('error' in m))
+  const fixed = claimShellNames(
+    ok.map((m) => normalizeSettings(m, (s) => log?.warn(s))),
+    (s) => log?.warn(s),
+  )
+  for (const m of fixed) {
+    found.set(m.id, m)
   }
   return found
 }
