@@ -117,7 +117,7 @@ test('every core event kind used by the kernel and agent-loop is documented in E
   const ev = fs.readFileSync(path.join(REPO, 'docs/EVENTS.md'), 'utf8')
   const src = [
     'kernel/tools.ts',
-    'kernel/index.js',
+    'kernel/index.ts',
     'kernel/routes.js',
     'plugins/agent-loop/index.js',
   ]

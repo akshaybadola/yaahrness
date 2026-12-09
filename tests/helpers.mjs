@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
-import { createKernel } from '../kernel/index.js'
+import { createKernel } from '../kernel/index.ts'
 
 /** Project root. */
 export const REPO = process.env.REPO || process.cwd()

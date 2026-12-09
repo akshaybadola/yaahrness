@@ -10,7 +10,7 @@
  */
 import path from 'node:path'
 import fs from 'node:fs'
-import { createKernel } from './index.js'
+import { createKernel } from './index.ts'
 import { applyEnvFile, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
 import { readConfig } from './configfile.ts'

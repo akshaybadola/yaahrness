@@ -79,7 +79,7 @@ The kernel is 3,333 lines of Node in `kernel/`. It does five things and nothing 
 | Module | Lines | Role |
 | --- | --- | --- |
 | `routes.js` | 609 | Core HTTP routes: sessions, events, stream, approvals, blobs, contributions, config |
-| `index.js` | 490 | Kernel object, the `k` API given to plugins, start/stop, crash recovery |
+| `index.ts` | 490 | Kernel object, the `k` API given to plugins, start/stop, crash recovery |
 | `log.ts` | 381 | `SessionStore` (sessions, forks, append with fsync), `Blobs` |
 | `settings.js` | 354 | Settings field schemas, validation, `harness.env`, atomic config writes |
 | `tools.ts` | 303 | Tool registry and dispatcher: validation, policy chain, approvals, truncation into blobs |
