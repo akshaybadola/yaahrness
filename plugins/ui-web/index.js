@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sendJson } from '../../kernel/util.js'
+import { sendJson } from '../../kernel/util.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DIST = path.resolve(HERE, '../../dist')

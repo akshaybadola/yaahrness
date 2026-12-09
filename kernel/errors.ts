@@ -11,7 +11,7 @@
  */
 
 /** Hints by error code (or name). */
-const HINTS = {
+const HINTS: Record<string, string> = {
   UND_ERR_CONNECT_TIMEOUT:
     'no TCP/TLS connection within the connect timeout: slow or blocked network, wrong endpoint, or a proxy is needed. Raise llm.connectTimeoutMs or set HTTPS_PROXY.',
   UND_ERR_HEADERS_TIMEOUT:
@@ -49,23 +49,33 @@ const FIELDS = ['code', 'errno', 'syscall', 'address', 'port', 'hostname', 'host
 
 /**
  * Describe an error and its causes.
- *
- * @param {any} e
- * @returns {{message: string, text: string, chain: object[], hint: string|null, code: string|null}}
- *   `message`: one line (top message plus the deepest cause); `text`: multi-line with every cause,
- *   details and the hint; `chain`: the causes as objects (for logs/events).
  */
-export function describeError(e) {
-  const chain = []
-  const seen = new Set()
-  let cur = e
+export interface ErrorItem {
+  name: string
+  message: string
+  code?: string
+  [k: string]: unknown
+}
+
+export interface Described {
+  message: string
+  text: string
+  chain: ErrorItem[]
+  hint: string | null
+  code: string | null
+}
+
+export function describeError(e: unknown): Described {
+  const chain: ErrorItem[] = []
+  const seen = new Set<unknown>()
+  let cur: any = e
   while (cur && !seen.has(cur) && chain.length < 8) {
     seen.add(cur)
     if (typeof cur !== 'object') {
       chain.push({ name: 'Error', message: String(cur) })
       break
     }
-    const item = { name: cur.name || 'Error', message: String(cur.message ?? cur) }
+    const item: ErrorItem = { name: cur.name || 'Error', message: String(cur.message ?? cur) }
     for (const f of FIELDS) {
       if (cur[f] !== undefined && cur[f] !== null && cur[f] !== '') {
         item[f] = cur[f]
@@ -77,16 +87,16 @@ export function describeError(e) {
   }
   const code = [...chain].reverse().find((c) => c.code)?.code || null
   const named = [...chain].reverse().find((c) => HINTS[c.name])?.name
-  const hint = HINTS[code] || (named ? HINTS[named] : null)
+  const hint = (code ? HINTS[code] : undefined) || (named ? HINTS[named] : undefined) || null
   /** One cause as a line: name, message, code and system details. */
-  const detail = (c) => {
+  const detail = (c: ErrorItem) => {
     const extra = FIELDS.filter((f) => f !== 'code' && c[f] !== undefined).map(
       (f) => `${f}=${c[f]}`,
     )
     return `${c.name}: ${c.message}${c.code ? ` [${c.code}]` : ''}${extra.length ? ` (${extra.join(', ')})` : ''}`
   }
   const top = chain[0] || { name: 'Error', message: String(e) }
-  const deepest = chain.at(-1)
+  const deepest = chain[chain.length - 1] ?? top
   const message =
     chain.length > 1 && deepest.message !== top.message
       ? `${top.message}: ${deepest.message}${code ? ` [${code}]` : ''}`
@@ -102,15 +112,14 @@ export function describeError(e) {
  * Wrap an error with context while keeping the original as `cause`.
  *
  * Example: throw wrapError(e, `POST ${url} (model gpt-x)`)
- *
- * @param {any} e
- * @param {string} context
- * @returns {Error}
  */
-export function wrapError(e, context) {
+export function wrapError(e: unknown, context: string): Error & { code: string | null; status?: unknown } {
   const d = describeError(e)
-  const err = new Error(`${context}: ${d.message}${d.hint ? ` — ${d.hint}` : ''}`, { cause: e })
+  const err = new Error(`${context}: ${d.message}${d.hint ? ` — ${d.hint}` : ''}`, { cause: e }) as Error & {
+    code: string | null
+    status?: unknown
+  }
   err.code = d.code
-  err.status = e?.status
+  err.status = (e as { status?: unknown })?.status
   return err
 }

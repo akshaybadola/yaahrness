@@ -1,6 +1,6 @@
 /**
  * The kernel's logger: levelled, timestamped lines with a scope (kernel, a plugin id, host:<group>),
- * optional key=value fields and full error descriptions (kernel/errors.js). Lines go to the console
+ * optional key=value fields and full error descriptions (kernel/errors.ts). Lines go to the console
  * (stdout by default), to `<home>/logs/harness.log` (rotated at 10 MB, 3 kept) and to an in-memory
  * ring served by `GET /api/logs`, all at the normal level. Every record at the detail level (default
  * `debug`) also goes to `<home>/logs/kernel.log`: start-up, plugin loading, registrations, configs,
@@ -31,7 +31,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import util from 'node:util'
-import { describeError } from './errors.js'
+import { describeError } from './errors.ts'
 
 export const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 }
 const MAX_BYTES = 10 * 1024 * 1024

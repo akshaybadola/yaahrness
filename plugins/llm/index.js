@@ -22,8 +22,8 @@ import {
   upstream,
 } from './provider.js'
 // import { anthropicToOpenAI, missing, REQUIRED, status, upstream } from './provider.js'
-import { env, sendJson } from '../../kernel/util.js'
-import { describeError, wrapError } from '../../kernel/errors.js'
+import { env, sendJson } from '../../kernel/util.ts'
+import { describeError, wrapError } from '../../kernel/errors.ts'
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch } from 'undici'
 
 /**

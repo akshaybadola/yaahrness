@@ -11,7 +11,7 @@
 import { pathToFileURL } from 'node:url'
 import { Peer } from '../rpc.ts'
 import { remoteK } from './remote-k.js'
-import { describeError } from '../errors.js'
+import { describeError } from '../errors.ts'
 
 /** Per-plugin host bookkeeping: running tool calls and stop callbacks. */
 const plugins = new Map()

@@ -12,7 +12,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createKernel } from './index.js'
 import { applyEnvFile, resolveLocations } from './settings.ts'
-import { env } from './util.js'
+import { env } from './util.ts'
 import { readConfig } from './configfile.js'
 import { createAuth } from './auth.ts'
 

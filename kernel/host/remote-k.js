@@ -22,7 +22,7 @@
  */
 import { PassThrough, Writable } from 'node:stream'
 import fs from 'node:fs'
-import { describeError } from '../errors.js'
+import { describeError } from '../errors.ts'
 
 /**
  * Build a remote `k`.

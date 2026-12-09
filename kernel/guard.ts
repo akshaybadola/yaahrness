@@ -8,7 +8,7 @@
  *   checkRequest(req)              // { ok: true }  or  { ok: false, reason: '...' }
  */
 import type { IncomingMessage } from 'node:http'
-import { env } from './util.js'
+import { env } from './util.ts'
 
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i
 

@@ -15,7 +15,7 @@
  */
 import crypto from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { readJson, sendJson } from './util.js'
+import { readJson, sendJson } from './util.ts'
 import type { Peer } from './rpc.ts'
 import type { BlobWriter } from './log.ts'
 import type { CapManifest } from './caps.ts'

@@ -10,7 +10,7 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { fail } from '../../kernel/util.js'
+import { fail } from '../../kernel/util.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const RUNTIMES = JSON.parse(fs.readFileSync(path.join(HERE, 'runtimes.json'), 'utf8'))

@@ -23,7 +23,7 @@
  */
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { env } from '../../kernel/util.js'
+import { env } from '../../kernel/util.ts'
 
 /**
  * Connection details come from the shell environment that launches the server. They are used only

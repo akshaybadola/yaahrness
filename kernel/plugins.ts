@@ -25,13 +25,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { newRecord } from './router.js'
+import { newRecord } from './router.ts'
 import { startProcessPlugin } from './procplugin.js'
-import { env } from './util.js'
+import { env } from './util.ts'
 import { depGraph, serviceNames } from './deps.js'
 import { mergeCaps } from './caps.ts'
 import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
-import { describeError } from './errors.js'
+import { describeError } from './errors.ts'
 import { redact } from './logger.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

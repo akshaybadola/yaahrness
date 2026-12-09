@@ -9,8 +9,8 @@
  *   const result = await tools.dispatch(sessionId, { id: 'c1', name: 'echo', args: { text: 'hi' } })
  *   // result = { call_id: 'c1', ok: true, content: 'hi', duration_ms: 1 }
  */
-import { validateArgs } from './util.js'
-import { describeError } from './errors.js'
+import { validateArgs } from './util.ts'
+import { describeError } from './errors.ts'
 import type {
   ApprovalDecision,
   Decision,

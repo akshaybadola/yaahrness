@@ -5,7 +5,7 @@
  * build time, it does not stop a determined plugin).
  *
  * Lint rules (warnings; `--strict` makes them errors):
- *   env   `process.env` or `env` from kernel/util.js        needs capabilities.secrets
+ *   env   `process.env` or `env` from kernel/util.ts        needs capabilities.secrets
  *   exec  node:child_process / node:worker_threads           needs capabilities.exec
  *   net   node:net|http|https|tls|dgram|http2, fetch(       needs capabilities.net
  *
@@ -76,7 +76,7 @@ async function lint(m) {
   const envFiles = src.filter(
     ([, t]) =>
       /process\.env/.test(t) ||
-      /import\s*{[^}]*\benv\b[^}]*}\s*from\s*['"][./]*kernel\/util\.js/.test(t),
+      /import\s*{[^}]*\benv\b[^}]*}\s*from\s*['"][./]*kernel\/util\.[jt]s/.test(t),
   )
   if (envFiles.length && !(caps.secrets || []).length) {
     found.push({

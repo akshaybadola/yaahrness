@@ -12,7 +12,7 @@ import net from 'node:net'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { describeError, wrapError } from '../kernel/errors.js'
+import { describeError, wrapError } from '../kernel/errors.ts'
 import { createLogger } from '../kernel/logger.js'
 import { boot } from './helpers.mjs'
 

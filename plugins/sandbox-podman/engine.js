@@ -23,7 +23,7 @@ import { StringDecoder } from 'node:string_decoder'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { num } from '../../kernel/util.js'
+import { num } from '../../kernel/util.ts'
 import { applyFirewall, proxyAddrFromHosts } from './firewall.js'
 
 /** File extension -> MIME type for files the sandbox wrote. */

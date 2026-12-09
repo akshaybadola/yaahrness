@@ -19,8 +19,8 @@ export const estTokens = (x) =>
   Math.ceil((typeof x === 'string' ? x : JSON.stringify(x ?? '')).length / 3.5)
 /** The agent loop's own tools (offered depending on config, never switched off per session). */
 const OWN_TOOLS = ['read_result', 'load_tools']
-import { fail, sendJson } from '../../kernel/util.js'
-import { describeError } from '../../kernel/errors.js'
+import { fail, sendJson } from '../../kernel/util.ts'
+import { describeError } from '../../kernel/errors.ts'
 
 /** Maximum model/tool round trips per run (a safety net against endless loops). */
 /** Default limit of tool steps per run (config `maxSteps`). */

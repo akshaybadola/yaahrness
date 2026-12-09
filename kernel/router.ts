@@ -10,13 +10,33 @@
 /**
  * Create an empty record of what one plugin uses/registers (shown by GET /hello and checked
  * against each plugin's README by the docs test).
- *
- * @returns {{tools: string[], routes: string[], provides: string[], uses: string[], subscribes: string[],
- *   emits: string[], policies: string[], context: string[], contributes: string[], lifecycle: string[],
- *   userEvents: string[],
- *   logKinds: string[]}}
  */
-export function newRecord() {
+export interface UsageRecord {
+  tools: string[]
+  routes: string[]
+  provides: string[]
+  uses: string[]
+  subscribes: string[]
+  emits: string[]
+  policies: string[]
+  context: string[]
+  contributes: string[]
+  lifecycle: string[]
+  logKinds: string[]
+  userEvents: string[]
+}
+
+export interface Route {
+  method: string
+  re: RegExp
+  keys: string[]
+  handler: (...args: any[]) => unknown
+  auth: string | undefined
+  plugin: string
+  pattern: string
+}
+
+export function newRecord(): UsageRecord {
   return {
     tools: [],
     routes: [],
@@ -35,20 +55,18 @@ export function newRecord() {
 
 /**
  * Turn a pattern like `/sessions/:id` into a matcher.
- *
- * @param {string} method  HTTP method
- * @param {string} pattern  path with `:name` parameters
- * @param {Function} handler  `(req, res, ctx) => any`
- * @param {'none'|'token'|'query'} [auth]  default: token for every method
- * @param {string} [plugin]  owner, for diagnostics
- * @returns {{method: string, re: RegExp, keys: string[], handler: Function, auth: string|undefined,
- *   plugin: string, pattern: string}}
  */
-export function compileRoute(method, pattern, handler, auth, plugin = 'kernel') {
-  const keys = []
+export function compileRoute(
+  method: string,
+  pattern: string,
+  handler: (...args: any[]) => unknown,
+  auth?: string,
+  plugin: string = 'kernel',
+): Route {
+  const keys: string[] = []
   const source = pattern
     .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/:([A-Za-z_]+)/g, (_match, key) => {
+    .replace(/:([A-Za-z_]+)/g, (_match: string, key: string) => {
       keys.push(key)
       return '([^/]+)'
     })
