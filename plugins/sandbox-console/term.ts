@@ -90,6 +90,7 @@ export class Ring {
     this.chunks = []
     this.size = 0
   }
+  /** Add output, dropping the oldest chunks past `max` characters (the newest always stays). */
   push(c: Chunk): void {
     this.chunks.push(c)
     this.size += c.data.length
@@ -123,6 +124,7 @@ export class InputOrder {
   gapMs: number
   now: () => number
   since: number | null
+  /** `gapMs`: how long early batches wait for a missing one; `now` for tests. */
   constructor(gapMs = 2000, now: () => number = Date.now) {
     this.next = 1
     this.held = new Map()
@@ -353,6 +355,7 @@ export class Term {
     return ready.length
   }
 
+  /** Resize the terminal (nothing once it has exited). */
   async resize(cols: number, rows: number): Promise<void> {
     if (!this.exited) {
       await this.handle.resize(cols, rows)
@@ -402,6 +405,7 @@ export class Term {
     }
   }
 
+  /** The process exited: flush pending output and the log, tell the page once. */
   onExit(code: number | null): void {
     if (this.exited) {
       return

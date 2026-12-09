@@ -119,9 +119,6 @@ function assertCap(cap: string): asserts cap is Cap {
 
 /**
  * Compile a glob ("*" matches any run of characters) into a RegExp.
- *
- * @param {string} g
- * @returns {RegExp}
  */
 export function globRe(g: string): RegExp {
   const esc = String(g)
@@ -132,10 +129,6 @@ export function globRe(g: string): RegExp {
 
 /**
  * Does `value` match any glob in `list`?
- *
- * @param {string[]} list
- * @param {string} value
- * @returns {boolean}
  */
 export const matchAny = (list: readonly string[] | null | undefined, value: unknown): boolean =>
   (list || []).some((g) => globRe(g).test(String(value)))
@@ -143,9 +136,7 @@ export const matchAny = (list: readonly string[] | null | undefined, value: unkn
 /**
  * The declared value of one capability, normalised from a manifest (null: nothing declared).
  *
- * @param {object} manifest
- * @param {string} cap  a key of CAPS
- * @returns {string[]|boolean|null}
+ * @param cap  a key of CAPS
  */
 export function declared(manifest: CapManifest, cap: Cap | string): Declared {
   const perms = manifest.permissions || []
@@ -188,17 +179,14 @@ export function declared(manifest: CapManifest, cap: Cap | string): Declared {
   return Array.isArray(v) ? v.map(String) : []
 }
 
+type CapTree = Record<string, unknown>
+
 /**
  * Merge operator grants (kernel config `plugins.grants.<id>`, same shape as `capabilities`) into a
  * declaration: lists are united, booleans or-ed. Returns a new object.
  *
  * Example: mergeCaps({net: ['api.x.com']}, {net: ['127.0.0.1']})  // {net: ['api.x.com', '127.0.0.1']}
- *
- * @param {object|undefined} base
- * @param {object|undefined} grant
- * @returns {object|undefined}
  */
-type CapTree = Record<string, unknown>
 export function mergeCaps(
   base: CapTree | undefined,
   grant: CapTree | undefined,
@@ -240,8 +228,6 @@ export class Capabilities {
   readonly records = new Map<string, UsageRecord>()
 
   /**
-   * @param {{undeclared?: 'warn'|'allow'|'deny', mode?: 'enforce'|'warn'}} [cfg]
-   * @param {(line: string) => void} [log]
    * @throws {Error} on an unknown `undeclared` or `mode` value (a typo must not loosen the checks)
    */
   constructor(
@@ -267,11 +253,7 @@ export class Capabilities {
    * `mode` say; `literal` refuses globs; a plugin outside the kernel process (`inproc` false) also
    * needs the entry in its operator grants (`manifest.grants`). Records the use; throws when denied.
    *
-   * @param {string} id
-   * @param {object} manifest  (operator grants merged into `capabilities`, raw ones in `grants`)
-   * @param {string} cap
-   * @param {string} value
-   * @param {{inproc?: boolean, literal?: boolean}} [opts]
+   * @param manifest  (operator grants merged into `capabilities`, raw ones in `grants`)
    * @throws {Error}
    */
   strict(
@@ -318,10 +300,7 @@ export class Capabilities {
   /**
    * Is the use allowed by the declaration (ignoring mode)?
    *
-   * @param {object} manifest
-   * @param {string} cap
-   * @param {string} [value]
-   * @returns {boolean|null}  null: the plugin declares no capabilities
+   * @returns null: the plugin declares no capabilities
    */
   allows(manifest: CapManifest, cap: string, value?: string): boolean | null {
     assertCap(cap)
@@ -348,10 +327,9 @@ export class Capabilities {
   /**
    * Check one use and record it. Throws when the use is not declared and the policy denies it.
    *
-   * @param {string} id  plugin id
-   * @param {object} manifest
-   * @param {string} cap  a key of CAPS
-   * @param {string} [value]  the thing used (event kind, tool name, env name, host...)
+   * @param id  plugin id
+   * @param cap  a key of CAPS
+   * @param value  the thing used (event kind, tool name, env name, host...)
    * @throws {Error} `capability "<cap>" (<value>) not declared by <id>`
    */
   gate(id: string, manifest: CapManifest, cap: string, value: string = ''): void {
@@ -401,10 +379,6 @@ export class Capabilities {
 
   /**
    * Declared vs used for one plugin.
-   *
-   * @param {string} id
-   * @param {object} manifest
-   * @returns {{declared: object|null, used: object, denied: object[], unused: object, policy: string}}
    */
   report(id: string, manifest: CapManifest) {
     const r = this.rec(id)

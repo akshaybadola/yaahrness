@@ -173,6 +173,7 @@ export default {
      * Approval mode of a tool owner.
      */
     const ignored = new Set<string>() // owners whose self-reported allow_all was ignored (logged once)
+    /** The approval mode guard applies to an owner's tools (operator config loosens; self-reports only tighten). */
     function modeOf(
       owner: string,
       settingsOf?: PolicyInput['settingsOf'],

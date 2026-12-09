@@ -8,6 +8,10 @@
  * Branded ids: a plain `string` does not convert to `SessionId` without going through a function
  * that checks it (the `as` casts live in the kernel, next to the check). That is what stops a
  * chat id ending up where a console session id belongs.
+ *
+ * Example:
+ *   import type { PluginApi } from '../../sdk/types.ts'
+ *   export default { setup(k: PluginApi<{ timeoutS: number }>) { k.config.timeoutS } }
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'

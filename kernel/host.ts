@@ -18,10 +18,8 @@ import { env } from './util.ts'
 import { readConfig } from './configfile.ts'
 import { createAuth } from './auth.ts'
 
-/**
- * Create the host and start the first kernel.
- */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** The host: the running kernel, restarts, the request handler and the sign-in. */
 export interface Host {
   auth: ReturnType<typeof createAuth>
   ports: Set<number>
@@ -40,6 +38,9 @@ export interface Host {
   [k: string]: any
 }
 
+/**
+ * Create the host and start the first kernel.
+ */
 export async function createHost({
   root = process.cwd(),
   home,

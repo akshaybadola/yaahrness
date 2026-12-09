@@ -125,6 +125,7 @@ export default function Requests({ activeId, hidden = false, ready = true, onOpe
         timer.current = setTimeout(loadApprovals, 150)
       }
     })
+    /** The window came back into focus: reload approvals and folder requests. */
     const onFocus = () => {
       loadApprovals()
       loadFolders()

@@ -7,6 +7,9 @@
  *   sd_echo {text}   -> the same text, read back from the process's stdout
  *   sd_stop {}       -> kills the process; returns its exit code
  *   sd_blob {text}   -> {blob, back}: stored and read back through k.log.blobs
+ *
+ * Example (tests/remote-spawn.test.mjs):
+ *   await b.kernel.tools.dispatch(s, { id: 'c1', name: 'sd_echo', args: { text: 'hi' } })
  */
 export default {
   /**

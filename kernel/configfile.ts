@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
 
+/** Is this a YAML config file (by its extension)? */
 const isYaml = (file: string): boolean => /\.ya?ml$/i.test(file)
 
 /**

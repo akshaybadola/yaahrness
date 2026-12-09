@@ -6,6 +6,11 @@
  * nothing from the server-side `types.ts`. A ui module imports it with
  * `import type { MountCtx, UiApi } from '../../../sdk/ui.ts'` (erased when the kernel strips the
  * module for the browser).
+ *
+ * Example:
+ *   export const mount: MountFn<PanelCtx> = (host, { api }) => {
+ *     host.textContent = api.session ?? 'no chat'
+ *   }
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- event payloads and props are whatever the

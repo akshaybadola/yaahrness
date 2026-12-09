@@ -213,7 +213,19 @@ function undocumentedFunctions(file) {
  * @returns {string[]} "path:line" entries
  */
 function crowdedLines(file) {
-  const { ast } = parse(file)
+  const { ast, text } = parse(file)
+  /** Line where a statement's code ends; a closing `;` on the next line (prettier's guard) is not code. */
+  const codeEnd = (stmt) => {
+    let i = stmt.end - 1
+    if (text[i] !== ';') {
+      return stmt.loc.end.line
+    }
+    i--
+    while (i > stmt.start && /\s/.test(text[i])) {
+      i--
+    }
+    return text.slice(0, i + 1).split('\n').length
+  }
   const rel = path.relative(REPO, file)
   const found = []
   walk(ast, (node) => {
@@ -222,10 +234,14 @@ function crowdedLines(file) {
     }
     let lastLine = -1
     for (const stmt of node.body) {
+      // a lone `;` is prettier's guard before a line starting with `(` or `[` (no semicolons)
+      if (stmt.type === 'EmptyStatement') {
+        continue
+      }
       if (stmt.loc.start.line === lastLine) {
         found.push(`${rel}:${stmt.loc.start.line}`)
       }
-      lastLine = stmt.loc.end.line
+      lastLine = codeEnd(stmt)
     }
   })
   return found

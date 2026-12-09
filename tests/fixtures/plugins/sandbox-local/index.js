@@ -102,19 +102,25 @@ export default {
         let line = ''
         const out = (d) => setImmediate(() => dataFns.forEach((fn) => fn(d)))
         const exit = (code) => {
-          if (exited) return
+          if (exited) {
+            return
+          }
           exited = { code }
           ptyLog.open -= 1
           setImmediate(() => exitFns.forEach((fn) => fn(code)))
         }
         return {
           write: (d) => {
-            if (exited) return
+            if (exited) {
+              return
+            }
             ptyLog.writes.push(d)
             out(d)
             line += d
             const i = line.indexOf('\r')
-            if (i < 0) return
+            if (i < 0) {
+              return
+            }
             const cmd = line.slice(0, i).trim()
             line = line.slice(i + 1)
             let m

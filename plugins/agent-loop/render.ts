@@ -176,6 +176,7 @@ export function render(
   }
   /** What the model sees of one result: the content, or a stub when its call is hidden. */
   const mask = maskUpto
+  /** A tool result as the model sees it: masked when old and long, else with a read hint. */
   const shown = (e: Ev, c: Call, r: Result) =>
     e.seq <= mask && String(r.content ?? '').length > MASK_MIN_CHARS
       ? stubOf(c, r)

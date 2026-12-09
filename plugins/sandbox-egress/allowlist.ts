@@ -37,9 +37,6 @@ export function normalizeDomain(input: unknown): string {
   return domain
 }
 
-/**
- * Open (and create if needed) an allowlist file.
- */
 /** The allowlist file's operations. */
 export interface Allowlist {
   list(): string[]
@@ -47,6 +44,9 @@ export interface Allowlist {
   isAllowed(host: string): boolean
 }
 
+/**
+ * Open (and create if needed) an allowlist file.
+ */
 export function createAllowlist(file: string, defaults: string[]): Allowlist {
   if (!fs.existsSync(file)) {
     const header = '# one host per line; "*.example.com" matches subdomains only\n'

@@ -1,3 +1,12 @@
+/**
+ * Trusted "always allow" grants: which `approval` events the policies may honour, and the
+ * per-session grant sets built from them (shared by the kernel, approvals and guard).
+ *
+ * Example:
+ *   const set = { tools: new Set<string>(), plugins: new Set<string>() }
+ *   addGrant(set, event)        // ignored unless isTrustedGrant(event)
+ *   grantReason(set, spec)      // '"bash" is always allowed in this session' | null
+ */
 import type { ApprovalPayload, LogEvent, TrustedGrant } from './types.ts'
 
 /**
@@ -9,7 +18,9 @@ import type { ApprovalPayload, LogEvent, TrustedGrant } from './types.ts'
  * Shared by the kernel, approvals and guard: the one definition of "trusted grant" (P2).
  */
 export function isTrustedGrant(e: unknown): e is TrustedGrant {
-  if (!e || typeof e !== 'object') return false
+  if (!e || typeof e !== 'object') {
+    return false
+  }
   const ev = e as Partial<LogEvent<Partial<ApprovalPayload>>>
   return (
     ev.kind === 'approval' &&
@@ -63,6 +74,7 @@ export function grantReason(
 export class GrantCache {
   private readonly sets = new Map<string, GrantSet>()
   private readonly readAll: (session: string) => readonly unknown[]
+  /** `readAll(session)`: the session's events, to build its grants on first use. */
   constructor(readAll: (session: string) => readonly unknown[]) {
     this.readAll = readAll
   }
@@ -88,6 +100,7 @@ export class GrantCache {
     }
   }
 
+  /** Why a remembered grant covers this tool in the session, or null. */
   reason(session: string, spec: { name: string; owner?: string | undefined }): string | null {
     return grantReason(this.of(session), spec)
   }

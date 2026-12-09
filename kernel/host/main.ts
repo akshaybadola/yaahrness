@@ -20,7 +20,9 @@ const peer = new Peer({
   name: `host:${process.env.HARNESS_HOST_GROUP || '?'}`,
   /** Send one message to the kernel. */
   send: (o) => {
-    if (process.connected) process.send?.(o)
+    if (process.connected) {
+      process.send?.(o)
+    }
   },
   methods: {
     /** Import a plugin and run its setup with a remote `k`. */

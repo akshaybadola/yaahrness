@@ -69,6 +69,7 @@ export function fold(
   const renderers = ext instanceof Set ? dict<never>() : ext.renderers || dict<never>()
   const rendererKinds = ext instanceof Set ? ext : new Set(Object.keys(renderers))
   const attach = ext instanceof Set ? dict<never>() : ext.attach || dict<never>()
+  const at = new Map<PluginMsg, number>() // plugin block -> its index in out (for merges)
   const groups = new Map<UiModule | undefined, Map<unknown, PluginMsg>>() // module -> Map(foldKey -> plugin block)
   /** The module's group key for an event (undefined: no grouping). */
   const keyOf = (mod: UiModule | undefined, e: UiEvent): unknown => {
@@ -84,7 +85,6 @@ export function fold(
    * same kind and key joins the existing block instead of adding one: the block's `event` becomes
    * the newest, `related` keeps all of them in order, and the block moves to the newest position.
    */
-  const at = new Map<PluginMsg, number>() // plugin block -> its index in out (for merges)
   const pluginBlock = (e: UiEvent) => {
     const r = renderers[e.kind]
     const mod = r?.mod

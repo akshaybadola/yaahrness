@@ -98,6 +98,7 @@ const IGNORED = /^(\.|node_modules$|__pycache__$|dist$)/
  */
 function nestedHint(folder: string): string {
   const parents = new Set<string>()
+  /** Walk `dir` (up to `depth` levels) for plugin folders. */
   const look = (dir: string, depth: number) => {
     let ents: fs.Dirent[] = []
     try {

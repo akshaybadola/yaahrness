@@ -46,6 +46,7 @@ export class PluginHosts {
   planned = new Map<string, any[]>()
   readonly groups = new Map<string, HostGroup>()
 
+  /** `kernel`: the kernel whose plugins these hosts run. */
   constructor(kernel: any) {
     this.kernel = kernel
   }

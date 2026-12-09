@@ -76,9 +76,6 @@ const modelsFor = (p: string): string[] => {
 // TODO: Should come from provider or should be provider specific
 export const EFFORTS = ['minimal', 'low', 'medium', 'high']
 
-/**
- * Per-provider configuration status for the UI (never includes keys).
- */
 /** Configuration status of one provider (never includes keys). */
 export interface ProviderInfo {
   ok: boolean
@@ -88,6 +85,9 @@ export interface ProviderInfo {
   models: string[]
 }
 
+/**
+ * Per-provider configuration status for the UI (never includes keys).
+ */
 export function status(): Record<string, ProviderInfo> {
   const out: Wire = {}
   for (const p of Object.keys(REQUIRED)) {
@@ -109,12 +109,12 @@ export function status(): Record<string, ProviderInfo> {
 const isAnthropicModel = (model: string): boolean =>
   /^claude/i.test(model) || list('AZURE_ANTHROPIC_MODELS').includes(model)
 
-/**
- * Which upstream API serves this provider/model.
- */
 /** The upstream APIs. */
 export type Api = 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'gemini-generate'
 
+/**
+ * Which upstream API serves this provider/model.
+ */
 export function apiFor(provider: string, model: string): Api {
   const P = provider.toUpperCase()
   if (provider === 'gemini') {
@@ -157,7 +157,9 @@ const ownBlocks = (m: any, types: any) =>
 
 /** Wrap a delta as one OpenAI-style SSE data frame. */
 const frame = (delta: any) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`
+/** An SSE frame with only usage (OpenAI's final chunk). */
 const usageFrame = (usage: any) => `data: ${JSON.stringify({ choices: [], usage })}\n\n`
+/** An SSE frame carrying an upstream error. */
 const errorFrame = (message: string) =>
   `data: ${JSON.stringify({ error: { message: message || 'Upstream error' } })}\n\n`
 
@@ -172,6 +174,7 @@ function sseTransform(
 ): Transform {
   const dec = new StringDecoder('utf8')
   let buf = ''
+  /** One SSE line: its `data:` JSON through `handle`, or '' for anything else. */
   const run = (raw: any) => {
     const line = raw.trim()
     if (!line.startsWith('data:')) {
@@ -186,12 +189,14 @@ function sseTransform(
     return (j && handle(j)) || ''
   }
   return new Transform({
+    /** Split the chunk into lines; the last, incomplete one waits for more. */
     transform(chunk, _enc, cb) {
       buf += dec.write(chunk)
       const lines = buf.split('\n')
       buf = lines.pop() ?? ''
       cb(null, lines.map(run).join(''))
     },
+    /** End of stream: the unterminated tail, then `end()`'s closing frames. */
     flush(cb) {
       const rest = (buf + dec.end()).split('\n').map(run).join('')
       buf = ''
@@ -768,6 +773,7 @@ function toGemini(input: any, model: any) {
   const system = []
   const contents: any[] = []
   const names: Wire = {} // tool_call_id -> function name (functionResponse needs the name)
+  /** Add parts to the contents, merging into the previous content of the same role. */
   const push = (role: any, parts: any) => {
     const last = contents.at(-1)
     if (last && last.role === role) {
@@ -898,6 +904,7 @@ export function geminiToOpenAI(model = ''): Transform {
   let produced = false
   let usage: any = null
   let failed = ''
+  /** One Gemini stream chunk to OpenAI-style SSE frames (text, tool calls, usage, errors). */
   const handle = (j: any) => {
     if (j.error) {
       failed = j.error.message || 'Gemini error'
@@ -978,11 +985,6 @@ export function geminiToOpenAI(model = ''): Transform {
 
 // ---- request building ---------------------------------------------------------------------
 
-/**
- * Build the upstream HTTP request for a provider.
- *
- * @throws {Error} (status 400) when the model is not in the allowed list
- */
 /** The HTTP request for one upstream call (and which stream adapter its reply needs). */
 export interface Upstream {
   url: string
@@ -995,6 +997,11 @@ export interface Upstream {
   gemini?: boolean
 }
 
+/**
+ * Build the upstream HTTP request for a provider.
+ *
+ * @throws {Error} (status 400) when the model is not in the allowed list
+ */
 export function upstream(provider: string, input: Wire): Upstream {
   const P = provider.toUpperCase()
   const base = env(`${P}_API_ENDPOINT`).replace(/\/+$/, '')

@@ -39,6 +39,7 @@ export type RemoteFn = ((...args: unknown[]) => Promise<unknown>) & { handle: st
 /** Keys never copied into decoded/encoded objects: assigning them would set the prototype. */
 const UNSAFE_KEYS = new Set(['__proto__'])
 
+/** A plain object (not null, not an array)? */
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v)
 
@@ -113,6 +114,7 @@ export function lines(
   readable.on('data', onData)
   readable.on('end', onEnd)
   return {
+    /** Stop reading: detach the stream listeners. */
     close() {
       readable.off('data', onData)
       readable.off('end', onEnd)
@@ -234,7 +236,9 @@ export class Peer {
   async reply(id: RpcId | undefined, run: () => unknown): Promise<void> {
     try {
       const result = await run()
-      if (id !== undefined) this.send({ jsonrpc: '2.0', id, result: this.encode(result ?? null) })
+      if (id !== undefined) {
+        this.send({ jsonrpc: '2.0', id, result: this.encode(result ?? null) })
+      }
     } catch (e) {
       if (id !== undefined) {
         this.send({ jsonrpc: '2.0', id, error: { message: (e as Error)?.message || String(e) } })
@@ -274,7 +278,9 @@ export class Peer {
       }
       const out: Record<string, Json> = {}
       for (const [key, x] of Object.entries(v)) {
-        if (!UNSAFE_KEYS.has(key)) out[key] = this.encode(x, seen, depth + 1) as Json
+        if (!UNSAFE_KEYS.has(key)) {
+          out[key] = this.encode(x, seen, depth + 1) as Json
+        }
       }
       let proto = Object.getPrototypeOf(v)
       while (proto && proto !== Object.prototype) {
@@ -319,7 +325,9 @@ export class Peer {
     }
     const out: Record<string, unknown> = {}
     for (const key of keys) {
-      if (!UNSAFE_KEYS.has(key)) out[key] = this.decode(o[key])
+      if (!UNSAFE_KEYS.has(key)) {
+        out[key] = this.decode(o[key])
+      }
     }
     return out
   }

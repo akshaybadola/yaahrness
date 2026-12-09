@@ -154,7 +154,8 @@ def main():
         )
         page.click('.settings-nav button:has-text("Provider")')
         check(
-            "LLM browser settings shown", "Temperature" in page.locator(".settings-main").inner_text()
+            "LLM browser settings shown",
+            "Temperature" in page.locator(".settings-main").inner_text(),
         )
         page.click('.settings-nav button:has-text("Kernel")')
         lvl = page.locator(".field", has_text="HARNESS_LOG_LEVEL")

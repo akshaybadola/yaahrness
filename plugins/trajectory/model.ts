@@ -82,6 +82,7 @@ export function trajectory(events: readonly TEvent[]): { steps: Step[]; stats: S
   // objects at the end with Object.fromEntries, which defines own properties
   const tools = new Map<string, number>()
   const models = new Map<string, number>()
+  /** Count one more `key` in the map. */
   const inc = (m: Map<string, number>, key: unknown) =>
     m.set(String(key), (m.get(String(key)) || 0) + 1)
   let lastRequest: Step | null = null

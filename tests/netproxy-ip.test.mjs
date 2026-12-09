@@ -1,4 +1,9 @@
-// kernel/netproxy.ts address checks: every spelling of a private address is private.
+/**
+ * kernel/netproxy.ts address checks: every spelling of a private address is private.
+ *
+ * Example:
+ *   node --test tests/netproxy-ip.test.mjs
+ */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { isPrivateIp, canonicalIp, ipv6Bytes } from '../kernel/netproxy.ts'
@@ -17,7 +22,9 @@ test('IPv4 private ranges', () => {
   ]) {
     assert.equal(isPrivateIp(ip), true, ip)
   }
-  for (const ip of ['8.8.8.8', '172.32.0.1', '1.1.1.1']) assert.equal(isPrivateIp(ip), false, ip)
+  for (const ip of ['8.8.8.8', '172.32.0.1', '1.1.1.1']) {
+    assert.equal(isPrivateIp(ip), false, ip)
+  }
 })
 
 test('IPv6: loopback, ULA, link-local, multicast and every embedded-IPv4 form', () => {

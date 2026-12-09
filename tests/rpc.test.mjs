@@ -1,4 +1,9 @@
-// kernel/rpc.ts: messages come from other processes, so they are untrusted input.
+/**
+ * kernel/rpc.ts: messages come from other processes, so they are untrusted input.
+ *
+ * Example:
+ *   node --test tests/rpc.test.mjs
+ */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'

@@ -52,7 +52,9 @@ export interface NetProxy {
 /** An error carrying the HTTP status the proxy answers with. */
 const refuse = (message: string, status: number): Error & { status: number } =>
   Object.assign(new Error(message), { status })
+/** HTTP status for a failed connect (502 unless the error carries one). */
 const statusOf = (e: unknown): number => Number((e as { status?: unknown })?.status) || 502
+/** The message of any thrown value. */
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /**
@@ -86,23 +88,33 @@ export function ipv6Bytes(ip: string): Uint8Array | null {
   // embedded IPv4 in the last 32 bits ("::ffff:127.0.0.1", "64:ff9b::10.0.0.1")
   const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(v)
   if (tail?.[1]) {
-    if (!net.isIPv4(tail[1])) return null
+    if (!net.isIPv4(tail[1])) {
+      return null
+    }
     const [a, b, c, d] = tail[1].split('.').map(Number) as [number, number, number, number]
     v =
       v.slice(0, -tail[1].length) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16)
   }
   const halves = v.split('::')
-  if (halves.length > 2) return null
+  if (halves.length > 2) {
+    return null
+  }
   const head = halves[0] ? halves[0].split(':') : []
   const rest = halves.length === 2 ? (halves[1] ? halves[1].split(':') : []) : []
   const fill = halves.length === 2 ? 8 - head.length - rest.length : 0
-  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return null
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) {
+    return null
+  }
   const groups = [...head, ...Array(fill).fill('0'), ...rest]
-  if (groups.length !== 8) return null
+  if (groups.length !== 8) {
+    return null
+  }
   const out = new Uint8Array(16)
   for (let i = 0; i < 8; i++) {
     const g = groups[i] as string
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return null
+    if (!/^[0-9a-f]{1,4}$/.test(g)) {
+      return null
+    }
     const n = parseInt(g, 16)
     out[2 * i] = n >> 8
     out[2 * i + 1] = n & 0xff
@@ -118,10 +130,18 @@ export function ipv6Bytes(ip: string): Uint8Array | null {
 function embeddedIpv4(b: Uint8Array): string | null {
   const zero = (from: number, to: number) => b.slice(from, to).every((x) => x === 0)
   const v4 = (o: number) => `${b[o]}.${b[o + 1]}.${b[o + 2]}.${b[o + 3]}`
-  if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff) return v4(12) // mapped
-  if (zero(0, 12) && !(zero(12, 15) && (b[15] === 0 || b[15] === 1))) return v4(12) // compatible
-  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return v4(12) // NAT64
-  if (b[0] === 0x20 && b[1] === 0x02) return v4(2) // 6to4
+  if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff) {
+    return v4(12) // mapped
+  }
+  if (zero(0, 12) && !(zero(12, 15) && (b[15] === 0 || b[15] === 1))) {
+    return v4(12) // compatible
+  }
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) {
+    return v4(12) // NAT64
+  }
+  if (b[0] === 0x20 && b[1] === 0x02) {
+    return v4(2) // 6to4
+  }
   return null
 }
 
@@ -163,13 +183,21 @@ export function isPrivateIp(ip: string): boolean {
 
 /** Canonical form for comparing addresses (IPv6 written however; embedded IPv4 unwrapped). */
 export function canonicalIp(ip: string): string {
-  if (net.isIPv4(ip)) return ip
+  if (net.isIPv4(ip)) {
+    return ip
+  }
   const b = ipv6Bytes(ip)
-  if (!b) return ip
+  if (!b) {
+    return ip
+  }
   const v4 = embeddedIpv4(b)
-  if (v4) return v4
+  if (v4) {
+    return v4
+  }
   const g: string[] = []
-  for (let i = 0; i < 16; i += 2) g.push((((b[i] ?? 0) << 8) | (b[i + 1] ?? 0)).toString(16))
+  for (let i = 0; i < 16; i += 2) {
+    g.push((((b[i] ?? 0) << 8) | (b[i + 1] ?? 0)).toString(16))
+  }
   return g.join(':')
 }
 

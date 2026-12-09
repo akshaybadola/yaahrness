@@ -134,11 +134,11 @@ function draw(host: HTMLElement, ctx: Ctx) {
   host.append(box)
 }
 
+type Ctx = RendererCtx
+
 /**
  * Mount the renderer (docs/UI_CONTRACT.md).
  */
-type Ctx = RendererCtx
-
 export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   draw(host, ctx)
   return {

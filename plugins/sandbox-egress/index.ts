@@ -28,9 +28,6 @@ const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
 const DEFAULT_ALLOW = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org']
 const READY_TIMEOUT_MS = 5_000
 
-/**
- * Read the plugin configuration (environment, overridden by plugins.config["sandbox-egress"]).
- */
 /** Plugin configuration (plugin.json settings over SANDBOX_EGRESS_* variables). */
 export interface EgressConfig {
   allow: string[]
@@ -46,6 +43,9 @@ export interface EgressConfig {
   allowPrivate: boolean
 }
 
+/**
+ * Read the plugin configuration (environment, overridden by plugins.config["sandbox-egress"]).
+ */
 export function configFrom(
   env: Record<string, string | undefined>,
   over: Partial<EgressConfig> = {},

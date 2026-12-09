@@ -1,4 +1,9 @@
-// ui-web: one shared global-stream connection per page (browsers allow 6 per host on HTTP/1.1).
+/**
+ * ui-web: one shared global-stream connection per page (browsers allow 6 per host on HTTP/1.1).
+ *
+ * Example:
+ *   node --test tests/ui-stream.test.mjs
+ */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -18,7 +23,9 @@ test('onGlobal shares one EventSource, fans out, closes with the last listener',
       this.closed = true
     }
     fire(type, data) {
-      for (const f of this.handlers[type] || []) f({ data })
+      for (const f of this.handlers[type] || []) {
+        f({ data })
+      }
     }
   }
   const { onGlobal } = await import('../plugins/ui-web/web/src/api.ts')

@@ -1,5 +1,10 @@
-// kernel/secrets.ts: a plugin outside the kernel reads a secret someone else declares only with
-// an operator grant.
+/**
+ * kernel/secrets.ts: a plugin outside the kernel reads a secret someone else declares only with
+ * an operator grant.
+ *
+ * Example:
+ *   node --test tests/secrets.test.mjs
+ */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { secretRefusal, readableSecrets } from '../kernel/secrets.ts'
@@ -11,6 +16,7 @@ const llm = {
   mode: 'inproc',
   settings: { env: [{ key: 'ANTHROPIC_API_KEY' }] },
 }
+/** A stand-in kernel for the secret checks: its manifests, capabilities and warnings. */
 const kernelOf = (manifests) => {
   const warned = []
   return { manifests, log: { warn: (m) => warned.push(m) }, caps: new Capabilities(), warned }

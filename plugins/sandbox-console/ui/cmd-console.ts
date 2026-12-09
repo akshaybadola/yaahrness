@@ -21,7 +21,9 @@ const MODES = ['inline', 'newtab']
 
 /** Suggestions for the argument: only those matching what is typed (Enter takes the first). */
 export function complete({ argv }: CommandCtx): Completion[] {
-  if (argv.length > 1) return []
+  if (argv.length > 1) {
+    return []
+  }
   const typed = (argv[0] || '').toLowerCase()
   return [
     { value: 'inline', help: 'a small terminal below the chat' },
@@ -44,17 +46,24 @@ export async function run({ argv, api, ui }: CommandCtx): Promise<void> {
       body: body ? JSON.stringify(body) : null,
     })
     const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
-    if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`)
+    if (!r.ok || j.ok === false) {
+      throw new Error(j.error || `HTTP ${r.status}`)
+    }
     return j
   }
   const info = await call('/info')
   const mode = want || info.openIn || 'newtab'
+  /** Open the console page in a new tab, aimed at this chat. */
   const newtab = () => {
     const hash = api.session ? `#target=${encodeURIComponent(api.session)}` : ''
     window.open(`${BASE}/${hash}`, '_blank', 'noopener')
   }
-  if (mode === 'newtab') return newtab()
-  if (!api.session) throw new Error("open a chat first: the terminal runs in that chat's sandbox")
+  if (mode === 'newtab') {
+    return newtab()
+  }
+  if (!api.session) {
+    throw new Error("open a chat first: the terminal runs in that chat's sandbox")
+  }
   if (info.method !== 'pty' || !info.xterm) {
     ui.notice(
       info.method !== 'pty'
@@ -91,8 +100,12 @@ async function openDrawer({
   session: string
   ui: CommandUi
 }): Promise<void> {
-  if (drawer?.target === target) return drawer.term?.focus()
-  if (drawer) await drawer.close()
+  if (drawer?.target === target) {
+    return drawer.term?.focus()
+  }
+  if (drawer) {
+    await drawer.close()
+  }
   const { openTerminal } = (await import(
     /* @vite-ignore */ `${BASE}/term-client.js`
   )) as typeof import('./term-client.ts')
@@ -149,6 +162,7 @@ async function openDrawer({
     close: async () => {},
   }
   drawer = d
+  /** Leaving the page: kill the terminal (keepalive survives the unload). */
   const unload = () => {
     // leaving the page: kill the terminal (keepalive survives the unload)
     if (d.term) {
@@ -156,29 +170,38 @@ async function openDrawer({
     }
   }
   const onResize = () => d.term?.fit()
+  /** Close the drawer: listeners off, page height back, terminal closed. */
   d.close = async () => {
-    if (drawer === d) drawer = null
+    if (drawer === d) {
+      drawer = null
+    }
     window.removeEventListener('beforeunload', unload)
     window.removeEventListener('resize', onResize)
-    if (root) root.style.height = ''
+    if (root) {
+      root.style.height = ''
+    }
     el.remove()
     await d.term?.close()
   }
   close.onclick = () => d.close()
+  /** Move the terminal to the console page in a new tab. */
   toTab.onclick = async () => {
     await d.close()
     window.open(`${BASE}/#target=${encodeURIComponent(target)}`, '_blank', 'noopener')
   }
+  /** Drag the grip to resize the drawer. */
   grip.onpointerdown = (ev) => {
     ev.preventDefault()
     const y0 = ev.clientY
     const h0 = height
+    /** Follow the pointer: new drawer height, page squeezed, terminal refitted. */
     const move = (e: PointerEvent) => {
       height = Math.max(120, Math.min(window.innerHeight - 120, h0 + (y0 - e.clientY)))
       el.style.height = `${height}px`
       squeeze()
       d.term?.fit()
     }
+    /** Drag ended: stop following and remember the height. */
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
@@ -199,6 +222,7 @@ async function openDrawer({
       onError: (m) => ui.notice(`console: ${m}`),
       // the shell ended by itself (Ctrl-D, exit): the drawer goes too. Killed (code null:
       // sandbox restart, heartbeat lost) it stays, so you see what happened
+      /** The shell ended by itself (Ctrl-D, exit): close the drawer; killed (code null): keep it. */
       onExit: (code) => {
         if (code !== null) {
           setTimeout(() => d.close(), 400)
@@ -211,7 +235,9 @@ async function openDrawer({
     await d.close()
     throw e
   }
-  if (drawer !== d) return d.term.close() // closed while opening
+  if (drawer !== d) {
+    return d.term.close() // closed while opening
+  }
   d.term.focus()
 }
 
@@ -233,6 +259,7 @@ function safeGet(k: string): string | null {
     return null
   }
 }
+/** localStorage.setItem that ignores a browser without storage. */
 function safeSet(k: string, v: string): void {
   try {
     localStorage.setItem(k, v)

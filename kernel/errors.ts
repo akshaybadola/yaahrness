@@ -47,9 +47,7 @@ const HINTS: Record<string, string> = {
 /** Fields worth showing from a system or undici error. */
 const FIELDS = ['code', 'errno', 'syscall', 'address', 'port', 'hostname', 'host', 'path', 'status']
 
-/**
- * Describe an error and its causes.
- */
+/** One error of a `cause` chain, with its system details. */
 export interface ErrorItem {
   name: string
   message: string
@@ -57,6 +55,7 @@ export interface ErrorItem {
   [k: string]: unknown
 }
 
+/** What `describeError` returns: one line, the full text, the chain, a hint and a code. */
 export interface Described {
   message: string
   text: string
@@ -65,6 +64,9 @@ export interface Described {
   code: string | null
 }
 
+/**
+ * Describe an error and its causes.
+ */
 export function describeError(e: unknown): Described {
   const chain: ErrorItem[] = []
   const seen = new Set<unknown>()

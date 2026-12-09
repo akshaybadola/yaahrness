@@ -56,6 +56,7 @@ export class Ledger {
   readonly keepDays: number
   days: Record<string, Record<string, number>> = {}
 
+  /** Load or start the ledger file; days are counted in `timeZone`, the newest `keepDays` kept. */
   constructor({
     file,
     timeZone = 'Asia/Kolkata',

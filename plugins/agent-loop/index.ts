@@ -54,10 +54,6 @@ const MAX_STEPS = 50
  */
 const newStream = () => Math.random().toString(36).slice(2, 10)
 
-/**
- * Convert raw tool calls from the model into dispatcher calls. Arguments that are not valid JSON
- * (e.g. a cut-off reply) become an `argsError` the model sees as the tool result.
- */
 /** One streamed model reply, as the loop logs it. */
 interface Reply {
   streamId: string
@@ -83,6 +79,10 @@ interface ParsedCall {
   argsError?: string
 }
 
+/**
+ * Convert raw tool calls from the model into dispatcher calls. Arguments that are not valid JSON
+ * (e.g. a cut-off reply) become an `argsError` the model sees as the tool result.
+ */
 function parseCalls(calls: Array<{ id: string; name: string; arguments?: string }>): ParsedCall[] {
   return calls.map((call): ParsedCall => {
     try {
@@ -191,6 +191,7 @@ export default {
       keepChars: 40_000,
       ...(k.config?.hideToolResults || {}),
     })
+    /** Dynamic tool loading settings with their defaults. */
     const dynConf = () => ({
       enabled: false,
       unit: 'group',
@@ -279,6 +280,7 @@ export default {
       for (const t of activeTools(session)) {
         byGroup.set(t.owner, [...(byGroup.get(t.owner) || []), t])
       }
+      /** The first sentence of a description, at most 90 characters. */
       const short = (d: unknown) => {
         const first = (String(d || '').split(/(?<=[.!?])\s|\n/)[0] ?? '').trim()
         return first.length > 90 ? first.slice(0, 87) + '...' : first
@@ -419,6 +421,7 @@ export default {
           tools: tools as LlmStreamTools,
           signal,
           // rate limits / transient errors: the UI shows "retrying in N s" (ephemeral, not logged)
+          /** Show "retrying in N s" in the UI (ephemeral, not logged). */
           onRetry: (info: object) =>
             k.events.emit(session, 'retry', { stream: reply.streamId, ...info }),
         })
@@ -1399,6 +1402,7 @@ export default {
     k.http.route('GET', '/diff', (req, res, { query }) => {
       const a = k.log.readAll(ensure(query.get('a') ?? '').id)
       const b = k.log.readAll(ensure(query.get('b') ?? '').id)
+      /** Same event in both logs (seq, kind and payload)? */
       const same = (x: PluginEvent | undefined, y: PluginEvent | undefined) =>
         !!x &&
         !!y &&

@@ -1062,6 +1062,7 @@ function Composer({
   async function upload(f: File) {
     const key = `${Date.now()}:${Math.random()}`
     setUploads((a) => [...a, { key, name: f.name, size: f.size, status: 'uploading' }])
+    /** Update this upload's chip. */
     const set = (patch: Partial<Upload>) =>
       setUploads((a) => a.map((u) => (u.key === key ? { ...u, ...patch } : u)))
     if (!onUpload) {
@@ -2326,6 +2327,7 @@ export default function App() {
   // rebuilt every render so commands see current state; methods read refs where they await
   cmdUiRef.current = {
     notice: setNotice,
+    /** Show a command's markdown output in the output dialog. */
     show: (md: string, o: { title?: string } = {}) =>
       setCmdOut({ md: String(md), title: o.title || 'Output' }),
     session: () => activeIdRef.current,
@@ -2336,6 +2338,7 @@ export default function App() {
     settings: () => ({ ...settingsRef.current, model }),
     models: () => models,
     effortOptions: EFFORT_OPTIONS,
+    /** Set the model of the current provider. */
     setModel: (m: string) =>
       setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } })),
     setEffort: (e: string) => setSettings((s) => ({ ...s, effort: e })),
@@ -2377,6 +2380,7 @@ export default function App() {
       // output titled by the command that showed it, unless the command names it
       const ui: AppUi = {
         ...base,
+        /** Show output titled by the command, unless it names a title. */
         show: (md: string, o: { title?: string } = {}) =>
           base.show(md, { ...o, title: o.title || `/${hit.name}` }),
       }

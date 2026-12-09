@@ -68,6 +68,7 @@ export const itemsOf = (p: QuestionPayload): Item[] =>
 /** Show one answer value. */
 const show = (a: Answer | null | undefined): string =>
   a == null ? '(no answer)' : Array.isArray(a) ? (a.length ? a.join(', ') : '(none selected)') : a
+/** Mount the question card (docs/UI_CONTRACT.md); `related` holds its answer. */
 export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const q = ctx.event.payload
   const form = Array.isArray(q.questions) && q.questions.length > 0
@@ -83,6 +84,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
 
   /** Answers by question id from an answer payload (either shape). */
   const first = items[0] as Item
+  /** The answers of an answer payload by question id (a single answer belongs to the first). */
   const byId = (p: AnswerPayload): Record<string, Answer | undefined> =>
     p.answers ? p.answers : { [first.id]: p.answer }
 
@@ -175,6 +177,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
     box.appendChild(title)
     const name = `pq-${q.qid}-${it.id}`
     // old logged events may hold object choices: show their label
+    /** Text of a choice; old logged events may hold objects. */
     const label = (c: unknown): string => {
       if (c && typeof c === 'object') {
         const o = c as Record<string, unknown>
@@ -213,6 +216,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
     el.appendChild(box)
     return {
       item: it,
+      /** The answer picked or typed: a text, a list (multi), or null. */
       value() {
         const picked = inputs.filter((i) => i.checked).map((i) => i.value)
         const typed = other?.value.trim() || ''

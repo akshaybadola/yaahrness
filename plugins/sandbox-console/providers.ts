@@ -123,6 +123,7 @@ export function toolCall(
     throw new Error(`this console has no ${action} tool`)
   }
   const extras = pickExtras(body.extras, t.extras)
+  /** The request's target, checked; throws when it is missing or malformed. */
   const needTarget = () => {
     if (typeof body.target !== 'string' || !TARGET_RE.test(body.target)) {
       throw new Error(`${t.target} required`)

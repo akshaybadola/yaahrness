@@ -189,7 +189,7 @@ class Plugin:
         return self.request("log.append", p)
 
     def grant(self, session, tool, reason=""):
-        """"Always allow" ``tool`` in a session this plugin created (``k.approvals.grant``).
+        """ "Always allow" ``tool`` in a session this plugin created (``k.approvals.grant``).
 
         Needs ``capabilities.approvals.grant`` and an operator grant; returns the approval event
         or None when the tool is already granted.

@@ -56,6 +56,7 @@ export function remoteK(peer: any, init: any, state: any) {
     /** A declared secret ('' when not declared or not set). */
     env: (name: string) => String(init.secrets?.[name] ?? '').trim(),
     log: {
+      /** Append an event (the kernel checks reach and stamps origin). */
       append: (session: string, kind: string, payload: any, opts: any) =>
         call('log.append', session, kind, payload, opts),
       read: (session: string, opts: any) => call('log.read', session, opts),
@@ -70,6 +71,7 @@ export function remoteK(peer: any, init: any, state: any) {
        * Needs capability "blobs".
        */
       blobs: {
+        /** Store bytes in the blob store; resolves to their sha. */
         put: async (data: any) =>
           (
             await peer.call('blobs.put', {
@@ -77,10 +79,12 @@ export function remoteK(peer: any, init: any, state: any) {
               base64: Buffer.from(data).toString('base64'),
             })
           ).blob,
+        /** A blob's bytes, or null. */
         get: async (sha: any) => {
           const r = await peer.call('blobs.get', { plugin: id, blob: sha })
           return r ? Buffer.from(r.base64, 'base64') : null
         },
+        /** A blob as UTF-8 text, or null. */
         getText: async (sha: any) => {
           const r = await peer.call('blobs.get', { plugin: id, blob: sha })
           return r ? Buffer.from(r.base64, 'base64').toString('utf8') : null
@@ -298,13 +302,21 @@ export function localSpawn(svc: any) {
               rows: opts.rows,
               env: opts.env,
               cwd: opts.cwd,
+              /** Terminal output from the kernel: held until the plugin listens. */
               onData: (b: any) => {
-                if (!dataFns.length) early.push(b)
-                for (const fn of dataFns) fn(b)
+                if (!dataFns.length) {
+                  early.push(b)
+                }
+                for (const fn of dataFns) {
+                  fn(b)
+                }
               },
+              /** The terminal exited: tell the listeners (later ones learn it when they subscribe). */
               onExit: (code: number) => {
                 exited = { code }
-                for (const fn of exitFns) fn(code)
+                for (const fn of exitFns) {
+                  fn(code)
+                }
               },
             })
             return {
@@ -312,13 +324,20 @@ export function localSpawn(svc: any) {
               write: (data: any) => h.write(data),
               resize: (cols: any, rows: any) => h.resize(cols, rows),
               kill: () => h.kill(),
+              /** Listen to the terminal's output (gets what arrived before, first). */
               onData: (fn: any) => {
                 dataFns.push(fn)
-                for (const b of early.splice(0)) fn(b)
+                for (const b of early.splice(0)) {
+                  fn(b)
+                }
               },
+              /** Listen for the terminal's exit (called at once when it has exited). */
               onExit: (fn: any) => {
-                if (exited) fn((exited as { code: number }).code)
-                else exitFns.push(fn)
+                if (exited) {
+                  fn((exited as { code: number }).code)
+                } else {
+                  exitFns.push(fn)
+                }
               },
             }
           },
@@ -336,12 +355,15 @@ export function localSpawn(svc: any) {
       const h = await remote(session, argv, {
         env: opts.env,
         cwd: opts.cwd,
+        /** Process stdout from the kernel into the plugin's stream. */
         onStdout: (b: any) => {
           stdout.write(b)
         },
+        /** Process stderr from the kernel into the plugin's stream. */
         onStderr: (b: any) => {
           stderr.write(b)
         },
+        /** The process exited: end both streams and report its code. */
         onExit: (code: number) => {
           stdout.end()
           stderr.end()

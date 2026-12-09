@@ -131,6 +131,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
       h(
         'button',
         {
+          /** Show or hide the patch text (fetched from the blob store on first use). */
           onclick: async () => {
             showPatch = !showPatch
             if (showPatch && patchText === null) {

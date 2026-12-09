@@ -125,6 +125,7 @@ export function hunks(ops: Op[]): Array<{ header: string; lines: Op[] }> {
 }
 type Ctx = ToolCardCtx
 
+/** Mount the diff tool card (docs/UI_CONTRACT.md): hunks of the edit, collapsible. */
 export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   const root = document.createElement('details')
   root.className = 'pdiff'

@@ -711,6 +711,7 @@ export function refusedMount(
 ): string | null {
   // bwrap binds what a path points to: judge the real path as well as the written one, so a
   // symlink to (or into) the harness data dir is refused like the folder itself
+  /** The real path of `x` (symlinks resolved), or `x` itself when it does not exist. */
   const real = (x: string) => {
     try {
       return fs.realpathSync(x)

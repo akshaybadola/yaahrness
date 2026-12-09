@@ -404,8 +404,8 @@ export function createEngine(
     new Promise((resolve0) => {
       const t0 = Date.now()
       debug('podman', { args: args.map((a) => a.replace(/^(--env=[^=]+=).*/s, '$1***')).join(' ') })
-      /** Resolve and log the outcome. */
       let settled = false
+      /** Resolve and log the outcome (once). */
       const resolve = (r: PodmanResult) => {
         if (settled) {
           return
@@ -1136,7 +1136,9 @@ export function createEngine(
   const stop = async () => {
     clearInterval(reaper)
     for (const set of ptys.values()) {
-      for (const t of set) await t.kill().catch(() => {}) // ignore: stopping anyway
+      for (const t of set) {
+        await t.kill().catch(() => {}) // ignore: stopping anyway
+      }
     }
     for (const s of lastUsed.keys()) {
       await killContainer(s).catch(() => {})
@@ -1150,7 +1152,9 @@ export function createEngine(
   async function restartAll(): Promise<number> {
     const ids = [...lastUsed.keys()].filter((s) => !busy.has(s))
     for (const set of ptys.values()) {
-      for (const t of set) t.kill().catch(() => {}) // ignore: the container is killed next
+      for (const t of set) {
+        t.kill().catch(() => {}) // ignore: the container is killed next
+      }
     }
     for (const s of ids) {
       lastUsed.delete(s)
@@ -1184,6 +1188,7 @@ export function createEngine(
     child.stdout.on('data', touch)
     child.stdin.on('error', () => {}) // ignore: the process is gone; `exited` reports it
     const write = child.stdin.write.bind(child.stdin) as (...a: unknown[]) => boolean
+    /** Writes to the process count as use (the idle reaper keeps the container). */
     child.stdin.write = ((...a: unknown[]) => {
       touch()
       return write(...a)
@@ -1246,24 +1251,35 @@ export function createEngine(
     const early: string[] = []
     p.onData((d) => {
       touch()
-      if (!dataFns.length) early.push(d)
-      for (const fn of dataFns) fn(d)
+      if (!dataFns.length) {
+        early.push(d)
+      }
+      for (const fn of dataFns) {
+        fn(d)
+      }
     })
     const set = ptys.get(session) || new Set()
     ptys.set(session, set)
     const handle: EngineTerm = {
       id,
+      /** Type into the terminal (counts as use). */
       write: (data: unknown) => {
         if (!exited) {
           touch()
           p.write(String(data))
         }
       },
+      /** Resize the terminal (columns and rows clamped). */
       resize: (c: unknown, r: unknown) => {
-        if (!exited) p.resize(clampInt(c, 10, 500, 80), clampInt(r, 4, 300, 24))
+        if (!exited) {
+          p.resize(clampInt(c, 10, 500, 80), clampInt(r, 4, 300, 24))
+        }
       },
+      /** End the shell's session in the container, then the podman client. */
       kill: async () => {
-        if (exited) return
+        if (exited) {
+          return
+        }
         // end the shell's whole session in the container, then the podman client
         await podmanOnce(['exec', cname(session), 'sh', '-c', PTY_KILL_SH, 'sh', pidFile]).catch(
           () => {},
@@ -1283,13 +1299,20 @@ export function createEngine(
           }
         }, 2000).unref?.()
       },
+      /** Listen to the terminal's output (gets what arrived before, first). */
       onData: (fn) => {
         dataFns.push(fn)
-        for (const d of early.splice(0)) fn(d)
+        for (const d of early.splice(0)) {
+          fn(d)
+        }
       },
+      /** Listen for the exit (called at once when it has exited). */
       onExit: (fn) => {
-        if (exited) fn(exited.code)
-        else exitFns.push(fn)
+        if (exited) {
+          fn(exited.code)
+        } else {
+          exitFns.push(fn)
+        }
       },
     }
     set.add(handle)
@@ -1299,7 +1322,9 @@ export function createEngine(
       set.delete(handle)
       touch()
       debug('pty exit', { session, id, exitCode, signal })
-      for (const fn of exitFns) fn(code)
+      for (const fn of exitFns) {
+        fn(code)
+      }
     })
     return handle
   }

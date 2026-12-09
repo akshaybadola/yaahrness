@@ -87,9 +87,6 @@ fi
 printf '%s\\n%s\\n%s\\n--files--\\n%s\\n--log--\\n%s\\n' "$tip" "$dirty" "$stat" "$files" "$log" > "$out/out.txt"
 `
 
-/**
- * Parse .harness/out.txt written by EXPORT_SH.
- */
 /** What EXPORT_SH reports about an export. */
 export interface ExportInfo {
   head: string
@@ -99,6 +96,9 @@ export interface ExportInfo {
   commits: Array<{ sha: string; subject: string }>
 }
 
+/**
+ * Parse .harness/out.txt written by EXPORT_SH.
+ */
 export function parseExport(text: string): ExportInfo {
   const [top = '', rest = ''] = text.split('\n--files--\n')
   const [files = '', log = ''] = rest.split('\n--log--\n')

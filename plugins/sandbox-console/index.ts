@@ -219,7 +219,9 @@ export function historyFrom(
  */
 export const queryOf = (ctx: { query?: unknown } | undefined): Record<string, string> => {
   const q = ctx?.query
-  if (!q) return {}
+  if (!q) {
+    return {}
+  }
   return q instanceof URLSearchParams
     ? Object.fromEntries(q.entries())
     : { ...(q as Record<string, string>) }
@@ -461,6 +463,7 @@ export default {
               handle,
               cfg: { outputRate: cfg.outputRate, logOutputMax: cfg.logOutputMax },
               emit: (type: string, data: object) => k.events.emit(s, type, data),
+              /** Log a terminal event in the session (a failure is only logged). */
               log: (kind: string, payload: object) => {
                 Promise.resolve()
                   .then(() => k.log.append(s, kind, payload))
@@ -551,13 +554,15 @@ export default {
         return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {}
       }
       const chunks: Buffer[] = []
-      for await (const c of req) chunks.push(c as Buffer)
+      for await (const c of req) {
+        chunks.push(c as Buffer)
+      }
       const text = Buffer.concat(chunks).toString('utf8')
       return text ? JSON.parse(text) : {}
     }
 
-    /** A route whose handler returns the JSON reply; errors become 400. */
     type RouteCtx = Parameters<Parameters<typeof k.http.route>[2]>[2]
+    /** A route whose handler returns the JSON reply; errors become 400. */
     const route = (
       method_: string,
       p: string,
@@ -657,10 +662,18 @@ export default {
         return viaTool('open', b)
       }
       const args: Record<string, unknown> = { target: fromUrl(ctx, 'target', b.target) }
-      if (b.mode === 'pty' || b.mode === 'exec') args.mode = b.mode
-      if (Number.isInteger(b.cols)) args.cols = Math.max(10, Math.min(500, b.cols))
-      if (Number.isInteger(b.rows)) args.rows = Math.max(4, Math.min(300, b.rows))
-      if (b.ephemeral === true) args.ephemeral = true
+      if (b.mode === 'pty' || b.mode === 'exec') {
+        args.mode = b.mode
+      }
+      if (Number.isInteger(b.cols)) {
+        args.cols = Math.max(10, Math.min(500, b.cols))
+      }
+      if (Number.isInteger(b.rows)) {
+        args.rows = Math.max(4, Math.min(300, b.rows))
+      }
+      if (b.ephemeral === true) {
+        args.ephemeral = true
+      }
       return dispatch(OPEN_TOOL, args)
     })
     route('POST', '/exec', async (b) => {

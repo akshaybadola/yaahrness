@@ -26,6 +26,7 @@ interface Entry {
   ts: number
 }
 
+/** `code` and `message` of any thrown value, for the log. */
 const errInfo = (e: unknown): { code?: string | undefined; message: string } =>
   e instanceof Error
     ? { code: (e as NodeJS.ErrnoException).code, message: e.message }
@@ -109,6 +110,7 @@ export class SessionGrants {
     fs.renameSync(tmp, this.file)
   }
 
+  /** Did the user point this plugin at this session (a remembered grant)? */
   has(plugin: string, session: string): boolean {
     return Boolean(this.grants.get(plugin)?.has(session))
   }

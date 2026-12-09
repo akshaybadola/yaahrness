@@ -217,7 +217,9 @@ test('terminal: input order, rate cap, ring buffer, alt screen, escape stripping
   assert.equal(cap.take(1000), 500)
 
   const ring = new Ring(10)
-  for (let i = 1; i <= 5; i++) ring.push({ seq: i, data: 'abcd' })
+  for (let i = 1; i <= 5; i++) {
+    ring.push({ seq: i, data: 'abcd' })
+  }
   assert.deepEqual(
     ring.after(4).chunks.map((c) => c.seq),
     [5],
@@ -264,7 +266,9 @@ test('terminal: concurrent POSTs, a 1 MB paste and a flood stay ordered and capp
     '',
   )
   const chunks = []
-  for (let i = 0; i < paste.length; i += 65536) chunks.push(paste.slice(i, i + 65536))
+  for (let i = 0; i < paste.length; i += 65536) {
+    chunks.push(paste.slice(i, i + 65536))
+  }
   const order = chunks.map((c, i) => [i + 1, c]).reverse()
   await Promise.all(order.map(([seq, c]) => t.input(seq, c)))
   assert.equal(h.writes.join(''), paste, 'paste arrives intact and in order')
@@ -322,7 +326,9 @@ function sse(b, session) {
         buf = buf.slice(i + 2)
         const ev = /^event: (.*)$/m.exec(block)?.[1]
         const data = /^data: (.*)$/m.exec(block)?.[1]
-        if (ev === 'ephemeral' && data) got.push(JSON.parse(data))
+        if (ev === 'ephemeral' && data) {
+          got.push(JSON.parse(data))
+        }
       }
     }
   })().catch(() => {})

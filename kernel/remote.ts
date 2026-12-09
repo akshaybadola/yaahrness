@@ -258,6 +258,7 @@ export function remoteService(
     }
     const at = rule?.session
     const [index, field] = at === undefined || at === null ? [] : String(at).split('.')
+    /** The method as an out-of-process caller sees it: the session argument checked first. */
     out[method] = (...args: any[]) => {
       if (index !== undefined) {
         const a = args[Number(index)]
@@ -319,6 +320,7 @@ export function withRemoteSpawn(
    * fails because the plugin is gone.
    */
   if (typeof svc.pty === 'function') {
+    /** `pty` across the pipe: the terminal's callbacks become kernel-side function handles. */
     out.pty = async (session: string, o: Params = {}) => {
       const { onData, onExit, ...opts } = o || {}
       const term = await svc.pty(session, opts)
@@ -607,6 +609,7 @@ export function kernelMethods({
     'log.readAll': (p) => resolve(p).k.log.readAll(p.session),
     'log.latest': (p) => resolve(p).k.log.latest(p.session, p.kind),
     'session.list': (p) => resolve(p).k.log.list(),
+    /** Create a session for the plugin (`feed: true` makes it a feed). */
     'session.create': (p) => ({
       id: resolve(p).k.log.create({
         title: p?.title,

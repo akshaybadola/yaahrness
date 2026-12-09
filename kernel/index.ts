@@ -188,6 +188,7 @@ export class Kernel {
   interpreterProbes?: Map<string, Promise<any>>
   secretWarned?: Set<string>
 
+  /** Build the kernel (nothing runs until `start()`). */
   constructor({
     root,
     home,
@@ -268,6 +269,7 @@ export class Kernel {
       await this.stop()
       throw e
     }
+    /** Ids of the plugins with this load status. */
     const by = (st: any) =>
       [...this.plugins.values()].filter((p) => p.status === st).map((p) => p.manifest.id)
     const failed = by('failed')

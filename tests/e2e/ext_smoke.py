@@ -80,7 +80,6 @@ def main():
         page.wait_for_selector("text=Done. Here is the result", timeout=15000)
         page.screenshot(path=f"{SHOTS}/ext-question.png")
 
-
         # ---- edit arguments, then the diff in the card
         send(page, "writefile")
         page.wait_for_selector(".tool.pending button:has-text('Edit')", timeout=15000)
@@ -167,9 +166,7 @@ def main():
         ]
         execs = [c for c in calls if c and c[0] == "exec"]
         i_true = next((i for i, c in enumerate(execs) if c[-1] == "true"), -1)
-        i_write = next(
-            (i for i, c in enumerate(execs) if c[-1].endswith("uploads/proj.zip")), -1
-        )
+        i_write = next((i for i, c in enumerate(execs) if c[-1].endswith("uploads/proj.zip")), -1)
         check("container warmed before the write", 0 <= i_true < i_write)
 
         # ---- chat list folds to a rail

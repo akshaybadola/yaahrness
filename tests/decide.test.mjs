@@ -1,4 +1,9 @@
-// The policy chain's verdict (kernel/tools.ts decide): the TCB's decision core.
+/**
+ * The policy chain's verdict (kernel/tools.ts decide): the TCB's decision core.
+ *
+ * Example:
+ *   node --test tests/decide.test.mjs
+ */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decide } from '../kernel/tools.ts'
@@ -8,8 +13,10 @@ const input = {
   call: { id: 'c', name: 't', args: {} },
   spec: { name: 't' },
   actor: 'agent',
+  /** No plugin reports settings. */
   settingsOf: () => undefined,
 }
+/** A policy `id` that always answers `d`. */
 const pol = (id, d) => ({ id, owner: 'p', check: () => d })
 
 test('READ with no policies passes without approval', async () => {

@@ -48,7 +48,6 @@ import {
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
 const MAX_USER_EVENT = 1_000_000
 const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/
-/** Shorthand: build a kernel-owned route. */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** What a route handler gets besides req and res. */
 export interface RouteCtx {
@@ -58,6 +57,7 @@ export interface RouteCtx {
   kernel?: Kernel
 }
 export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RouteCtx) => unknown
+/** Shorthand: build a kernel-owned route. */
 const R = (method: string, p: string, handler: Handler, auth?: string) =>
   compileRoute(method, p, handler as (...a: any[]) => unknown, auth, 'kernel')
 

@@ -7,10 +7,7 @@
  *   newRecord().tools                // [] (what a plugin registered, filled in by the kernel)
  */
 
-/**
- * Create an empty record of what one plugin uses/registers (shown by GET /hello and checked
- * against each plugin's README by the docs test).
- */
+/** What one plugin uses and registers. */
 export interface UsageRecord {
   tools: string[]
   routes: string[]
@@ -26,6 +23,7 @@ export interface UsageRecord {
   userEvents: string[]
 }
 
+/** A compiled route: method, path pattern, parameter names, handler. */
 export interface Route {
   method: string
   re: RegExp
@@ -36,6 +34,10 @@ export interface Route {
   pattern: string
 }
 
+/**
+ * Create an empty record of what one plugin uses/registers (shown by GET /hello and checked
+ * against each plugin's README by the docs test).
+ */
 export function newRecord(): UsageRecord {
   return {
     tools: [],

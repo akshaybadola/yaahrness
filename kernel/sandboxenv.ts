@@ -44,6 +44,7 @@ export function pluginEnv(
       }
     }
   }
+  /** Does the plugin declare any `net` hosts? */
   const declaresNet = (m: SecretManifest) => {
     const d = declared(m, 'net')
     return Array.isArray(d) && d.length > 0

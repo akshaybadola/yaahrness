@@ -166,6 +166,7 @@ export default {
        * several questions, `answers` {questionId: text | list}.
        */
       validate(p: Partial<AnswerPayload> & Record<string, unknown>) {
+        /** A text answer or a list of texts? */
         const ok = (a: unknown) =>
           typeof a === 'string' || (Array.isArray(a) && a.every((x) => typeof x === 'string'))
         const form =
@@ -295,6 +296,7 @@ export default {
         if (!answer) {
           return { content: `no answer within ${timeout / 1000}s`, data: { qid, answered: false } }
         }
+        /** An answer as one line for the tool result. */
         const show = (a: string | string[] | null | undefined): string =>
           a == null
             ? '(no answer)'

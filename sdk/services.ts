@@ -10,6 +10,10 @@
  *
  * Methods a provider implements synchronously return `Awaitable<T>`: through a plugin host or
  * the Python SDK every call is a promise, so consumers `await` them (works in process too).
+ *
+ * Example:
+ *   const sandbox = k.services.get('sandbox')            // SandboxService
+ *   const r = await sandbox.exec({ session, argv: ['ls'] })
  */
 import type { Readable, Writable } from 'node:stream'
 import type { Awaitable, ToolInfo } from './types.ts'

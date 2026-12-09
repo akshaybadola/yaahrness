@@ -46,7 +46,9 @@ export interface SessionSummary {
   fork: ForkPoint | null
 }
 
+/** A non-empty string, else undefined. */
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+/** A session header's `fork` field when it is well-formed, else null. */
 const asFork = (v: unknown): ForkPoint | null =>
   v &&
   typeof v === 'object' &&

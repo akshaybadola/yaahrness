@@ -11,9 +11,13 @@ import { boot, newSession, events, until } from './helpers.mjs'
 import { render } from '../plugins/agent-loop/render.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
+/** POST a message to the agent loop. */
 const send = (b, s, body) => b.api('POST', `/agent-loop/sessions/${s}/message`, body)
+/** The agent loop's run status of a session. */
 const status = async (b, s) => (await b.api('GET', `/agent-loop/sessions/${s}/status`)).json
+/** Wait until the session's run has finished. */
 const finished = (b, s) => until(async () => !(await status(b, s)).running, 5000, 'run to finish')
+/** A scripted model reply that calls one tool. */
 const tc = (id, name) => ({ toolCalls: [{ id, name, arguments: '{}' }] })
 
 test('queue: 409 without queue flag; queued message joins the run after the current tool step', async () => {

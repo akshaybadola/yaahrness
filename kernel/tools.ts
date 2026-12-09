@@ -25,6 +25,7 @@ import type {
 
 /** Tool tiers: READ (safe), ACT (runs only if a policy allows it, else a human confirms), APPROVE (a human always confirms). */
 export const Tier = Object.freeze({ READ: 'READ', ACT: 'ACT', APPROVE: 'APPROVE' } as const)
+/** Is `t` one of the tier names? */
 const isTier = (t: unknown): t is TierName => t === 'READ' || t === 'ACT' || t === 'APPROVE'
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_INLINE = 16_000 // chars of tool output that stay inline in the log / model context
@@ -399,6 +400,7 @@ export class Tools {
     })
     const chain = this.policies.map((p) => ({
       ...p,
+      /** Run the policy, recording that its plugin judged a call in this session (reach). */
       check: (input: PolicyInput) => {
         k.markInvoked(p.owner, sessionId) // a policy may read the session it judges
         return p.check(input)
@@ -541,7 +543,9 @@ export class Tools {
           : { isError: true, content: toolFailure(e, spec) },
       )
     } finally {
-      if (timer) clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+      }
       signal?.removeEventListener('abort', onAbort)
     }
   }

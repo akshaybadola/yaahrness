@@ -81,6 +81,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
       )
       return box
     }
+    /** Save the data folders (the sandbox restarts on its next use). */
     const save = async (mounts: Array<{ root: string; path: string; as?: string }>) => {
       try {
         await api.postEvent('sandbox-podman.mounts', { mounts })
@@ -116,6 +117,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
       list: 'sbxgit-dirs',
     })
     const dl = h('datalist', { id: 'sbxgit-dirs' })
+    /** Fill the folder suggestions with the subfolders of what is typed. */
     const browse = async () => {
       try {
         const parent = pathIn.value.includes('/') ? pathIn.value.replace(/\/[^/]*$/, '') : ''
@@ -143,6 +145,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
         h(
           'button',
           {
+            /** Add the chosen folder to the data folders. */
             onclick: () =>
               save([...current, { root: rootSel.value, path: pathIn.value.replace(/\/+$/, '') }]),
           },
@@ -184,6 +187,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
             'button',
             {
               title: 'fetch new host commits into refs/remotes/host/<branch>',
+              /** Fetch new host commits of this repo into refs/remotes/host/<branch>. */
               onclick: async () => {
                 try {
                   const u = await post(api, `/api/sandbox-git/sessions/${session}/import`, {
@@ -202,6 +206,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
           h(
             'button',
             {
+              /** Export the agent's changes of this repo for review. */
               onclick: async () => {
                 try {
                   const e = await post(api, `/api/sandbox-git/sessions/${session}/export`, {
@@ -241,6 +246,7 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
     const go = h(
       'button',
       {
+        /** Import the host repo into the sandbox workspace. */
         onclick: async () => {
           go.disabled = true
           try {
