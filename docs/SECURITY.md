@@ -26,13 +26,13 @@ them. Keep it current when a boundary changes.
 | Local processes and plugins that reach the port | **Every** route needs the API token, reads included, except `GET /hello` (says only whether the caller is signed in) and `GET /login` (`kernel/auth.js`). `/hello` never returns the token |
 | Getting the token | `<home>/api-token` (0600, owned by the user; replaced if others can read it). The home folder is 0700 and never mounted into plugins. Browsers sign in with a one-time link printed at start (`/api/login?code=…`, valid 24 h, single use per process); `npm run login` signs a fresh one from the token file. Scripts send `x-harness-token` |
 | A signed-in browser being driven by a page | The sign-in cookie is `HttpOnly; SameSite=Strict; Path=/api`, so page scripts cannot read it and other sites never send it; state-changing requests with the cookie must also carry `x-harness-request: 1`, which forms and links cannot set |
-| A settings write turning into code execution (finding A) | `PUT /config/env` writes only variables the kernel or a plugin declares (`settings.env`, `capabilities.secrets`), and never ones that pick programs or their environment: `PATH`, `LD_*`, `DYLD_*`, `NODE_*`, `NPM_*`, `PYTHON*`, `*_PROXY`, `BASH_ENV`, `ENV`, `SHELL`, `HOME`, `GIT_*`, `SSH_*`, `XDG_*`, `TMPDIR`, `SANDBOX_RUN_ARGS`, or fields marked `"handEdit": true`. Plugin settings marked `handEdit` (sandbox-podman `runArgs`, sandbox-egress `python`) are refused by `PUT /config/plugins/:id` too, and so is a change to any config key no settings field declares (sandbox-podman reads `podman`, `nsenter`, `nft`, `envFile` from its config). Set them by editing the file; the UI shows them read-only |
+| A settings write turning into code execution (finding A) | `PUT /config/env` writes only variables the kernel or a plugin declares (`settings.env`, `capabilities.secrets`), and never ones that pick programs or their environment: `PATH`, `LD_*`, `DYLD_*`, `NODE_*`, `NPM_*`, `PYTHON*`, `*_PROXY`, `BASH_ENV`, `ENV`, `SHELL`, `HOME`, `GIT_*`, `SSH_*`, `XDG_*`, `TMPDIR`, `SANDBOX_RUN_ARGS`, or fields marked `"handEdit": true`. Plugin settings marked `handEdit` (sandbox-podman `runArgs`, `podman`, `nsenter`, `nft`, `envFile`, `baseDir`; sandbox-egress `python`) are refused by `PUT /config/plugins/:id` too, and so is a change to any config key no setting declares. Set them by editing the config file; the UI shows them read-only. A shell variable overrides the file (the shell is the operator's) |
 | Sandbox files and blobs rendered as active content | `Content-Security-Policy: sandbox`, `nosniff`; only image mimes echoed for blobs. Their URLs no longer carry the token (the cookie authenticates them), so a preview's scripts cannot read it from `location.href` |
 | Plugin asset folders as a file-read proxy (finding E) | `k.assets(dir)` resolves with realpath and must stay inside the plugin's folder; served files are realpath-checked against that folder too (symlinks cannot lead out) |
 
 Does **not** protect against:
 
-- **Processes running as the same user.** They can read the token file (or `harness.env`, or the
+- **Processes running as the same user.** They can read the token file (or the config file, or the
   session logs) directly. The token keeps out what cannot read the home folder: other users,
   plugin hosts and bwrap'd plugins, the model's sandbox.
 - **The network**, if the port is exposed: there is no TLS, and adding a host to `ALLOWED_HOSTS`
@@ -204,8 +204,9 @@ directly (no network namespace); without the token that gets them only `/hello` 
   `interpreter`, `data`, or the request's `manifest` / `config` / `grant`); Settings → Plugins shows
   it under "Sandbox" in the plugin card, with network, pending requests and the probe result.
 - Refused mounts: `/`, any folder containing the harness data dir, and anything inside it other
-  than the plugin's own data dir. The data dir holds sessions, blobs, `harness.env` and every
-  plugin's data.
+  than the plugin's own data dir. The data dir holds sessions, blobs, the API token and every
+  plugin's data. The config file (it holds the API keys, and lives in the project root by default)
+  is refused too, and so is any folder holding it.
 - A confined plugin writes into the blob store only through the kernel (`blobs.put` /
   `blobs.begin`, capability `blobs`); the blob folder is never mounted.
 - Linux only. macOS (Seatbelt, `sandbox-exec`) and Windows (AppContainer, or WSL2 with bwrap) have
@@ -251,11 +252,13 @@ kernel bugs; data the user mounts read-only (`sandbox-podman.mounts`) or imports
 
 ### Secrets
 
-Credentials live in `harness.env` (mode 0600) and never enter the model's context. Out-of-process
-plugins receive only the variables they declare. In-process plugins can read all of them. Browser
-code gets secret values masked from `GET /config`. It can still overwrite declared variables in the
-env file, for example a provider endpoint so the key is sent elsewhere, but no longer variables
-that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`, …; HTTP API above).
+Credentials live in the config file (`harness.config.yaml`, mode 0600, tightened at start; never
+mountable into a plugin) and never enter the model's context. Out-of-process plugins receive only
+the variables they declare. In-process plugins can read all of them. Browser code gets secret values
+masked from `GET /config` (plugin config included; a masked value saved back keeps the stored one).
+It can still overwrite declared options, for example a provider endpoint so the key is sent
+elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`,
+…; HTTP API above). Keep the config file out of version control (`.gitignore` lists it).
 
 ## Open gaps
 

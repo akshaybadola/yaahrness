@@ -1,5 +1,5 @@
 # echo-py (example, out-of-process, Python stdlib only)
-Shows everything a process plugin can do. Protocol: `docs/PLUGIN_PROTOCOL.md`. Disabled by default; enable with `HARNESS_PLUGINS=…,echo-py` or in `harness.config.json`, and add `examples/plugins` to `pluginDirs`.
+Shows everything a process plugin can do. Protocol: `docs/PLUGIN_PROTOCOL.md`. Disabled by default; enable with `HARNESS_PLUGINS=…,echo-py` or in `harness.config.yaml` (`plugins.enabled`), and add `examples/plugins` to `pluginDirs`.
 
 ## Interfaces
 | kind | name | details |

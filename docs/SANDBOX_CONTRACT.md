@@ -70,8 +70,8 @@ anything that can run python/node can shell out.
 - Workspace (`SANDBOX_WORKSPACE`): `volume` (default) a named volume `chatsbx-ws-<session>` at the workdir (podman copies the image's folder content in on first
   use); `bind` a host folder `<SANDBOX_DIR>/<session>` (`:Z` unless `SANDBOX_VOLUME_OPTS` says otherwise); `image` the container's own layer, lost when it stops.
   Fork copies the volume with a one-off `podman run … cp -a`.
-- Nothing about the image's layout is hardcoded. `SANDBOX_WORKDIR` (`/work`) is the working folder; the environment comes from the image itself, an env file
-  (`SANDBOX_ENV_FILE`, default `<home>/sandbox.env` if present; see `sandbox/sandbox.env.example`) and `plugins.config["sandbox-podman"].env`;
+- Nothing about the image's layout is hardcoded. `SANDBOX_WORKDIR` (`/work`) is the working folder; the environment comes from the image itself, `plugins.config["sandbox-podman"].env`
+  and, if set by hand, an env file (`envFile`/`SANDBOX_ENV_FILE`; see `sandbox/sandbox.env.example`; `<home>/sandbox.env` is no longer picked up by itself: `npm run config:migrate` moves it into `env`);
   `SANDBOX_RUN_ARGS` (JSON array or words) adds `podman run` arguments, e.g. a second volume for the image's home folder or `--gpus=all`.
 - Fixed hardening: `--cap-drop=ALL --security-opt=no-new-privileges --pids-limit --memory --memory-swap --cpus --ulimit=fsize,nofile`. Configurable:
   `--read-only` (`SANDBOX_READ_ONLY`, default on), `--tmpfs` (`SANDBOX_TMPFS`, default `/tmp:rw,size=256m`), `--user` (`SANDBOX_USER`, default the image's USER),

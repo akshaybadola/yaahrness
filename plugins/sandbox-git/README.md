@@ -37,7 +37,7 @@ Forks get everything for free: the workspace (with the clone) is copied by the s
 
 ## Example
 ```
-# harness.config.json
+# harness.config.yaml (as JSON)
 "plugins": {"config": {"sandbox-git": {"roots": [{"name": "src", "path": "~/src"}]},
                        "sandbox-podman": {"mountRoots": [{"name": "data", "path": "/mnt/data"}]}}}
 

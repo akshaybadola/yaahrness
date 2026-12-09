@@ -20,10 +20,10 @@ and every plugin's README must list it (a test enforces that).
 | `serviceMethods` | per provided service, the methods an out-of-process plugin (plugin host, process plugin) may call, and where the call's session id is: `{"sandbox": {"exec": {"session": "0.session"}, "readFile": {"session": 0}, "capabilities": {}}}` (argument index, or `"<index>.<field>"`). The kernel checks that session against the caller's (`sessions` below). Unlisted methods and plain values never leave the kernel; a service without an entry offers nothing out of process. In-process callers get the service itself |
 | `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
-| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]`; `env` describe environment variables it reads (stored in `<home>/harness.env`). `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
+| `settings` | `{fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Configuration editor (see below). `fields` describe keys of `plugins.config[id]` (a field's `env` names the shell variable that overrides it; `envScale` multiplies a numeric one, e.g. minutes → ms); `env` describe settings named by a variable: one with `path` lives at `plugins.config[id].<path>` and is read with `k.env(NAME)` (the shell overrides it), one without lives under the config file's `env:` and is exported to the kernel's environment (for processes that read it, e.g. a process plugin's cloud credentials). Everything is in the one config file (`harness.config.yaml`); default < file < shell. `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
 | `default` | `false` = not enabled unless listed in config |
 
-Enabling: `harness.config.json` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }`
+Enabling: `harness.config.yaml` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }` (shown as JSON)
 or env `HARNESS_PLUGINS=a,b`. No `enabled` list = every discovered plugin except `default:false`.
 Load order is a topological sort over `requires`/`optional`; a failing plugin is rolled back (its tools, routes,
 policies, subscriptions… are removed) and reported as `status:"failed"` with its error.
@@ -35,11 +35,11 @@ k.id  k.config  k.root  k.home  k.dataDir  k.env(name)  k.kernelVersion  k.logge
 
 `k.logger(...)` logs at info; `k.logger.debug/info/warn/error(...)` at a level. Pass objects for key=value fields and
 errors as they are (their cause chain and a hint are written). Lines go to stderr, `<home>/logs/harness.log` and
-`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared in its `settings.env` (`{key, type, group?, help, default?, placeholder?}`; `default` = the value the code uses when the variable is set nowhere, shown with a "default" badge): the web UI's Config tab lists them in the section named by `settings.section` (default: the plugin id), and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
+`GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared: in its `settings.env` (`{key, path?, type, group?, help, default?, placeholder?}`; `default` = the value the code uses when the option is set nowhere, shown with a "default" badge) or as a field's `env`. The web UI's Config tab lists `settings.env` in the section named by `settings.section` (default: the plugin id), and `tests/env-declared.test.mjs` fails on an undeclared one. Debug lines always also go to
 `<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
-`k.config` is `plugins.config[<id>]` from `harness.config.json`.
+`k.config` is `plugins.config[<id>]` from the config file, with the shell overrides of the plugin's options applied (kernel/options.ts).
 
 ### Log — `k.log` (the only durable state; see EVENTS.md)
 | call | does |
@@ -187,7 +187,7 @@ are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` ser
 ## Settings schema (`settings` in plugin.json)
 
 The Configuration editor (web UI → ⚙ Configuration) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest.
-`GET /api/config` returns them; `PUT /api/config/plugins/:id` validates against them before writing `harness.config.json`.
+`GET /api/config` returns them (secret-typed values masked); `PUT /api/config/plugins/:id` validates against them before writing the config file.
 
 A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?}`:
 

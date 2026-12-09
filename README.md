@@ -40,10 +40,12 @@ manifest, an enabled plugin that does not exist); `warn`: works, but not as conf
 refused (a folder in a plugin dir without plugin.json, an unapproved mount, an egress refusal); `info`: start-up
 summary, each plugin loaded, config changes, runs. `HARNESS_LOG_LEVEL=debug npm start` (or kernel
 config `log.level`) adds per-request detail; errors carry their full cause chain and a hint (`kernel/errors.js`).
-Every environment variable the harness reads (kernel, server and plugins: `PORT`, `HOST`, `ALLOWED_HOSTS`,
-`HARNESS_*`, `SANDBOX_*`, `SANDBOX_EGRESS_*`, the LLM provider variables) is listed with help text under
-Settings → Config and saved to `harness-data/harness.env`; `npm run sandbox:build` reads that file too.
-Kernel ones are declared in `kernel/settings.js` (`KERNEL_ENV`), plugin ones in each `plugin.json` (`settings.env`).
+Every setting the harness reads (kernel, server and plugins, API keys included) is an option with one place in
+`harness.config.yaml` and a shell variable that overrides it (`PORT`, `HOST`, `ALLOWED_HOSTS`, `HARNESS_*`,
+`SANDBOX_*`, `SANDBOX_EGRESS_*`, the LLM provider variables): built-in default < config file < shell. They are listed
+with help text under Settings and in `harness.config.example.yaml`; `npm run sandbox:build` reads them too
+(`npm run config:get NAME`). Kernel ones are declared in `kernel/settings.ts` (`KERNEL_ENV`), plugin ones in each
+`plugin.json` (`settings.fields` with `env`, `settings.env`).
 Every debug line (start-up, plugin discovery and loading, each plugin's config and effective config, registrations,
 host/process spawns, podman commands, net proxy, policy decisions) always goes to `harness-data/logs/kernel.log`
 only, whatever the normal level (`log.kernelLevel` / `HARNESS_KERNEL_LOG_LEVEL`, `log.kernelFile: false` to turn it
@@ -73,7 +75,14 @@ Deleting a chat deletes its log and workspace; archiving keeps both (the contain
 Old browser-stored chats are offered for import on first load.
 
 ## Configuration
-`harness.config.yaml` (copy `harness.config.example.yaml`; `harness.config.json` still works, and `npm run config:yaml` converts it): `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>`, e.g.
+One file holds everything: `harness.config.yaml` (mode 0600: it holds API keys; the server tightens it at start).
+`harness.config.example.yaml` lists every option with its help, default and shell variable; copy what you need.
+`pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>` (each plugin's settings; llm's
+endpoints and keys are `plugins.config.llm.providers.<azure|openai|gemini>`), `server` (`port`, `host`,
+`allowedHosts`), `log`, and `env:` (variables exported to the kernel's environment, e.g. a process plugin's cloud
+credentials). A shell variable overrides the option it names (`SANDBOX_MEMORY=8g npm start`); an empty one counts as
+unset. Coming from an older harness: `npm run config:migrate` (`-- --dry-run` first) moves `harness-data/harness.env`,
+`harness-data/sandbox.env` and `harness.config.json` (still read, deprecated) into the YAML. As JSON, e.g.
 ```json
 { "plugins": { "enabled": ["llm", "agent-loop", "approvals", "sandbox-egress", "sandbox-podman", "code-exec", "sandbox-files", "sandbox-git", "ui-web"],
                "config": { "sandbox-podman": { "mountRoots": [{ "name": "data", "path": "/mnt/data" }] },
@@ -84,15 +93,16 @@ in-process with full kernel privileges; default `["plugins"]`, the harness's own
 (`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins: `mode`
 `auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`, `python` (mount a Python plugin's import folders, default on); `docs/SECURITY.md`). Node plugins outside the trusted folders run in
 their own plugin host; process plugins run as their own process.
-Env: `HARNESS_HOME`, `HARNESS_PLUGINS=a,b,c` (overrides `enabled`), `ALLOWED_HOSTS` (extra Host header values), `PORT`/`HOST` (`npm start`),
-`SANDBOX_*` (see `plugins/sandbox-podman/README.md`), `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`).
+Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `HARNESS_PLUGINS=a,b,c` (overrides
+`enabled`). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
+`SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*` (see `plugins/llm/README.md`).
 
 ## Security model
 - **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.
 - **Host files**: nothing from the host is visible unless you allow it: read-only data folders only under `mountRoots` (sandbox-podman), git repos only under `roots` (sandbox-git), imported as a fresh single-branch clone without host config or hooks. Agent work comes back only as a bundle you apply yourself, as a new branch.
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
-- **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a token for every route, reads included. The token stays in `<home>/api-token` (0600) and is never served: the browser signs in once through the one-time link printed at start (`npm run login` prints a new one) and keeps an HttpOnly cookie. Settings that pick programs (`PATH`, `LD_*`, `*_PROXY`, `SANDBOX_RUN_ARGS`, sandbox-podman `runArgs`, …) are edited in the files only. Files from the sandbox are served with a CSP sandbox.
+- **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a token for every route, reads included. The token stays in `<home>/api-token` (0600) and is never served: the browser signs in once through the one-time link printed at start (`npm run login` prints a new one) and keeps an HttpOnly cookie. Settings that pick programs (`PATH`, `LD_*`, `*_PROXY`, `SANDBOX_RUN_ARGS`, sandbox-podman `runArgs`, …) are edited in the config file only. Files from the sandbox are served with a CSP sandbox.
 - **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
 
 ## Tests
@@ -115,8 +125,8 @@ One statement per line, braces on every `if`/`for`/`while`, a doc comment on eve
 ## Configuration from the browser
 
 ⚙ **Settings** (sidebar) edits the configuration without touching files by hand. Two tabs:
-- **Config:** sections on the left (General, Server, Kernel, Provider, Sandbox, Sandbox-Egress, plus any a plugin declares), variables on the right. Each variable shows where its value comes from: **file** (`harness-data/harness.env`, mode 0600, wins over the shell), **shell**, **default** (the value the code falls back to) or **unset**. General holds the config and env file locations (editable; a change takes effect after a restart, optionally copying the current file; the shell's `HARNESS_CONFIG` / `HARNESS_ENV_FILE` win), the plugins on in new chats (agent-loop `sessionPlugins`; applied at once, pinned per chat on its first run) and custom variables; Provider also holds this browser's provider, system prompt and temperature. Edits in all sections are saved together.
+- **Config:** sections on the left (General, Server, Kernel, Provider, Sandbox, Sandbox-Egress, plus any a plugin declares), options on the right, by variable name. Each shows where its value comes from: **shell** (wins; read-only here), **config file**, **default** (the value the code falls back to) or **unset**. General holds the config file location (editable; a change takes effect after a restart, optionally copying the current file; the shell's `HARNESS_CONFIG` wins), old files the harness no longer reads, the plugins on in new chats (agent-loop `sessionPlugins`; applied at once, pinned per chat on its first run) and custom variables (`env:`); Provider also holds this browser's provider, system prompt and temperature. Edits in all sections are saved together, into the config file. Secret values are shown masked.
 - **Plugins:** enable or disable them, and edit each plugin's settings with typed forms built from the `settings` schema in its `plugin.json` (docs/PLUGIN_CONTRACT.md). Raw JSON is always available.
-- **Restart now** restarts the kernel in the same process (`kernel/host.js`) and reloads the page.
+- **Restart now** restarts the kernel in the same process (`kernel/host.ts`) and reloads the page.
 
 A new plugin needs nothing but a `settings` block in its manifest to be configurable here.
