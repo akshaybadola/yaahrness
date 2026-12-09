@@ -580,6 +580,7 @@ export function coreRoutes(k: Kernel): Route[] {
             errors.push(`${f.key} decides which programs run: change it by editing ${k.configPath}`)
           }
         }
+        errors.push(...undeclaredChanges(fields, current, next, k.configPath))
         if (errors.length) {
           return sendJson(res, 400, { error: { message: errors.join('; ') }, errors })
         }
@@ -943,6 +944,26 @@ function serveStripped(res: ServerResponse, abs: string) {
     'Cache-Control': 'no-cache',
   })
   res.end(hit.js)
+}
+
+/**
+ * Keys of a plugin's config that no settings field covers and that `next` changes. Plugins read
+ * their whole config (sandbox-podman's `podman`, `nsenter`, `envFile` pick host programs and
+ * files), so the API may only change what a field declares and validates; everything else is
+ * edited in the file, like `handEdit` fields.
+ */
+export function undeclaredChanges(
+  fields: Array<{ key: string }>,
+  current: Record<string, unknown>,
+  next: Record<string, unknown>,
+  configPath: string | null | undefined,
+): string[] {
+  const covered = new Set(fields.map((f) => String(f.key).split('.')[0]))
+  const keys = new Set([...Object.keys(current || {}), ...Object.keys(next || {})])
+  return [...keys]
+    .filter((key) => !covered.has(key))
+    .filter((key) => JSON.stringify(next?.[key]) !== JSON.stringify(current?.[key]))
+    .map((key) => `${key} is not a setting of this plugin: change it by editing ${configPath}`)
 }
 
 /**

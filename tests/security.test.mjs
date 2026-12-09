@@ -200,6 +200,23 @@ test('A: plugin settings marked handEdit (runArgs) cannot be changed through the
     assert.equal(bad.status, 400)
     assert.match((await bad.json()).error.message, /runArgs.*editing/)
     assert.equal((await put({ memory: '2g' })).status, 200, 'other fields still save')
+    // "Edit as JSON": keys no field declares are not the API's either (the engine reads them:
+    // `podman`/`nft` pick host programs, `envFile` a host file loaded into the container)
+    const putConfig = (config) =>
+      fetch(`${base}/config/plugins/sandbox-podman`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-harness-token': host.auth.token },
+        body: JSON.stringify({ config }),
+      })
+    for (const config of [
+      { memory: '2g', podman: '/tmp/evil' },
+      { memory: '2g', envFile: '/home/u/.aws/credentials' },
+    ]) {
+      const r = await putConfig(config)
+      assert.equal(r.status, 400, JSON.stringify(config))
+      assert.match((await r.json()).error.message, /not a setting of this plugin.*editing/)
+    }
+    assert.equal((await putConfig({ memory: '3g' })).status, 200, 'declared keys still save')
   } finally {
     server.close()
     await host.stop()
