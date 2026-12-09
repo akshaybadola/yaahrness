@@ -22,6 +22,7 @@ import { envFilePath } from './settings.ts'
 import { coreRoutes } from './routes.js'
 import { compileRoute, newRecord } from './router.js'
 import { Capabilities, declared } from './caps.ts'
+import { secretRefusal } from './secrets.ts'
 import { SessionGrants } from './session-grants.ts'
 import { createLogger, redact } from './logger.js'
 import { describeError } from './errors.js'
@@ -577,6 +578,10 @@ class Kernel {
       /** Read an environment variable; only names declared in `capabilities.secrets` (when declared). */
       env: (name) => {
         gate('secrets', name)
+        // in process this never refuses (kernel/secrets.ts); kept so the rule has one home
+        if (secretRefusal(kernel, { ...manifest, id: pluginId }, name)) {
+          return ''
+        }
         return env(name)
       },
       log: {

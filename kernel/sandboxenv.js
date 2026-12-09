@@ -9,6 +9,7 @@
  *   // {PATH, HOME, LANG, TELEGRAM_BOT_TOKEN: '…', HTTPS_PROXY: 'http://telegram:…@127.0.0.1:…'}
  */
 import { declared } from './caps.ts'
+import { readableSecrets } from './secrets.ts'
 
 /**
  * Build the environment for one plugin (or the union for several plugins sharing a host).
@@ -27,8 +28,9 @@ export function pluginEnv(kernel, manifests, extra = {}) {
     ...extra,
   }
   for (const m of list) {
-    for (const name of declared(m, 'secrets') || []) {
-      if (!name.includes('*') && process.env[name] !== undefined) {
+    // only secrets nobody else declares, or the operator granted (kernel/secrets.ts)
+    for (const name of readableSecrets(kernel, m)) {
+      if (process.env[name] !== undefined) {
         out[name] = process.env[name]
         kernel.caps.gate(m.id, m, 'secrets', name)
       }

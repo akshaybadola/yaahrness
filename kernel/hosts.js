@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.ts'
 import { kernelMethods } from './remote.ts'
 import { declared } from './caps.ts'
+import { readableSecrets } from './secrets.ts'
 import { pluginEnv } from './sandboxenv.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -184,9 +185,11 @@ export class PluginHosts {
     const g = this.groups.get(group) || this.spawn(group)
     g.members.set(m.id, { id: m.id, k, manifest: m, config })
     const secrets = {}
-    for (const name of declared(m, 'secrets') || []) {
-      if (!name.includes('*') && process.env[name] !== undefined) {
+    // only secrets nobody else declares, or the operator granted (kernel/secrets.ts)
+    for (const name of readableSecrets(this.kernel, m)) {
+      if (process.env[name] !== undefined) {
         secrets[name] = process.env[name]
+        this.kernel.caps.gate(m.id, m, 'secrets', name)
       }
     }
     try {

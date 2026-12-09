@@ -132,7 +132,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `policy`, `context`, `assets` | booleans |
 | `http.routes`, `http.root` | booleans |
 | `contribute`, `lifecycle` | extension points / hook names |
-| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included |
+| `secrets` | env names readable with `k.env()`; out-of-process plugins receive only these variables. The keys of the plugin's own `settings.env` are always included. Out of process, a name the kernel or another plugin also declares (e.g. `ANTHROPIC_API_KEY`, declared by `llm`) is withheld unless the operator grants it: `plugins.grants.<id>.secrets` (kernel/secrets.ts; the log shows a `SECRET WITHHELD` banner) |
 | `net` | hosts reachable through the kernel's egress proxy (out-of-process plugins), optionally with a port (`"api.x.com:443"`: that port only). A private or loopback address only when host **and port** are named literally (`"127.0.0.1:8001"`); the harness's own API port never |
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |

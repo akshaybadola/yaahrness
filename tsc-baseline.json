@@ -2,7 +2,7 @@
  "kernel/configfile.js": 4,
  "kernel/deps.js": 31,
  "kernel/errors.js": 11,
- "kernel/hosts.js": 40,
+ "kernel/hosts.js": 43,
  "kernel/logger.js": 18,
  "kernel/procplugin.js": 63,
  "kernel/router.js": 2,

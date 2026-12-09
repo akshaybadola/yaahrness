@@ -293,6 +293,8 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
 
   // versions, ranges, engines and duplicate providers are checked before anything loads
   const manifests = [...found].filter(([key]) => !key.startsWith('!')).map(([, m]) => m as Manifest)
+  // every plugin found, enabled or not: who else declares a secret (kernel/secrets.ts)
+  kernel.manifests = manifests
   const graph = depGraph(manifests, KERNEL_VERSION) as { check(id: string, enabled: Set<string>): string[] }
   const enabledSet = new Set(todo.keys())
   const plan = new Map<string, Manifest[]>()
