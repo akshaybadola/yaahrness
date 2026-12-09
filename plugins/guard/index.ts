@@ -24,7 +24,7 @@
  */
 import path from 'node:path'
 import { GrantCache } from '../../sdk/grants.ts'
-import type { Decision, PolicyInput, ToolInfo } from '../../sdk/types.ts'
+import type { Decision, PluginApi, PolicyInput, ToolInfo } from '../../sdk/types.ts'
 import { Ledger, tokensOf } from './ledger.ts'
 
 export type ApprovalMode = 'allow_all' | 'always_ask'
@@ -45,20 +45,6 @@ export interface GuardConfig {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** The parts of `k` guard uses (in process). */
-interface K {
-  config: Partial<GuardConfig> & Record<string, unknown>
-  dataDir: string
-  settings: { effective(fn: () => object): void }
-  log: { readAll(session: string): readonly unknown[] }
-  events: { on(kind: string, fn: (e: any) => void): void }
-  services: { provide(name: string, impl: object): void; optional(name: string): any }
-  policy: { add(p: { id: string; check(input: PolicyInput): Decision }): void }
-  tools: { register(spec: object): void }
-  http: { route(method: string, path: string, h: (req: any, res: any) => void): void }
-  logger: { warn(msg: string): void }
-}
-
 /** Defaults; config is merged over them. */
 export const DEFAULTS: GuardConfig = {
   timeZone: 'Asia/Kolkata',
@@ -115,7 +101,7 @@ export default {
   /**
    * Plugin entry point.
    */
-  setup(k: K) {
+  setup(k: PluginApi<Partial<GuardConfig> & Record<string, unknown>>) {
     const cfg = effectiveConfig(k.config)
     k.settings.effective(() => cfg)
     const ledger = new Ledger({ file: path.join(k.dataDir, 'ledger.json'), timeZone: cfg.timeZone })

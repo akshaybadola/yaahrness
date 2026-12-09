@@ -14,28 +14,11 @@
  *   POST /api/approvals/<call> {"session":"s1","granted":true,"remember":true}   // allow from now on
  */
 import { GrantCache } from '../../sdk/grants.ts'
-import type { Decision, PolicyInput, ToolInfo } from '../../sdk/types.ts'
-
-interface ApprovalModes {
-  covers(spec: ToolInfo, settingsOf: PolicyInput['settingsOf'], configOf?: PolicyInput['configOf']): boolean
-}
-
-/** The parts of `k` this plugin uses (all in process). */
-interface K {
-  config: { alwaysAllow?: unknown }
-  settings: { effective(fn: () => object): void }
-  log: {
-    readAll(session: string): readonly unknown[]
-    latest(session: string, kind: string): { actor?: string; payload?: { settings?: { tools?: unknown } } } | null
-  }
-  events: { on(kind: string, fn: (e: { session?: unknown }) => void): void }
-  services: { optional(name: string): ApprovalModes | undefined }
-  policy: { add(p: { id: string; check(input: PolicyInput): Decision }): void }
-}
+import type { Decision, PluginApi } from '../../sdk/types.ts'
 
 export default {
   /** Plugin entry point: registers the policy and tracks "always allow" approvals. */
-  setup(k: K) {
+  setup(k: PluginApi<{ alwaysAllow?: unknown }>) {
     k.settings.effective(() => ({ alwaysAllow: [], ...k.config }))
     /** ACT tools the operator allows everywhere (read per call: the config is the source). */
     const alwaysAllow = (): string[] =>

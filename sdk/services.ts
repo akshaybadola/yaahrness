@@ -1,0 +1,316 @@
+/**
+ * Service contracts: one interface per service name a plugin can `provide` / `get`.
+ *
+ * Type-only module (erased at run time). `PluginApi.services` is keyed by `Services`, so a
+ * provider whose methods drift from its contract no longer compiles, and a consumer gets the
+ * provider's types without importing the provider.
+ *
+ * Sessions are plain strings here: the kernel checks a caller's reach before a call reaches the
+ * provider (out of process: `serviceMethods` + session binding, PLUGIN_CONTRACT.md).
+ *
+ * Methods a provider implements synchronously return `Awaitable<T>`: through a plugin host or
+ * the Python SDK every call is a promise, so consumers `await` them (works in process too).
+ */
+import type { Readable, Writable } from 'node:stream'
+import type { Awaitable, ToolInfo } from './types.ts'
+
+// ---------------------------------------------------------------- sandbox (docs/SANDBOX_CONTRACT.md)
+
+export interface SandboxCapabilities {
+  backend: string
+  workdir: string
+  network: 'none' | 'egress'
+  persistentFiles: boolean
+  /** where read-only data folders appear, when the backend supports them */
+  mounts?: string
+  console?: 'pty' | 'exec'
+}
+
+export interface Health {
+  ok: boolean
+  backend?: string
+  problems: string[]
+  warnings?: string[]
+  version?: string
+}
+
+export interface FileInfo {
+  path: string
+  size: number
+  mime: string
+}
+
+export interface ExecOptions {
+  session: string
+  argv: string[]
+  stdin?: string | Buffer | undefined
+  env?: Record<string, string> | undefined
+  /** working folder relative to the workdir */
+  cwd?: string | undefined
+  timeoutMs?: number | undefined
+  onOutput?: ((chunk: { stream: string; text: string }) => void) | undefined
+  signal?: AbortSignal | undefined
+}
+
+export interface ExecResult {
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  timedOut: boolean
+  aborted: boolean
+  truncated: boolean
+  durationMs: number
+  files: FileInfo[]
+  containerStarted?: boolean
+}
+
+export interface SpawnOptions {
+  env?: Record<string, string> | undefined
+  cwd?: string | undefined
+}
+
+/** A long-lived process with pipes (`spawn`). */
+export interface SandboxProc {
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable
+  kill(): void
+  exited: Promise<number | null>
+}
+
+export interface PtyOptions {
+  argv?: string[]
+  cols?: number
+  rows?: number
+  env?: Record<string, string>
+  cwd?: string
+}
+
+/** An interactive terminal (`pty`, only with `console: 'pty'`). */
+export interface SandboxTerm {
+  id?: string
+  write(data: string): void
+  resize(cols: number, rows: number): void
+  kill(): void
+  onData(fn: (text: string) => void): void
+  onExit(fn: (code: number | null) => void): void
+}
+
+export interface SandboxService {
+  capabilities(): Awaitable<SandboxCapabilities>
+  health(): Promise<Health>
+  exec(o: ExecOptions): Promise<ExecResult>
+  writeFile(session: string, relPath: string, data: string | Buffer): Promise<void>
+  /** throws `{status: 400|403|404|413}`; refuses paths outside the workdir */
+  readFile(session: string, relPath: string): Promise<{ data: Buffer; size: number; mime: string }>
+  listFiles(session: string, dir?: string): Promise<FileInfo[]>
+  /** stop processes, keep files */
+  reset(session: string): Promise<void>
+  /** stop processes, delete files */
+  destroy(session: string): Promise<void>
+  /** copy a session's files (on session fork) */
+  fork(from: string, to: string): Promise<void>
+  release?(session: string): Promise<void>
+  /** kill every running container, keep files; returns how many */
+  restartAll?(): Promise<number>
+  spawn?(session: string, argv: string[], opts?: SpawnOptions): Promise<SandboxProc>
+  pty?(session: string, o: PtyOptions): Promise<SandboxTerm>
+  /** in-process only (not in `serviceMethods`): the host folder of a bind workspace, if any */
+  hostDir?(session: string): string | null
+}
+
+// ---------------------------------------------------------------- egress
+
+export interface EgressProxy {
+  host: string
+  addr: string | null
+  port: number
+  env: Record<string, string>
+}
+
+export interface EgressService {
+  list(): Awaitable<string[]>
+  /** add a domain (the proxy reloads); false when it was already there */
+  add(domain: string): Awaitable<boolean>
+  isAllowed(host: string): Awaitable<boolean>
+  health(): Awaitable<Health>
+  /** start the proxy if needed and describe it for a sandbox backend */
+  proxy(): Promise<EgressProxy>
+}
+
+// ---------------------------------------------------------------- llm
+
+/** OpenAI-style chat message (assistant messages may carry Claude's `thinking_blocks`). */
+export interface LlmMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content?: unknown
+  tool_call_id?: string
+  tool_calls?: unknown[]
+  thinking_blocks?: unknown[]
+  [k: string]: unknown
+}
+
+export interface LlmStreamArgs {
+  provider: string
+  model?: string | undefined
+  effort?: string | undefined
+  temperature?: number | undefined
+  messages: LlmMessage[]
+  tools?:
+    | Array<{
+        type: 'function'
+        function: { name: string; description?: string; parameters?: unknown }
+      }>
+    | undefined
+  signal?: AbortSignal | undefined
+  [k: string]: unknown
+}
+
+/** Text deltas `{content, reasoning}`, then one final item with `toolCalls`. */
+export interface LlmDelta {
+  content?: string
+  reasoning?: string
+  toolCalls?: Array<{ id: string; name: string; arguments: string }>
+  thinkingBlocks?: unknown[]
+  usage?: Record<string, unknown>
+  timings?: Record<string, unknown>
+  contextWindow?: number | null
+  [k: string]: unknown
+}
+
+export interface ProviderStatus {
+  ok: boolean
+  missing: string[]
+  endpoint: string
+  model: string
+  models: string[]
+  [k: string]: unknown
+}
+
+export interface LlmService {
+  stream(args: LlmStreamArgs): AsyncIterable<LlmDelta>
+  status(): Awaitable<Record<string, ProviderStatus>>
+}
+
+// ---------------------------------------------------------------- notify
+
+export type NotifyLevel = 'info' | 'warn' | 'critical'
+
+export interface Notification {
+  level?: NotifyLevel | undefined
+  title: string
+  text?: string | undefined
+  session?: string | undefined
+  data?: object | undefined
+  /** who sends it, shown on the card ("train-ops", "scheduler", …) */
+  source?: string | undefined
+}
+
+export interface NotifyPayload {
+  level: NotifyLevel
+  title: string
+  text: string
+  data?: object
+  session?: string
+  source?: string
+}
+
+export type NotifyAnswer = string | string[] | Record<string, string | string[]>
+
+export interface NotifyService {
+  send(n: Notification): Awaitable<NotifyPayload>
+  /** answer a waiting `ask_user` question from a channel; false when none waits */
+  answer(qid: string, answer: NotifyAnswer, by?: string): Awaitable<boolean>
+  /** register a delivery channel (in process: a function cannot cross the plugin pipe) */
+  addSender(fn: (payload: NotifyPayload) => unknown): void
+  /** id of the notifications session */
+  session(): Awaitable<string>
+}
+
+// ---------------------------------------------------------------- guard: budget, approval modes
+
+export interface BudgetResource {
+  used: number
+  cap: number | null
+  over: boolean
+}
+
+export interface BudgetStatus {
+  day: string
+  resources: Record<string, BudgetResource>
+}
+
+export interface BudgetService {
+  /** record usage of a resource; returns the amount counted */
+  record(resource: string, amount: number, ms?: number): Awaitable<number>
+  status(): Awaitable<BudgetStatus>
+  over(resource: string): Awaitable<boolean>
+}
+
+export interface ApprovalModesService {
+  /** whether guard decides approvals for this tool (the approvals plugin then abstains) */
+  covers(
+    spec: ToolInfo,
+    settingsOf?: (owner: string) => Record<string, unknown> | undefined,
+    configOf?: (owner: string) => Record<string, unknown> | undefined,
+  ): boolean
+}
+
+// ---------------------------------------------------------------- agent
+
+/** Run settings (provider, model, effort, temperature, tools, systemPrompt, …). */
+export type AgentSettings = Record<string, unknown>
+
+export interface InjectPayload {
+  source: string
+  event?: string
+  run_id?: string
+  text?: string
+  data?: unknown
+  [k: string]: unknown
+}
+
+export interface AgentService {
+  running(session: string): Awaitable<boolean>
+  /** start a run; throws with status 409 when one is active */
+  wake(session: string, settings: AgentSettings): Awaitable<{ done: Promise<void> }>
+  inject(
+    session: string,
+    payload: InjectPayload,
+    settings?: AgentSettings,
+  ): Awaitable<{ queued: boolean; position: number; duplicate?: boolean }>
+  settings(session: string, patch?: AgentSettings): Awaitable<AgentSettings>
+  queued(session: string): Awaitable<number>
+  stop(session: string): Awaitable<unknown>
+}
+
+// ---------------------------------------------------------------- scheduler
+
+export interface SchedulerAction {
+  describe?: string
+  run(args: Record<string, unknown>, ctx: { session: string; job: unknown; run: unknown }): unknown
+}
+
+export interface SchedulerService {
+  /** register an action jobs can run ("plugin.thing"); returns an unregister function */
+  action(name: string, a: SchedulerAction): () => void
+  actions(): Awaitable<Array<{ name: string; describe: string }>>
+  create(req: Record<string, unknown>): Promise<{ job: unknown; warnings: string[] }>
+  list(session?: string): Awaitable<unknown[]>
+  cancel(id: string): Awaitable<void>
+}
+
+// ---------------------------------------------------------------- the registry
+
+export interface Services {
+  sandbox: SandboxService // sandbox-podman (tests: sandbox-fake)
+  egress: EgressService // sandbox-egress
+  llm: LlmService // llm
+  notify: NotifyService // notify
+  budget: BudgetService // guard
+  'approval-modes': ApprovalModesService // guard
+  agent: AgentService // agent-loop
+  scheduler: SchedulerService // scheduler
+}
+
+export type ServiceName = keyof Services

@@ -7,6 +7,7 @@ stripping types, so there is **no build step and no `dist/`**. Only erasable syn
 | file | role |
 |---|---|
 | `sdk/types.ts` | shared types: branded ids (`SessionId`, `PluginId`, `CallId`, `OwnSessionId`), `Actor`, `LogEvent`, `Decision`, `Policy`, `ToolSpec`, `Capabilities`, `Manifest`, the plugin API `PluginApi` (`k`) |
+| `sdk/services.ts` | service contracts (`SandboxService`, `EgressService`, `LlmService`, `NotifyService`, `BudgetService`, `ApprovalModesService`, `AgentService`, `SchedulerService`) and the `Services` registry that types `k.services.provide/get/optional` |
 | `sdk/grants.ts` | `isTrustedGrant` (type guard): the one definition of a trusted grant, used by the kernel, approvals and guard |
 | `tsconfig.json` | strict settings; type-checks `.ts` files (`npm run typecheck`) |
 | `tsconfig.tcb.json` | the trusted computing base, still mostly `.js`, checked with `checkJs` |
@@ -34,6 +35,25 @@ In JS files, use the types from JSDoc:
 | 6a kernel | every file in `kernel/` (index, routes, hosts, procplugin, host/*, serve, deps, logger, util, errors, configfile, router, sandboxenv, secrets) | done: the TCB ratchet is at 0 errors |
 | 6b plugins | sandbox-*, code-exec, llm, agent-loop, scheduler, notify, trajectory, ui-web (server) | next |
 | 6c ui-web | React app (separate Vite build) | |
+
+## Typing a plugin
+
+```ts
+import type { PluginApi } from '../../sdk/types.ts'
+
+interface Config { cpus: number; memory: string }   // mirrors plugin.json settings
+
+export default {
+  setup(k: PluginApi<Config>) {
+    const sandbox = k.services.get('sandbox')   // SandboxService: checked against the contract
+    k.services.provide('egress', impl)          // impl must satisfy EgressService
+  },
+}
+```
+
+`PluginApi` is typed as in process (synchronous `log.*`, `services.*`). A plugin that may run in
+a plugin host `await`s every `k` call: there they return promises. Service methods that a
+provider implements synchronously are `Awaitable<T>` in the contract for the same reason.
 
 Policies get `settingsOf(owner)` (the plugin's own view, never used to loosen a check) and
 `configOf(owner)` (the operator's `plugins.config.<id>`, which may).

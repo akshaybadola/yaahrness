@@ -10,6 +10,9 @@
  * chat id ending up where a console session id belongs.
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ServiceName, Services } from './services.ts'
+
 declare const brand: unique symbol
 /** A string that is known to be a `B` (made only by code that checked it). */
 export type Brand<T, B extends string> = T & { readonly [brand]: B }
@@ -226,68 +229,150 @@ export interface Logger {
 
 export type Awaitable<T> = T | Promise<T>
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- payloads, config and request bodies are
+   untrusted data the plugin checks itself */
+
+/** An event as a plugin reads it (session ids arrive as plain strings from routes and events). */
+export type PluginEvent<P = any> = Omit<LogEvent<P>, 'session' | 'actor' | 'origin'> & {
+  readonly session: string
+  readonly actor: string
+  readonly origin?: string
+}
+
+/** The raw blob store (`k.log.blobs`, capability "blobs"; in process only). */
+export interface BlobStore {
+  put(data: Buffer | string): string
+  has(sha: string): boolean
+  get(sha: string): Buffer
+  getText(sha: string): string
+  putDataUrl(url: string): { blob: string; mime: string }
+  getDataUrl(ref: { blob: string; mime: string }): string
+}
+
+/** A session object as `k.log.open` returns it (in process only). */
+export interface SessionHandle {
+  readonly id: string
+  readonly header?: { actor?: string; title?: string; meta?: Record<string, any> } | null
+  readonly feed?: boolean
+  read(opts?: { since?: number; kinds?: string[] }): PluginEvent[]
+  readAll(until?: number): PluginEvent[]
+  latest(kind: string): PluginEvent | null
+}
+
+/** A context block: text added to a session's system prompt. */
+export interface ContextBlock {
+  id: string
+  system(session: string): Awaitable<string | null | undefined>
+  order?: number
+  requiresTools?: boolean
+}
+
+/** Tool spec as plugins register it (the run context's session is a plain string). */
+export interface PluginToolSpec extends Omit<ToolSpec, 'run' | 'tier'> {
+  tier?: Tier | undefined
+  run(args: any, ctx: ToolContext): Awaitable<ToolResult | string | null | undefined>
+  [k: string]: unknown
+}
+
 /**
- * The API object a plugin's `setup(k)` receives. In process the methods are synchronous; through
- * the plugin host / Python SDK they return promises, so plugin code `await`s them (works for both).
+ * The API object a plugin's `setup(k)` receives (`Kernel.api()`), typed as it is in process.
+ * Through the plugin host or the Python SDK every method returns a promise instead: plugin code
+ * that may run there `await`s each call (awaiting a plain value is harmless in process).
+ *
+ * `C` is the plugin's config (`plugins.config.<id>` merged with its settings defaults): check it
+ * once in `setup`, then trust the type.
  */
-export interface PluginApi {
-  readonly id: PluginId
+export interface PluginApi<C = Record<string, unknown>> {
+  readonly id: string
   readonly kernelVersion: string
-  readonly config: Record<string, unknown>
+  readonly config: C
   readonly root: string
   readonly home: string
+  /** private data directory (created on first use, mode 0700) */
   readonly dataDir: string
+  /** an environment variable; only names in `capabilities.secrets` (when declared) */
   env(name: string): string
   log: {
-    append(session: SessionId, kind: string, payload?: object, opts?: { actor?: string; parent?: number }): Awaitable<LogEvent>
-    read(session: SessionId, opts?: { kinds?: string[]; after?: number; limit?: number }): Awaitable<LogEvent[]>
-    readAll(session: SessionId): Awaitable<LogEvent[]>
-    latest(session: SessionId, kind: string): Awaitable<LogEvent | null>
-    create(opts?: { title?: string; meta?: object }): Awaitable<{ id: SessionId }>
-    list(): Awaitable<SessionSummary[]>
-    fork(id: SessionId, at?: number, opts?: object): Awaitable<{ id: SessionId }>
+    append(session: string, kind: string, payload?: object, opts?: { actor?: string }): PluginEvent
+    read(session: string, opts?: { since?: number; kinds?: string[] }): PluginEvent[]
+    readAll(session: string): PluginEvent[]
+    latest(session: string, kind: string): PluginEvent | null
+    create(opts?: { title?: string; meta?: object }): { id: string }
+    open(id: string): SessionHandle | null
+    list(): SessionSummary[]
+    fork(id: string, at?: number, opts?: { title?: string }): { id: string }
+    readonly blobs: BlobStore
   }
   events: {
-    on(kind: string, fn: (e: LogEvent) => void): void
-    emit(session: SessionId, type: string, data?: unknown): void
+    /** subscribe to persisted events of a kind (or "*"); returns an unsubscribe function */
+    on(kind: string, fn: (e: PluginEvent) => unknown): () => void
+    /** ephemeral event (not persisted): live deltas, progress, run state */
+    emit(session: string, type: string, data?: unknown): void
+    /** accept `<plugin id>.*` events posted by a UI; `validate` may throw to reject (400) */
+    acceptUser(kind: string, opts?: { validate?: (payload: any) => unknown }): void
+    onEphemeral(fn: (e: { session: string; type: string; data?: unknown }) => void): () => void
   }
   tools: {
-    register(spec: ToolSpec): void
-    list(): Awaitable<Array<Omit<ToolInfo, 'private'>>>
+    register(spec: PluginToolSpec): void
+    list(): ToolInfo[]
     dispatch(
-      session: SessionId,
+      session: string,
       call: { id: string; name: string; args?: Record<string, unknown> },
       opts?: { signal?: AbortSignal; meta?: object; actor?: string },
     ): Promise<ToolResult>
   }
   approvals: {
     /** "Always allow" `tool` in a session this plugin created (kernel writes the event). */
-    grant(session: SessionId, g: { tool: string; reason?: string }): Awaitable<LogEvent<ApprovalPayload> | null>
+    grant(session: string, g: { tool: string; reason?: string }): PluginEvent<ApprovalPayload> | null
   }
   policy: { add(p: Policy): void }
+  context: {
+    add(c: ContextBlock): void
+    collect(session: string, opts?: object): Awaitable<unknown>
+    list(): Array<{ id: string; plugin: string; order: number; requiresTools: boolean }>
+  }
   services: {
-    provide(name: string, impl: object): void
-    get<T = unknown>(name: string): { impl: T; version: string } | undefined
-    has(name: string): Awaitable<boolean>
-    optional<T = unknown>(name: string): { impl: T; version: string } | undefined
+    /** publish a service (one provider per name) */
+    provide<N extends ServiceName>(name: N, impl: Services[N]): void
+    /** a service, or throw when it is not available */
+    get<N extends ServiceName>(name: N): Services[N]
+    has(name: ServiceName): boolean
+    /** a service, or null when it is not available */
+    optional<N extends ServiceName>(name: N): Services[N] | null
   }
   http: {
-    route(method: string, path: string, handler: HttpHandler, opts?: { auth?: 'token' | 'none' }): Awaitable<void>
+    /** route mounted at /api/<plugin id><path>; auth 'token' (default) | 'query' | 'none' */
+    route(
+      method: string,
+      path: string,
+      handler: HttpHandler,
+      opts?: 'token' | 'query' | 'none' | { auth?: 'token' | 'query' | 'none' },
+    ): void
+    mountRoot(handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown): void
   }
-  settings: {
-    effective(fn: () => Record<string, unknown>): void
-    onChange(fn: (cfg: Record<string, unknown>) => void): void
+  /** expose a folder of the plugin's browser modules at /api/assets/<id>/… */
+  assets(relDir: string): void
+  /** extension-point contribution (e.g. 'ui.renderer'), listed by GET /contributions */
+  contribute(point: string, data: Record<string, unknown>): void
+  lifecycle: {
+    on(name: string, fn: (...args: any[]) => unknown): void
   }
   onStop(fn: () => Awaitable<void>): void
+  settings: {
+    /** the config the plugin actually runs with (shown by the config editor) */
+    effective(fn: (() => object) | object): void
+    /** apply a saved config without a restart (fields with apply 'live' | 'sandbox') */
+    onChange(fn: (cfg: C) => Awaitable<unknown>): void
+  }
   logger: Logger
 }
 
 export type HttpHandler = (
-  req: import('node:http').IncomingMessage,
-  res: import('node:http').ServerResponse,
-  ctx: { params: Record<string, string>; query: URLSearchParams; json(): Promise<unknown> },
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: { params: Record<string, string>; query: URLSearchParams; json(): Promise<any> },
 ) => Awaitable<void>
 
-export interface Plugin {
-  setup(k: PluginApi): Awaitable<void>
+export interface Plugin<C = Record<string, unknown>> {
+  setup(k: PluginApi<C>): Awaitable<unknown>
 }
