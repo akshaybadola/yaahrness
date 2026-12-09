@@ -986,7 +986,13 @@ class Kernel {
           }
         }
         const params = {}
-        r.keys.forEach((key, i) => (params[key] = decodeURIComponent(m[i + 1])))
+        try {
+          r.keys.forEach((key, i) => (params[key] = decodeURIComponent(m[i + 1])))
+        } catch {
+          // a malformed %-escape: answer it (an exception here left the request hanging and
+          // surfaced as an unhandled rejection, which ends the server process)
+          return fail(res, 400, 'malformed URL escape')
+        }
         if (r.plugin && auth !== 'none') {
           // a signed-in request that names a session points the route's plugin at it: the
           // user's choice, kept across restarts unless the plugin reaches it anyway

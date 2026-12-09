@@ -988,3 +988,13 @@ test('settings keys cannot reach a prototype; risky env names are hand-edit only
   }
   assert.equal(envKeyRefusal('ANTHROPIC_API_KEY', [{ key: 'ANTHROPIC_API_KEY' }]), null)
 })
+
+test('a malformed %-escape in a route parameter is a 400, and the server keeps answering', async () => {
+  const b = await boot({ plugins: [] })
+  try {
+    assert.equal((await b.fetch(`${b.base}/sessions/%E0%A4%A/events`)).status, 400)
+    assert.equal((await b.fetch(`${b.base}/hello`)).status, 200)
+  } finally {
+    await b.close()
+  }
+})

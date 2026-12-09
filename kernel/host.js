@@ -108,7 +108,17 @@ export async function createHost({ root = process.cwd(), home } = {}) {
       if (host.restarting) {
         await ready
       }
-      return host.kernel.handler(req, res, next)
+      try {
+        return await host.kernel.handler(req, res, next)
+      } catch (e) {
+        // last resort: an error that escaped the kernel's handler answers 500 instead of ending
+        // the server process as an unhandled rejection
+        host.kernel?.log?.error?.(`request ${req.method} ${req.url} failed`, e)
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+        }
+        res.end(JSON.stringify({ error: { message: 'internal error' } }))
+      }
     },
 
     /** Root handlers (the web UI) of the current kernel. */
