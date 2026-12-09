@@ -17,21 +17,45 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import type { Plugin, PluginApi } from '../../../../sdk/types.ts'
+import type {
+  ExecOptions,
+  PtyOptions,
+  SandboxService,
+  SandboxTerm,
+} from '../../../../sdk/services.ts'
 
-export default {
-  /** @param {object} k */
-  setup(k) {
+/** What the scripted terminal recorded, for assertions. */
+interface PtyLog {
+  opened: Array<{
+    session: string
+    argv?: string[] | undefined
+    cols?: number | undefined
+    rows?: number | undefined
+  }>
+  writes: string[]
+  resizes: Array<[number, number]>
+  kills: number
+  open: number
+}
+
+const plugin: Plugin<{ noPty?: boolean }> = {
+  /** Register the local "sandbox" service (real bash, scripted pty). */
+  setup(k: PluginApi<{ noPty?: boolean }>) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sbl-'))
-    const running = new Map() // session -> Set(child)
-    const ptyLog = { opened: [], writes: [], resizes: [], kills: 0, open: 0 }
-    const dir = (s) => {
+    const running = new Map<string, Set<ChildProcess>>()
+    const ptyLog: PtyLog = { opened: [], writes: [], resizes: [], kills: 0, open: 0 }
+    /** The session's folder (created on first use). */
+    const dir = (s: string) => {
       const d = path.join(root, s)
       fs.mkdirSync(d, { recursive: true })
       return d
     }
-    const svc = {
+    const svc: SandboxService & { ptyLog: PtyLog; root: string } = {
       ptyLog,
       root,
+      /** Contract: a local backend; pty unless config noPty. */
       capabilities: () => ({
         backend: 'local',
         workdir: root,
@@ -39,31 +63,39 @@ export default {
         persistentFiles: true,
         console: k.config.noPty ? 'exec' : 'pty',
       }),
+      /** Contract: always healthy. */
       health: async () => ({ ok: true, backend: 'local', problems: [] }),
-      async exec({ session, argv, timeoutMs = 10_000 }) {
+      /** Contract: run argv in the session folder with a clean environment. */
+      async exec({ session, argv, timeoutMs = 10_000 }: ExecOptions) {
         const cwd = dir(session)
-        const child = spawn(argv[0], argv.slice(1), {
+        const child = spawn(argv[0] ?? 'true', argv.slice(1), {
           cwd,
           detached: true, // own process group: reset() kills the command's children too
-          env: { PATH: process.env.PATH, HOME: cwd, LANG: 'C.UTF-8', BASELINE_VAR: 'base' },
+          env: { PATH: process.env.PATH ?? '', HOME: cwd, LANG: 'C.UTF-8', BASELINE_VAR: 'base' },
         })
         const set = running.get(session) || new Set()
         running.set(session, set)
         set.add(child)
         let stdout = ''
         let stderr = ''
-        child.stdout.on('data', (d) => (stdout += d))
-        child.stderr.on('data', (d) => (stderr += d))
+        child.stdout.on('data', (d: Buffer) => {
+          stdout += d
+        })
+        child.stderr.on('data', (d: Buffer) => {
+          stderr += d
+        })
         let timedOut = false
         const t = setTimeout(() => {
           timedOut = true
           try {
-            process.kill(-child.pid, 'SIGKILL')
+            process.kill(-(child.pid ?? 0), 'SIGKILL')
           } catch {
             // already gone
           }
         }, timeoutMs)
-        const code = await new Promise((r) => child.on('close', (c, sig) => r(sig ? 137 : c)))
+        const code = await new Promise<number | null>((r) =>
+          child.on('close', (c, sig) => r(sig ? 137 : c)),
+        )
         clearTimeout(t)
         set.delete(child)
         return {
@@ -77,15 +109,17 @@ export default {
           files: [],
         }
       },
-      async reset(session) {
+      /** Contract: kill the session's running commands (and their children). */
+      async reset(session: string) {
         for (const c of running.get(session) || []) {
           try {
-            process.kill(-c.pid, 'SIGKILL')
+            process.kill(-(c.pid ?? 0), 'SIGKILL')
           } catch {
             // already gone
           }
         }
       },
+      /** Contract: not needed by the console tests. */
       writeFile: async () => {},
       readFile: async () => ({ data: Buffer.alloc(0), size: 0, mime: 'text/plain' }),
       listFiles: async () => [],
@@ -93,15 +127,21 @@ export default {
       fork: async () => {},
     }
     if (!k.config.noPty) {
-      svc.pty = async (session, { argv, cols, rows } = {}) => {
+      /** Contract (optional): the scripted terminal described above. */
+      svc.pty = async (
+        session: string,
+        { argv, cols, rows }: PtyOptions = {},
+      ): Promise<SandboxTerm> => {
         ptyLog.opened.push({ session, argv, cols, rows })
         ptyLog.open += 1
-        const dataFns = []
-        const exitFns = []
-        let exited = null
+        const dataFns: Array<(d: string) => void> = []
+        const exitFns: Array<(code: number | null) => void> = []
+        let exited: { code: number | null } | null = null
         let line = ''
-        const out = (d) => setImmediate(() => dataFns.forEach((fn) => fn(d)))
-        const exit = (code) => {
+        /** Send output to the listeners (asynchronously, like a real pty). */
+        const out = (d: string) => setImmediate(() => dataFns.forEach((fn) => fn(d)))
+        /** End the terminal once. */
+        const exit = (code: number | null) => {
           if (exited) {
             return
           }
@@ -110,7 +150,7 @@ export default {
           setImmediate(() => exitFns.forEach((fn) => fn(code)))
         }
         return {
-          write: (d) => {
+          write: (d: string) => {
             if (exited) {
               return
             }
@@ -137,13 +177,23 @@ export default {
               exit(Number(m[1]))
             }
           },
-          resize: (c, r) => ptyLog.resizes.push([c, r]),
+          resize: (c: number, r: number) => {
+            ptyLog.resizes.push([c, r])
+          },
           kill: () => {
             ptyLog.kills += 1
             exit(null)
           },
-          onData: (fn) => dataFns.push(fn),
-          onExit: (fn) => (exited ? fn(exited.code) : exitFns.push(fn)),
+          onData: (fn: (d: string) => void) => {
+            dataFns.push(fn)
+          },
+          onExit: (fn: (code: number | null) => void) => {
+            if (exited) {
+              fn(exited.code)
+            } else {
+              exitFns.push(fn)
+            }
+          },
         }
       }
     }
@@ -151,3 +201,5 @@ export default {
     k.onStop(() => fs.rmSync(root, { recursive: true, force: true }))
   },
 }
+
+export default plugin

@@ -1,6 +1,7 @@
 {
   "id": "spawn-demo",
   "version": "1.0.0",
+  "entry": "index.ts",
   "description": "Test fixture: keeps a process running in the session's sandbox through sandbox.spawn and stores blobs, written the same way it would be in-process, to check both work from a plugin host.",
   "default": false,
   "requires": { "sandbox": "^1.0.0" },

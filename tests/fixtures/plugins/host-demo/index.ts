@@ -6,17 +6,27 @@
  *   dispatch hd_info {} -> {"remote": true, "secret": "s3", "pid": 1234, "fsDenied": true}
  */
 import fs from 'node:fs'
+import type { Plugin, PluginApi, ToolContext } from '../../../../sdk/types.ts'
 
-export default {
+/* eslint-disable @typescript-eslint/no-explicit-any -- services outside the SDK registry are untyped */
+
+/** `k.services` for names outside the SDK's registry (this fixture's own and echo-svc). */
+interface AnyServices {
+  provide(name: string, impl: object): unknown
+  optional(name: string): any
+}
+
+const plugin: Plugin = {
   /** Register tools, a service, a policy, a context block, a route and a subscription. */
-  async setup(k) {
-    const seen = []
-    const listeners = []
-    await k.services.provide('host-demo', {
+  async setup(k: PluginApi) {
+    const services = k.services as unknown as AnyServices
+    const seen: number[] = []
+    const listeners: Array<(s: string) => unknown> = []
+    await services.provide('host-demo', {
       /** Add two numbers. */
-      add: (a, b) => a + b,
+      add: (a: number, b: number) => a + b,
       /** Remember a callback and call it right away. */
-      onTick: async (fn) => {
+      onTick: async (fn: (s: string) => unknown) => {
         listeners.push(fn)
         return fn('tick')
       },
@@ -34,7 +44,7 @@ export default {
     await k.context.add({
       id: 'host-demo',
       /** Context text computed per session. */
-      system: async (session) => `host-demo context for ${session}`,
+      system: async (session: string) => `host-demo context for ${session}`,
     })
     await k.http.route('POST', '/echo', async (req, res, ctx) => {
       const body = await ctx.json()
@@ -50,10 +60,10 @@ export default {
         try {
           fs.readFileSync('/etc/hostname')
         } catch (e) {
-          fsDenied = e.code === 'ERR_ACCESS_DENIED'
+          fsDenied = (e as NodeJS.ErrnoException).code === 'ERR_ACCESS_DENIED'
         }
         return JSON.stringify({
-          remote: Boolean(k.remote),
+          remote: Boolean((k as PluginApi & { remote?: unknown }).remote),
           secret: k.env('HOST_DEMO_KEY'),
           other: process.env.OTHER_SECRET || null,
           pid: process.pid,
@@ -66,8 +76,8 @@ export default {
       name: 'hd_slow',
       description: 'Wait until cancelled',
       /** Resolve when aborted or after 5 s. */
-      run: (args, ctx) =>
-        new Promise((resolve) => {
+      run: (args: unknown, ctx: ToolContext) =>
+        new Promise<string | { aborted: true; content: string }>((resolve) => {
           const t = setTimeout(() => resolve('finished'), 5000)
           ctx.signal.addEventListener('abort', () => {
             clearTimeout(t)
@@ -87,9 +97,11 @@ export default {
       description: 'Call the optional echo-svc service',
       /** Use a service through the remote k. */
       run: async () => {
-        const svc = await k.services.optional('echo-svc')
+        const svc = await services.optional('echo-svc')
         return svc ? String(await svc.shout('hi')) : 'none'
       },
     })
   },
 }
+
+export default plugin

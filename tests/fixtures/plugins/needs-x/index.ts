@@ -4,7 +4,11 @@
  * Example:
  *   boot({ plugins: ['needs-x'] })   // status "failed": requires service "x"
  */
-export default {
+import type { Plugin } from '../../../../sdk/types.ts'
+
+const plugin: Plugin = {
   /** Does nothing: the interesting part is its manifest, which requires a missing service. */
   setup() {},
 }
+
+export default plugin

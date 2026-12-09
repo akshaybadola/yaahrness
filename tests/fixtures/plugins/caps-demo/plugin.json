@@ -1,6 +1,7 @@
 {
   "id": "caps-demo",
   "version": "1.0.0",
+  "entry": "index.ts",
   "description": "Test fixture: declares a narrow set of capabilities and exposes calls that stay inside or go outside it.",
   "default": false,
   "capabilities": {

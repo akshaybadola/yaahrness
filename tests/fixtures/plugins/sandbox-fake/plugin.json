@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "TEST-ONLY in-memory sandbox backend: proves that code-exec depends only on the sandbox contract (no podman, no host files).",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "provides": [
     "sandbox"
   ],

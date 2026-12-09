@@ -1,1 +1,1 @@
-{ "id": "needs-x", "requires": ["nonexistent"], "default": false, "capabilities": {} }
+{ "id": "needs-x", "entry": "index.ts", "requires": ["nonexistent"], "default": false, "capabilities": {} }

@@ -1,6 +1,7 @@
 {
   "id": "user-kinds",
   "version": "1.0.0",
+  "entry": "index.ts",
   "description": "Test fixture: accepts UI events of kind user-kinds.vote with a validator.",
   "default": false,
   "capabilities": {"events": {"user": ["user-kinds.vote"]}}

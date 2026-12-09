@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "TEST-ONLY sandbox backend: exec runs real bash in a temporary folder per session (no isolation), pty is a scripted fake terminal. For the sandbox console's contract tests.",
   "runtime": "node",
-  "entry": "index.js",
+  "entry": "index.ts",
   "provides": ["sandbox"],
   "serviceMethods": {
     "sandbox": {

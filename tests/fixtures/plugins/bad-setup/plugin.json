@@ -1,1 +1,1 @@
-{ "id": "bad-setup", "provides": ["badsvc"], "default": false, "capabilities": {"tools": {"register": ["bad_tool"]}, "http": {"routes": true}, "policy": true, "events": {"subscribe": ["user"]}} }
+{ "id": "bad-setup", "entry": "index.ts", "provides": ["badsvc"], "default": false, "capabilities": {"tools": {"register": ["bad_tool"]}, "http": {"routes": true}, "policy": true, "events": {"subscribe": ["user"]}} }

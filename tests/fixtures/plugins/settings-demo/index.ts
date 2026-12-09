@@ -5,12 +5,14 @@
  * Example:
  *   GET /api/settings-demo/state  ->  {config: {...}, model: "gpt-x", endpoint: "http://e"}
  */
-export default {
+import type { Plugin, PluginApi } from '../../../../sdk/types.ts'
+
+const plugin: Plugin = {
   /** Register the state route. */
-  setup(k) {
+  setup(k: PluginApi) {
     // defaults merged with the saved config: what "Edit as JSON" starts from
     k.settings.effective(() => ({ count: 1, mode: 'a', limits: { max: 5 }, ...k.config }))
-    let live = null // config handed to settings.onChange (fields with apply: live|sandbox)
+    let live: Record<string, unknown> | null = null // config handed to settings.onChange (fields with apply: live|sandbox)
     k.settings.onChange((config) => {
       live = config
     })
@@ -27,3 +29,5 @@ export default {
     })
   },
 }
+
+export default plugin

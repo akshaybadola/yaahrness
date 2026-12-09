@@ -1,6 +1,7 @@
 {
   "id": "settings-demo",
   "version": "1.0.0",
+  "entry": "index.ts",
   "description": "Test fixture: one settings field of every type, env fields (one placed in its config, one field with a shell variable), and a route that reports what it got.",
   "default": false,
   "settings": {

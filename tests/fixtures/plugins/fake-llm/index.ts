@@ -6,25 +6,43 @@
  *   globalThis.__llm.script.push({ toolCalls: [{ id: 'c1', name: 'bash', arguments: '{"command":"ls"}' }] })
  *   // each stream() call consumes one step; globalThis.__llm.requests records what was asked
  */
-// globalThis.__llm = { script: [ (req) => ({content, toolCalls:[{id,name,arguments}]}) | {content,...} ], requests: [] }
-export default {
+import type { Plugin, PluginApi } from '../../../../sdk/types.ts'
+import type { LlmDelta, LlmStreamArgs } from '../../../../sdk/services.ts'
+
+/** One scripted answer. */
+interface Step {
+  content?: string
+  toolCalls?: Array<{ id: string; name: string; arguments: string }>
+  thinkingBlocks?: unknown[]
+  /** wait this many ms (or until aborted) first */
+  wait?: number
+  /** throw this message instead of answering */
+  throw?: string
+}
+
+/** The test's handle: steps to answer with (or functions of the request) and what was asked. */
+interface Script {
+  script: Array<Step | ((req: LlmStreamArgs) => Step | Promise<Step>)>
+  requests: unknown[]
+}
+
+const plugin: Plugin = {
   /** Provides a scripted "llm" service driven by `globalThis.__llm`. */
-  setup(k) {
+  setup(k: PluginApi) {
     k.services.provide('llm', {
       /** No providers are configured. */
       status: () => ({}),
       /** Pop the next scripted step (content, toolCalls, wait or throw) and stream it. */
-      async *stream(req) {
-        const h = globalThis.__llm
+      async *stream(req: LlmStreamArgs): AsyncGenerator<LlmDelta> {
+        const h = (globalThis as typeof globalThis & { __llm: Script }).__llm
         h.requests.push(JSON.parse(JSON.stringify({ ...req, signal: undefined })))
-        let step = h.script.shift() || { content: 'done' }
-        if (typeof step === 'function') {
-          step = await step(req)
-        }
-        if (step.wait) {
+        const next = h.script.shift() || { content: 'done' }
+        const step = typeof next === 'function' ? await next(req) : next
+        const wait = step.wait
+        if (wait) {
           await new Promise((res) => {
             req.signal?.addEventListener('abort', res)
-            setTimeout(res, step.wait)
+            setTimeout(res, wait)
           })
         }
         if (step.throw) {
@@ -42,3 +60,5 @@ export default {
     })
   },
 }
+
+export default plugin

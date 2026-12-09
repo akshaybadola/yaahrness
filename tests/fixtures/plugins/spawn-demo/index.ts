@@ -11,21 +11,33 @@
  * Example (tests/remote-spawn.test.mjs):
  *   await b.kernel.tools.dispatch(s, { id: 'c1', name: 'sd_echo', args: { text: 'hi' } })
  */
-export default {
-  /**
-   * Register the tools.
-   *
-   * @param {object} k  kernel API object
-   */
-  async setup(k) {
+import type { Plugin, PluginApi, ToolContext } from '../../../../sdk/types.ts'
+import type { SandboxProc } from '../../../../sdk/services.ts'
+
+/** A session's `cat`: its process, unread output and who waits for the next line. */
+interface Proc {
+  proc: SandboxProc
+  buf: string
+  waiters: Array<(line: string) => void>
+}
+
+const plugin: Plugin = {
+  /** Register the tools. */
+  async setup(k: PluginApi) {
     const sandbox = await k.services.get('sandbox')
-    const procs = new Map() // session -> {proc, buf, waiters}
+    const procs = new Map<string, Proc>()
     /** The session's running `cat`, started on first use. */
-    const proc = async (session) => {
-      if (!procs.has(session)) {
+    const proc = async (session: string): Promise<Proc> => {
+      let st = procs.get(session)
+      if (!st) {
+        if (!sandbox.spawn) {
+          throw new Error('the sandbox cannot spawn')
+        }
         const p = await sandbox.spawn(session, ['cat'])
-        const st = { proc: p, buf: '', waiters: [] }
-        p.stdout.on('data', (d) => {
+        const fresh: Proc = { proc: p, buf: '', waiters: [] }
+        st = fresh
+        p.stdout.on('data', (d: Buffer) => {
+          const st = fresh
           st.buf += d.toString()
           let i
           while ((i = st.buf.indexOf('\n')) >= 0) {
@@ -36,7 +48,7 @@ export default {
         })
         procs.set(session, st)
       }
-      return procs.get(session)
+      return st
     }
     const obj = { type: 'object', properties: {} }
     k.tools.register({
@@ -44,9 +56,10 @@ export default {
       description: 'echo a line through the spawned process',
       parameters: obj,
       tier: 'READ',
-      run: async (a, ctx) => {
+      /** Write a line and wait for it to come back. */
+      run: async (a: { text: string }, ctx: ToolContext) => {
         const st = await proc(ctx.session)
-        const line = new Promise((resolve) => st.waiters.push(resolve))
+        const line = new Promise<string>((resolve) => st.waiters.push(resolve))
         st.proc.stdin.write(`${a.text}\n`)
         return { content: await line }
       },
@@ -56,9 +69,13 @@ export default {
       description: 'kill the spawned process',
       parameters: obj,
       tier: 'READ',
-      run: async (a, ctx) => {
+      /** Kill the process and report its exit code. */
+      run: async (a: unknown, ctx: ToolContext) => {
         const st = procs.get(ctx.session)
         procs.delete(ctx.session)
+        if (!st) {
+          return { content: 'not running', isError: true }
+        }
         st.proc.kill()
         return { content: String(await st.proc.exited) }
       },
@@ -68,7 +85,8 @@ export default {
       description: 'store and read back a blob',
       parameters: obj,
       tier: 'READ',
-      run: async (a) => {
+      /** Store a blob and read it back. */
+      run: async (a: { text: string }) => {
         const blob = await k.log.blobs.put(a.text)
         const back = await k.log.blobs.getText(blob)
         return { content: JSON.stringify({ blob, back }) }
@@ -76,3 +94,5 @@ export default {
     })
   },
 }
+
+export default plugin

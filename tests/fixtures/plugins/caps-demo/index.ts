@@ -5,16 +5,18 @@
  *   dispatch caps_try {what: "append-own"}   -> ok
  *   dispatch caps_try {what: "append-other"} -> 'capability "events.append" (other.kind) not declared'
  */
-export default {
+import type { Plugin, PluginApi, ToolContext } from '../../../../sdk/types.ts'
+
+const plugin: Plugin = {
   /** Register caps_try. */
-  setup(k) {
+  setup(k: PluginApi) {
     k.tools.register({
       name: 'caps_try',
       description: 'Try one kernel call',
       parameters: { type: 'object', properties: { what: { type: 'string' } } },
       /** Run the requested call and report the outcome. */
-      run: (args, ctx) => {
-        const tries = {
+      run: (args: { what: string }, ctx: ToolContext) => {
+        const tries: Record<string, () => unknown> = {
           'append-own': () => k.log.append(ctx.session, 'caps-demo.note', {}),
           'append-other': () => k.log.append(ctx.session, 'other.kind', {}),
           secret: () => k.env('CAPS_DEMO_KEY'),
@@ -22,12 +24,14 @@ export default {
           route: () => k.http.route('GET', '/x', () => {}),
         }
         try {
-          const v = tries[args.what]()
+          const v = tries[args.what]?.()
           return `ok ${typeof v === 'string' ? v : ''}`.trim()
         } catch (e) {
-          return { isError: true, content: e.message }
+          return { isError: true, content: (e as Error).message }
         }
       },
     })
   },
 }
+
+export default plugin

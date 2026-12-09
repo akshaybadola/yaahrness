@@ -1,1 +1,1 @@
-{ "id": "fake-llm", "version": "0", "description": "TEST ONLY: scripted llm service", "provides": ["llm"], "default": false, "capabilities": {} }
+{ "id": "fake-llm", "entry": "index.ts", "version": "0", "description": "TEST ONLY: scripted llm service", "provides": ["llm"], "default": false, "capabilities": {} }
