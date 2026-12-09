@@ -2,7 +2,7 @@
  * Slash commands in the composer: parse `/name args`, look the name up, run it, and complete
  * names and arguments for the `/` popup. No React here, so it runs in node tests.
  *
- * Commands come from two places: the built-ins (builtins.js) and `ui.command` contributions
+ * Commands come from two places: the built-ins (builtins.ts) and `ui.command` contributions
  * (docs/UI_CONTRACT.md). Built-ins win a name clash; a plugin command always stays reachable as
  * `/plugin:name`. `//text` sends `/text` as a plain message.
  *

@@ -16,7 +16,7 @@ The browser UI (React + Vite, sources in `web/`). It is a client of the kernel H
 | host API | `openChat(id)` | plugin modules switch to a chat or feed (e.g. notification links) |
 | toasts | `notify` pings on `GET /stream` | `Toasts.jsx` (model in `toasts.js`): a toast bottom right for each notification in any session, except in the open chat while the page is visible. Info fades after 6 s, warn after 10 s; critical and `ask_user` questions stay until closed. Critical ones toast even in the open chat; the browser setting *Toast notifications from the open chat too* (Settings → This browser, localStorage `harness.toasts.always`) does it for all. One toast per notification (notify logs it twice when it names a session; the copy in that session wins). Click opens the chat. At most 5 at once |
 | tools / services / policies / context / events / lifecycle | – | |
-| files | `web/src/*` (sources), `dist/` (build output) | |
+| files | `web/src/*` (TypeScript sources, checked by `tsconfig.web.json`), `dist/` (build output) | |
 
 Plugins (under the chat list) = per-session checkboxes for plugins that add tools or context; posts `agent-loop.plugins` `{disabled}` and applies from the next model call.
 

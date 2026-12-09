@@ -21,6 +21,12 @@ import {
 import { BUILTINS } from '../plugins/ui-web/web/src/builtins.ts'
 import { emptyExtensions } from '../plugins/ui-web/web/src/extensions.ts'
 import { fold } from '../plugins/ui-web/web/src/events.ts'
+import {
+  EFFORT_OPTIONS,
+  flatten,
+  mergeSettings,
+  overlay,
+} from '../plugins/ui-web/web/src/settings.ts'
 
 /** A fake app-side `ui` that records what commands do. */
 function fakeUi(over = {}) {
@@ -247,4 +253,24 @@ test('names from plugins and the model never resolve to inherited properties', a
   )
   assert.equal(msgs[0].role, 'tool')
   assert.equal(msgs[0].name, 'constructor')
+})
+
+test('settings keep every effort the picker offers; unknown values fall back', () => {
+  for (const [v] of EFFORT_OPTIONS) {
+    assert.equal(mergeSettings({ effort: v }).effort, v, v || 'default')
+  }
+  assert.equal(mergeSettings({ effort: 'extreme' }).effort, '')
+  const defaults = mergeSettings({ provider: 'openai', models: { openai: 'm1' } })
+  const s = overlay(defaults, { effort: 'max', model: 'm2', tools: 'auto' })
+  assert.equal(s.effort, 'max')
+  assert.deepEqual(flatten(s), {
+    provider: 'openai',
+    model: 'm2',
+    effort: 'max',
+    temperature: '',
+    tools: 'auto',
+    systemPrompt: '',
+  })
+  assert.equal(mergeSettings({ provider: 'constructor', tools: 'yes' }).provider, 'azure')
+  assert.equal(mergeSettings({ tools: 'yes' }).tools, 'off')
 })

@@ -3,7 +3,7 @@
  *
  * Example:
  *   const { events, live, running, error } = useSession(sessionId)
- *   const messages = fold(events, live)     // see events.js
+ *   const messages = fold(events, live)     // see events.ts
  */
 import { useEffect, useRef, useState } from 'react'
 import { agentStatus, getEvents, streamUrl } from './api.ts'

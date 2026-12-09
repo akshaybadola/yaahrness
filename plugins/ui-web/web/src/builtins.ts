@@ -1,7 +1,7 @@
 /**
  * The composer's built-in slash commands. Each is `{name, aliases?, args?, help, run, complete?}`;
  * `run({argv, rest, api, ui})` gets the host API (`ctx.api`, docs/UI_CONTRACT.md) and `ui`, the
- * app-side actions App.jsx provides:
+ * app-side actions App.tsx provides:
  *
  *   notice(text)            one-line notice (errors, confirmations)
  *   show(markdown)          a dismissable output box above the composer (lists, tables)
@@ -9,7 +9,7 @@
  *   ensureSession()         that id, creating a chat when none is open
  *   running()               is the agent running in the open chat?
  *   events()                the open chat's events
- *   stats()                 usageStats(events) (events.js)
+ *   stats()                 usageStats(events) (events.ts)
  *   settings()              current settings; models() the provider's models; effortOptions [[v, label]]
  *   setModel(m), setEffort(e), setTools(t)
  *   newChat(), fork(title?), archive(), rename(title), exportChat('json'|'md')
@@ -18,7 +18,7 @@
  *   pluginOff(id), commands()  the command table (for /help)
  *
  * Example:
- *   const commands = buildRegistry(BUILTINS, contributed)   // commands.js
+ *   const commands = buildRegistry(BUILTINS, contributed)   // commands.ts
  *   await run(resolve('/tools ask', commands), { api, ui })
  */
 import * as http from './api.ts'

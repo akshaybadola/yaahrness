@@ -14,7 +14,7 @@
  *   ui.link     {title, href}               a link in the sidebar
  *   ui.command  {name, aliases?, args?, help?, module}  a `/name` command in the composer; the
  *                                           module exports `run({argv, rest, api, ui})` and
- *                                           optionally `complete(...)` (commands.js)
+ *                                           optionally `complete(...)` (commands.ts)
  *
  * Every module exports `mount(host, ctx)` -> {update(ctx), destroy()} (toolbar modules: `run`).
  *
@@ -172,7 +172,7 @@ export function makeApi({
       }),
     url: tokenUrl,
     /**
-     * Listen to the global stream over the page's one shared connection (see api.js onGlobal):
+     * Listen to the global stream over the page's one shared connection (see api.ts onGlobal):
      * `const off = api.onGlobal('session', (e) => …)`. Prefer it to `new EventSource('/api/stream')`:
      * every EventSource holds one of the browser's 6 connections to the harness for good.
      */

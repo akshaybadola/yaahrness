@@ -4,9 +4,10 @@
  * only caches what it shows.
  *
  * Example:
- *   createRoot(document.getElementById('root')).render(<App />)   // see main.jsx
+ *   createRoot(document.getElementById('root')).render(<App />)   // see main.tsx
  */
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, UIEvent } from 'react'
 import Markdown from './Markdown.tsx'
 import * as api from './api.ts'
 import ConfigEditor from './config/ConfigEditor.tsx'
@@ -15,6 +16,88 @@ import Toasts from './Toasts.tsx'
 import { setToastAlways, toastAlways } from './toasts.ts'
 import { fold, usageStats, msgTime } from './events.ts'
 import { useSession } from './session.ts'
+import type {
+  ContextBreakdown,
+  Hello,
+  LlmConfig,
+  QueuedMessage,
+  SandboxHealth,
+  SearchResult,
+  SessionPlugin,
+  SessionSummary,
+} from './api.ts'
+import type {
+  AppUi,
+  AssistantMsg,
+  Extensions,
+  ExtValue,
+  FlatSettings,
+  ImageRef,
+  Msg,
+  PanelEntry,
+  Provider,
+  RetryInfo,
+  Settings,
+  ToolbarEntry,
+  ToolsMode,
+  UiApi,
+  UsageStats,
+  UserMsg,
+} from './types.ts'
+import type { Suggestion } from './commands.ts'
+import type { OnDecide } from './tools/ToolCard.tsx'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- settings and panel state come from
+   localStorage and the log (checked by mergeSettings / overlay) */
+
+/** The side pane of one chat: the tab on screen, the props each panel last opened with, and the
+ * state each saved (api.savePanelState). */
+interface PaneState {
+  active?: string | null | undefined
+  props: Record<string, Record<string, unknown>>
+  saved: Record<string, Record<string, unknown>>
+}
+
+/** Provenance a plugin attaches to a message (a PDF selection, an upload). */
+interface MetaItem {
+  kind?: string | undefined
+  cite?: string | undefined
+  title?: string | undefined
+  [k: string]: unknown
+}
+
+/** What is handed to the composer: text, images, provenance (`append`: after what is typed). */
+interface Prefill {
+  text?: string
+  images?: string[]
+  meta?: MetaItem[]
+  append?: boolean
+}
+
+/** A file being uploaded into the sandbox, as its chip shows it. */
+interface Upload {
+  key: string
+  name: string
+  size: number
+  status: 'uploading' | 'done' | 'error'
+  path?: string
+  workdir?: string
+  error?: string
+}
+
+/** What a slash command showed (ui.show). */
+interface CmdOutput {
+  title: string
+  md: string
+}
+
+/** The composer's send path (App's send). */
+type SendFn = (
+  text: string,
+  images?: ImageRef[],
+  meta?: MetaItem[],
+  opts?: { interrupt?: boolean },
+) => Promise<void>
 
 /** Three bouncing dots: the model is working on a reply. */
 function Dots() {
@@ -28,7 +111,7 @@ function Dots() {
 }
 
 /** Compact token count: 950, 12.3k, 1.05M. */
-const fmtTok = (n) =>
+const fmtTok = (n: number) =>
   n >= 1e6
     ? `${(n / 1e6).toFixed(2)}M`
     : n >= 1e4
@@ -37,9 +120,8 @@ const fmtTok = (n) =>
         ? `${(n / 1e3).toFixed(1)}k`
         : `${n}`
 
-/** No UI contributions loaded (yet). */
 /** "2.3 MB" */
-const fmtBytes = (n) =>
+const fmtBytes = (n: number) =>
   n >= 1048576
     ? `${(n / 1048576).toFixed(1)} MB`
     : n >= 1024
@@ -50,28 +132,19 @@ const fmtBytes = (n) =>
 const isNarrow = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(max-width: 720px)').matches
 
-const EMPTY_EXT = {
-  renderers: {},
-  attach: {},
-  panels: {},
-  toolcards: {},
-  toolbar: [],
-  links: [],
-  commands: [],
-}
+/** No UI contributions loaded (yet). */
+const EMPTY_EXT: Extensions = emptyExtensions()
 
 /** Seconds with one decimal. */
-const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`
+const fmtSec = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
 /** USD with precision that suits the amount: $0.0042, $0.37, $12.40. */
-const fmtUsd = (x) => `$${x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2)}`
+const fmtUsd = (x: number) => `$${x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2)}`
 
 /**
  * One muted line above the input: last reply's tokens and timings, session totals, context use.
- *
- * @param {{stats: ReturnType<typeof usageStats>}} props
  */
-function StatsLine({ stats }) {
+function StatsLine({ stats }: { stats: UsageStats }) {
   const l = stats.last
   if (!l) {
     return null
@@ -108,7 +181,7 @@ function StatsLine({ stats }) {
       : `context ${fmtTok(l.ctx)}`,
   )
   if (stats.cost || stats.unpriced) {
-    // "+" marks a lower bound: some calls used a model with no entry in pricing.js
+    // "+" marks a lower bound: some calls used a model with no entry in pricing.ts
     parts.unshift(`cost ${fmtUsd(stats.cost)}${stats.unpriced ? '+' : ''}`)
   }
   return <span>{parts.join(' · ')}</span>
@@ -118,11 +191,19 @@ function StatsLine({ stats }) {
  * The stats line plus the context controls: a rough breakdown of what the model sees (system
  * prompt, tool definitions, history; agent-loop's GET …/context) and a Compact button that
  * summarizes the older part now (POST …/compact).
- *
- * @param {{stats: object, session: string|null, running: boolean, onNotice: Function}} props
  */
-function StatsBar({ stats, session, running, onNotice }) {
-  const [parts, setParts] = useState(null)
+function StatsBar({
+  stats,
+  session,
+  running,
+  onNotice,
+}: {
+  stats: UsageStats
+  session: string | null
+  running: boolean
+  onNotice: (text: string) => void
+}) {
+  const [parts, setParts] = useState<ContextBreakdown | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => setParts(null), [session])
   if (!session) {
@@ -134,19 +215,25 @@ function StatsBar({ stats, session, running, onNotice }) {
       setParts(null)
       return
     }
+    if (!session) {
+      return
+    }
     try {
       setParts(await api.contextBreakdown(session))
     } catch (e) {
-      onNotice(e.message)
+      onNotice((e as Error).message)
     }
   }
   /** Summarize the older messages now. */
   const compact = async () => {
+    if (!session) {
+      return
+    }
     setBusy(true)
     try {
       const r = await api.compact(session)
       onNotice(
-        r.upto
+        r.upto !== undefined
           ? `Compacted up to #${r.upto}: context ≈ ${Math.round(r.before / 1000)}k → ` +
               `${Math.round(r.after / 1000)}k tokens (estimate; the stats line updates after the ` +
               `next reply)`
@@ -156,7 +243,7 @@ function StatsBar({ stats, session, running, onNotice }) {
         setParts(await api.contextBreakdown(session))
       }
     } catch (e) {
-      onNotice(e.message)
+      onNotice((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -184,10 +271,11 @@ import ToolCard from './tools/ToolCard.tsx'
 import PluginEvent from './PluginEvent.tsx'
 import Mount from './Mount.tsx'
 import Icon from './Icon.tsx'
-import { ExtContext, loadExtensions, makeApi } from './extensions.ts'
+import { emptyExtensions, ExtContext, loadExtensions, makeApi } from './extensions.ts'
 import { MAX_IMAGES, fileToDataUrl } from './images.ts'
 import { exportJson, exportMarkdown, parseImport } from './exportImport.ts'
-import { DEFAULT_SETTINGS, KEYS, load, save } from './storage.ts'
+import type { ExportMessage } from './exportImport.ts'
+import { KEYS, load, save } from './storage.ts'
 import {
   applyArg,
   buildRegistry,
@@ -197,97 +285,27 @@ import {
   unescape,
 } from './commands.ts'
 import { BUILTINS } from './builtins.ts'
+import {
+  EFFORT_OPTIONS,
+  PROVIDER_IDS,
+  PROVIDER_LABELS,
+  flatten,
+  mergeSettings,
+  overlay,
+  sessionSettingsOf,
+} from './settings.ts'
 
-/** LLM providers the server's llm plugin knows, with their display names. */
-const PROVIDER_LABELS = {
-  azure: 'Azure OpenAI',
-  openai: 'OpenAI-compatible',
-  gemini: 'Google Gemini',
-}
-const PROVIDER_IDS = Object.keys(PROVIDER_LABELS)
-
-/**
- * Normalise saved settings (unknown values fall back to defaults).
- *
- * @param {object} s  settings from localStorage
- * @returns {object} complete settings object
- */
-function mergeSettings(s) {
-  return {
-    provider: PROVIDER_IDS.includes(s?.provider) ? s.provider : 'azure',
-    systemPrompt: s?.systemPrompt ?? DEFAULT_SETTINGS.systemPrompt,
-    temperature: s?.temperature ?? DEFAULT_SETTINGS.temperature,
-    models: { ...DEFAULT_SETTINGS.models, ...(s?.models || {}) },
-    effort: ['minimal', 'low', 'medium', 'high'].includes(s?.effort) ? s.effort : '',
-    tools: ['ask', 'auto'].includes(s?.tools) ? s.tools : 'off',
-  }
-}
-
-/** Settings remembered per session (sent as `agent-loop.settings` / stored with each message). */
 /** localStorage key: whether the sidebar's Feeds group is open. */
 const FEEDS_OPEN_KEY = 'harness.feeds.open'
-
-const SESSION_KEYS = ['provider', 'model', 'effort', 'temperature', 'tools', 'systemPrompt']
-
-/**
- * The settings a session last used: its newest `agent-loop.settings` override or the settings
- * stored with its newest user message (which already include older overrides).
- *
- * @param {object[]} events
- * @returns {object|null} flat {provider, model, effort, ...} or null for a fresh session
- */
-function sessionSettingsOf(events) {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]
-    if (e.kind === 'agent-loop.settings') {
-      return e.payload
-    }
-    if (e.kind === 'user' && e.payload?.settings) {
-      return e.payload.settings
-    }
-  }
-  return null
-}
-
-/**
- * Overlay a session's flat settings onto the browser defaults (which keep a model per provider).
- *
- * @param {object} defaults  mergeSettings() shape
- * @param {object|null} s  flat session settings
- * @returns {object} mergeSettings() shape
- */
-function overlay(defaults, s) {
-  if (!s) {
-    return defaults
-  }
-  const provider = PROVIDER_IDS.includes(s.provider) ? s.provider : defaults.provider
-  const merged = mergeSettings({ ...defaults, ...s, provider })
-  if (s.model !== undefined) {
-    merged.models = { ...merged.models, [provider]: s.model }
-  }
-  return merged
-}
-
-/** mergeSettings() shape -> the flat per-session form. */
-const flatten = (s) => ({
-  provider: s.provider,
-  model: s.models[s.provider] || '',
-  effort: s.effort,
-  temperature: s.temperature,
-  tools: s.tools,
-  systemPrompt: s.systemPrompt,
-})
 
 /**
  * Collapsible reasoning of an assistant turn. Open while the model is still thinking (no answer
  * text yet), collapsed afterwards. When the provider reports reasoning tokens but sends no text
  * (OpenAI/Azure reasoning models over chat completions; Claude without
  * AZURE_ANTHROPIC_THINKING_DISPLAY=summarized), says so instead of showing nothing.
- *
- * @param {{m: object, streaming: boolean}} props
  */
-function Reasoning({ m, streaming }) {
-  const [open, setOpen] = useState(null) // null: follow streaming; then the user's choice
+function Reasoning({ m, streaming }: { m: AssistantMsg; streaming: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null) // null: follow streaming; then the user's choice
   if (!m.reasoning) {
     return m.reasoningTokens ? (
       <div className="think think-hidden" title="The provider does not return reasoning text">
@@ -302,8 +320,8 @@ function Reasoning({ m, streaming }) {
       className="think"
       open={open ?? thinking}
       onToggle={(e) => {
-        if (e.target.open !== (open ?? thinking)) {
-          setOpen(e.target.open)
+        if (e.currentTarget.open !== (open ?? thinking)) {
+          setOpen(e.currentTarget.open)
         }
       }}
     >
@@ -318,11 +336,18 @@ function Reasoning({ m, streaming }) {
 
 /** Archived chats in the sidebar (collapsed by default): restore one, or delete it for good.
  *
- * @param {{version: number, onRestored: Function, onNotice: Function}} props
  *   version: bumped after archiving, to refetch
  */
-function ArchivedChats({ version, onRestored, onNotice }) {
-  const [list, setList] = useState([])
+function ArchivedChats({
+  version,
+  onRestored,
+  onNotice,
+}: {
+  version: number
+  onRestored: (id: string) => void
+  onNotice: (text: string) => void
+}) {
+  const [list, setList] = useState<SessionSummary[]>([])
   const [open, setOpen] = useState(false)
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -340,13 +365,13 @@ function ArchivedChats({ version, onRestored, onNotice }) {
   }
 
   /** Run an action, then refetch. */
-  const act = async (fn, after) => {
+  const act = async (fn: () => Promise<unknown>, after?: () => void) => {
     try {
       await fn()
       setTick((t) => t + 1)
       after?.()
     } catch (e) {
-      onNotice(e.message)
+      onNotice((e as Error).message)
     }
   }
   return (
@@ -397,18 +422,9 @@ function ArchivedChats({ version, onRestored, onNotice }) {
 }
 
 /**
- * One message in the list: user bubble, assistant bubble (reasoning, Markdown, copy/regenerate),
- * tool card, banner or plugin-rendered event.
- *
- * @param {object} props  `m` is the folded message (see events.js)
- */
-
-/**
  * "Rate limited (HTTP 429) — retrying in 12 s (2/6)" under the waiting dots, counting down.
- *
- * @param {{r: {status?: number, code?: string, until: number, retry: number, of: number, hinted: boolean}}} props
  */
-function RetryNote({ r }) {
+function RetryNote({ r }: { r: RetryInfo }) {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500)
@@ -436,12 +452,23 @@ function RetryNote({ r }) {
  * prompt blocks. Unchecked plugins are left out of the model's context from the next model call
  * (stored as an `agent-loop.plugins` event, so it is per session and survives reloads).
  *
- * @param {{session: string|null, version: number, running: boolean, onNotice: Function,
- *   onChange?: Function}} props  version: seq of the session's newest `agent-loop.plugins` event
+ * @param props  version: seq of the session's newest `agent-loop.plugins` event
  *   (refetch when it changes); onChange(disabledIds) right after a switch, before the server echo
  */
-function SessionPlugins({ session, version, running, onNotice, onChange }) {
-  const [list, setList] = useState(null)
+function SessionPlugins({
+  session,
+  version,
+  running,
+  onNotice,
+  onChange,
+}: {
+  session: string | null
+  version: number
+  running: boolean
+  onNotice: (text: string) => void
+  onChange?: (disabled: string[]) => void
+}) {
+  const [list, setList] = useState<SessionPlugin[] | null>(null)
   const [open, setOpen] = useState(() => load(KEYS.pluginsOpen, false))
   useEffect(() => {
     setList(null)
@@ -463,11 +490,11 @@ function SessionPlugins({ session, version, running, onNotice, onChange }) {
   const off = list.filter((p) => !p.enabled).map((p) => p.id)
 
   /** Flip one plugin and post the new disabled list. */
-  const toggle = (id) => {
+  const toggle = (id: string) => {
     const next = off.includes(id) ? off.filter((x) => x !== id) : [...off, id]
-    setList((l) => l.map((p) => (p.id === id ? { ...p, enabled: !next.includes(id) } : p)))
+    setList((l) => l && l.map((p) => (p.id === id ? { ...p, enabled: !next.includes(id) } : p)))
     onChange?.(next)
-    api.setSessionPlugins(session, next).catch((e) => onNotice(e.message))
+    api.setSessionPlugins(session, next).catch((e: Error) => onNotice(e.message))
   }
 
   return (
@@ -510,6 +537,10 @@ function SessionPlugins({ session, version, running, onNotice, onChange }) {
   )
 }
 
+/**
+ * One message in the list: user bubble, assistant bubble (reasoning, Markdown, copy/regenerate),
+ * tool card, banner or plugin-rendered event. `m` is the folded message (see events.ts).
+ */
 const Message = memo(function Message({
   m,
   isLast,
@@ -519,8 +550,17 @@ const Message = memo(function Message({
   onEdit,
   chatId,
   onDecide,
+}: {
+  m: Msg
+  isLast: boolean
+  running: boolean
+  onRegenerate: () => void
+  onRetry: () => void
+  onEdit: (m: UserMsg, text: string) => void
+  chatId: string | null
+  onDecide: OnDecide
 }) {
-  const [editing, setEditing] = useState(null) // text being edited (user messages)
+  const [editing, setEditing] = useState<string | null>(null) // text being edited (user messages)
   if (m.role === 'tool') {
     return (
       <div className="msg tool-msg">
@@ -548,7 +588,7 @@ const Message = memo(function Message({
   ) {
     return null // an assistant turn that only called tools; the tool cards say it all
   }
-  const streaming = running && m.draft
+  const streaming = running && m.role === 'assistant' && !!m.draft
   return (
     <div className={`msg ${m.role}`} data-seq={m.seq}>
       <div className="bubble">
@@ -586,7 +626,7 @@ const Message = memo(function Message({
           </>
         ) : (
           <>
-            {m.images?.length > 0 && (
+            {!!m.images?.length && (
               <div className="msg-images">
                 {m.images.map((u, i) => (
                   <img key={i} src={u} alt="" />
@@ -653,7 +693,7 @@ const Message = memo(function Message({
           </>
         )}
       </div>
-      {m.ts && !m.draft && (
+      {m.ts && !(m.role === 'assistant' && m.draft) && (
         <time
           className="msg-time"
           dateTime={new Date(m.ts * 1000).toISOString()}
@@ -666,23 +706,11 @@ const Message = memo(function Message({
   )
 })
 
-/** Options of the reasoning-effort picker: [value, label]. */
-const EFFORT_OPTIONS = [
-  ['', 'Reasoning: default'],
-  ['off', 'Reasoning: off'],
-  ['minimal', 'Reasoning: minimal'],
-  ['low', 'Reasoning: low'],
-  ['medium', 'Reasoning: medium'],
-  ['high', 'Reasoning: high'],
-  ['max', 'Reasoning: max'],
-]
-
 /**
  * A chat title that turns into a text box on click (or when `editing` is set from outside):
  * Enter or leaving the box saves, Escape cancels. No browser prompt() dialogs.
  *
- * @param {{title: string, onSave: (t: string) => void, editing?: boolean, onDone?: Function,
- *   className?: string, hint?: string, onDoubleClick?: boolean}} props  onDoubleClick: edit on
+ * @param props  onDoubleClick: edit on
  *   double-click only (a single click goes through, e.g. to select the chat)
  */
 function EditableTitle({
@@ -693,6 +721,14 @@ function EditableTitle({
   className = '',
   hint,
   onDoubleClick = false,
+}: {
+  title: string
+  onSave: (t: string) => void
+  editing?: boolean
+  onDone?: () => void
+  className?: string
+  hint?: string
+  onDoubleClick?: boolean
 }) {
   const [edit, setEdit] = useState(false)
   const [value, setValue] = useState(title)
@@ -703,7 +739,7 @@ function EditableTitle({
     }
   }, [open, title])
   /** Save a changed, non-empty title and leave edit mode. */
-  const finish = (save) => {
+  const finish = (save: boolean) => {
     const t = value.trim()
     if (save && t && t !== title) {
       onSave(t)
@@ -738,7 +774,7 @@ function EditableTitle({
       autoFocus
       maxLength={120}
       onClick={(e) => e.stopPropagation()}
-      onFocus={(e) => e.target.select()}
+      onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => setValue(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
@@ -755,11 +791,26 @@ function EditableTitle({
 /**
  * The side pane: one tab per open plugin panel (ui.panel). Every open panel stays mounted (hidden
  * when not active) so it keeps its state, e.g. a PDF's scroll position. The divider resizes it.
- *
- * @param {{panels: {id: string, props: object}[], active: string|null, onSelect: Function,
- *   onClose: Function, session: string|null}} props
  */
-function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, session, state }) {
+function PanelPane({
+  tabs,
+  active,
+  mounted,
+  collapsed,
+  onSelect,
+  onCollapse,
+  session,
+  state,
+}: {
+  tabs: PanelEntry[]
+  active: string | undefined
+  mounted: Set<string>
+  collapsed: boolean
+  onSelect: (id: string) => void
+  onCollapse: () => void
+  session: string | null
+  state: PaneState
+}) {
   const [width, setWidth] = useState(() => load(KEYS.paneWidth, 480))
   return (
     <>
@@ -784,7 +835,7 @@ function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, ses
             const w0 = width
             let w = w0
             /** Follow the pointer while dragging. */
-            const move = (ev) => {
+            const move = (ev: PointerEvent) => {
               w = Math.max(280, Math.min(window.innerWidth - 360, w0 + x0 - ev.clientX))
               setWidth(w)
             }
@@ -837,7 +888,19 @@ function PanelPane({ tabs, active, mounted, collapsed, onSelect, onCollapse, ses
  * panel last opened with, merged with what it saved (api.savePanelState); later updates get only
  * props from openPanel, so saving never feeds back into update().
  */
-function PanelBody({ id, props, saved, hidden, session }) {
+function PanelBody({
+  id,
+  props,
+  saved,
+  hidden,
+  session,
+}: {
+  id: string
+  props: Record<string, unknown> | undefined
+  saved: Record<string, unknown> | undefined
+  hidden: boolean
+  session: string | null
+}) {
   const ext = useContext(ExtContext)
   const mod = ext.panels[id]?.mod
   const api = useMemo(() => ext.makeApi(session, id), [ext, session, id])
@@ -858,8 +921,6 @@ function PanelBody({ id, props, saved, hidden, session }) {
 /**
  * The input box with image attachments and the tools / model / effort pickers. It keeps its own
  * state so typing never re-renders the message list.
- *
- * @param {object} props
  */
 function Composer({
   streaming,
@@ -882,19 +943,40 @@ function Composer({
   pickerRef,
   output = null,
   onCloseOutput,
+}: {
+  streaming: boolean
+  prefill: Prefill | null
+  onSend: SendFn
+  onStop: () => void
+  models: string[]
+  model: string
+  onModel: (m: string) => void
+  effort: string
+  onEffort: (e: string) => void
+  tools: ToolsMode
+  onTools: (t: ToolsMode) => void
+  toolsAvailable: boolean
+  toolbar?: ToolbarEntry[]
+  onToolbar: (t: ToolbarEntry) => void
+  onUpload?: (f: File) => Promise<{ path: string; size: number; workdir: string }>
+  onCommand?: (text: string) => 'ran' | 'unknown' | null
+  onComplete?: (text: string) => Promise<Suggestion[]>
+  pickerRef?: { current: (() => void) | null }
+  output?: CmdOutput | null
+  onCloseOutput?: () => void
 }) {
   const [input, setInput] = useState('')
-  const [sugg, setSugg] = useState([]) // `/` popup: suggestions for what is typed
+  const [sugg, setSugg] = useState<Suggestion[]>([]) // `/` popup: suggestions for what is typed
   const [sel, setSel] = useState(0)
-  const [dismissed, setDismissed] = useState(null) // text the popup was closed for (Escape)
+  const [dismissed, setDismissed] = useState<string | null>(null) // text the popup was closed for (Escape)
   const suggSeq = useRef(0)
-  const popupRef = useRef(null)
-  const [images, setImages] = useState([])
-  const [meta, setMeta] = useState([]) // provenance attached by plugins (e.g. a PDF selection)
-  const [uploads, setUploads] = useState([]) // files sent to the sandbox: {key, name, size, status, path?, error?}
+  const popupRef = useRef<HTMLUListElement>(null)
+  const [images, setImages] = useState<string[]>([])
+  const [meta, setMeta] = useState<MetaItem[]>([]) // provenance attached by plugins (e.g. a PDF selection)
+  const [uploads, setUploads] = useState<Upload[]>([]) // files sent to the sandbox
   const [drag, setDrag] = useState(false)
-  const ref = useRef(null)
-  const fileRef = useRef(null)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   if (pickerRef) {
     pickerRef.current = () => fileRef.current?.click() // /upload
   }
@@ -922,10 +1004,10 @@ function Composer({
   /** Is the command name still being typed (no space yet)? */
   const typingName = /^\s*\/\S*$/.test(input)
   /** The box text after picking a suggestion. */
-  const picked = (s) => (typingName ? s.value : applyArg(input, s.value, s.keepOpen))
+  const picked = (s: Suggestion) => (typingName ? s.value : applyArg(input, s.value, s.keepOpen))
 
   /** Put a suggestion in the box; `runIt`: run the command if nothing more is expected. */
-  function accept(s, runIt = false) {
+  function accept(s: Suggestion, runIt = false) {
     const next = picked(s)
     if (runIt && !s.keepOpen) {
       submit({ text: next })
@@ -938,21 +1020,19 @@ function Composer({
   // text handed back (a failed send, a message taken out of the queue): put it in the box
   useEffect(() => {
     if (prefill) {
-      if (prefill.text) {
+      const text = prefill.text
+      if (text) {
         // plugin attachments go after what is typed; text handed back goes before it
         setInput((cur) =>
-          !cur.trim()
-            ? prefill.text
-            : prefill.append
-              ? `${cur}\n${prefill.text}`
-              : `${prefill.text}\n${cur}`,
+          !cur.trim() ? text : prefill.append ? `${cur}\n${text}` : `${text}\n${cur}`,
         )
       }
-      if (prefill.images?.length) {
-        setImages((a) => [...prefill.images, ...a].slice(0, MAX_IMAGES))
+      const { images: more = [], meta: extra = [] } = prefill
+      if (more.length) {
+        setImages((a) => [...more, ...a].slice(0, MAX_IMAGES))
       }
-      if (prefill.meta?.length) {
-        setMeta((a) => [...a, ...prefill.meta].slice(0, 20))
+      if (extra.length) {
+        setMeta((a) => [...a, ...extra].slice(0, 20))
       }
       ref.current?.focus()
     }
@@ -962,7 +1042,7 @@ function Composer({
    * Dropped, pasted or picked files: images become data URLs (max MAX_IMAGES) sent to the model;
    * anything else is uploaded into the sandbox workspace and noted in the message.
    */
-  async function addFiles(fileList) {
+  async function addFiles(fileList: FileList | File[]) {
     const all = [...fileList] // copy before any await
     const files = all.filter((f) => f.type.startsWith('image/'))
     for (const f of all.filter((x) => !x.type.startsWith('image/'))) {
@@ -979,10 +1059,11 @@ function Composer({
   }
 
   /** Upload one file into the sandbox; its chip shows progress, then the workspace path. */
-  async function upload(f) {
+  async function upload(f: File) {
     const key = `${Date.now()}:${Math.random()}`
     setUploads((a) => [...a, { key, name: f.name, size: f.size, status: 'uploading' }])
-    const set = (patch) => setUploads((a) => a.map((u) => (u.key === key ? { ...u, ...patch } : u)))
+    const set = (patch: Partial<Upload>) =>
+      setUploads((a) => a.map((u) => (u.key === key ? { ...u, ...patch } : u)))
     if (!onUpload) {
       set({ status: 'error', error: 'uploads are not available' })
       return
@@ -991,7 +1072,7 @@ function Composer({
       const r = await onUpload(f)
       set({ status: 'done', path: r.path, size: r.size, workdir: r.workdir })
     } catch (e) {
-      set({ status: 'error', error: e.message })
+      set({ status: 'error', error: (e as Error).message })
     }
   }
   const uploading = uploads.some((u) => u.status === 'uploading')
@@ -1086,8 +1167,8 @@ function Composer({
           }
           onChange={(e) => {
             setInput(e.target.value)
-            e.target.style.height = 'auto'
-            e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px'
+            e.currentTarget.style.height = 'auto'
+            e.currentTarget.style.height = Math.min(e.currentTarget.scrollHeight, 200) + 'px'
           }}
           onPaste={(e) => {
             const files = [...e.clipboardData.files]
@@ -1098,7 +1179,7 @@ function Composer({
           }}
           onKeyDown={(e) => {
             if (popup && !e.nativeEvent.isComposing) {
-              const s = sugg[Math.min(sel, sugg.length - 1)]
+              const s = sugg[Math.min(sel, sugg.length - 1)] ?? { value: '' }
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault()
                 const d = e.key === 'ArrowDown' ? 1 : -1
@@ -1224,8 +1305,8 @@ function Composer({
             multiple
             hidden
             onChange={(e) => {
-              addFiles(e.target.files)
-              e.target.value = ''
+              addFiles(e.currentTarget.files ?? [])
+              e.currentTarget.value = ''
             }}
           />
           <span className="spacer" />
@@ -1237,7 +1318,7 @@ function Composer({
                 : 'No tool plugins are available'
             }
             value={tools}
-            onChange={(e) => onTools(e.target.value)}
+            onChange={(e) => onTools(e.target.value as ToolsMode)}
             disabled={!toolsAvailable}
           >
             <option value="off">Tools: off</option>
@@ -1303,10 +1384,8 @@ function Composer({
  * read-only; closed by Escape in the message box, by ✕, or by sending. Self-contained on purpose:
  * where it appears is decided only where it is rendered (now inside the message box, above the
  * input), so moving it means moving this one element.
- *
- * @param {{out: {title: string, md: string} | null, onClose: Function}} props
  */
-function CommandOutput({ out, onClose }) {
+function CommandOutput({ out, onClose }: { out: CmdOutput | null; onClose: () => void }) {
   if (!out) {
     return null
   }
@@ -1327,18 +1406,12 @@ function CommandOutput({ out, onClose }) {
 }
 
 /** Environment variables each provider needs (shown in the settings dialog). */
-const ENV_HINT = {
+const ENV_HINT: Record<Provider, string> = {
   azure: 'AZURE_API_ENDPOINT, AZURE_API_KEY, AZURE_API_VERSION, AZURE_API_MODEL',
   openai: 'OPENAI_API_ENDPOINT, OPENAI_API_KEY, OPENAI_API_MODEL',
   gemini: 'GEMINI_API_KEY, GEMINI_API_MODEL (GEMINI_API_ENDPOINT optional)',
 }
 
-/**
- * This browser's LLM settings (provider, system prompt, temperature) and the server's LLM status;
- * shown at the top of the Config tab's LLM section.
- *
- * @param {object} props
- */
 /** Browser setting: toasts for notifications from the open chat too. */
 function ToastSetting() {
   const [on, setOn] = useState(toastAlways)
@@ -1357,7 +1430,21 @@ function ToastSetting() {
   )
 }
 
-function LlmBrowserSettings({ settings, onChange, config, configError }) {
+/**
+ * This browser's LLM settings (provider, system prompt, temperature) and the server's LLM status;
+ * shown at the top of the Config tab's LLM section.
+ */
+function LlmBrowserSettings({
+  settings,
+  onChange,
+  config,
+  configError,
+}: {
+  settings: Settings
+  onChange: (s: Settings) => void
+  config: LlmConfig | null
+  configError: string
+}) {
   const p = settings.provider
   const c = config?.[p]
   return (
@@ -1365,7 +1452,10 @@ function LlmBrowserSettings({ settings, onChange, config, configError }) {
       <legend>This browser</legend>
       <div>
         <label>Provider</label>
-        <select value={p} onChange={(e) => onChange({ ...settings, provider: e.target.value })}>
+        <select
+          value={p}
+          onChange={(e) => onChange({ ...settings, provider: e.target.value as Provider })}
+        >
           {PROVIDER_IDS.map((id) => (
             <option key={id} value={id}>
               {PROVIDER_LABELS[id]}
@@ -1421,14 +1511,11 @@ function LlmBrowserSettings({ settings, onChange, config, configError }) {
 
 /**
  * Replace image URLs in messages by data URLs, so exported chats are self-contained.
- *
- * @param {object[]} messages
- * @returns {Promise<object[]>}
  */
-const inlineImages = async (messages) =>
+const inlineImages = async (messages: Msg[]): Promise<Msg[]> =>
   Promise.all(
     messages.map(async (m) => {
-      if (!m.images?.length) {
+      if (m.role !== 'user' || !m.images?.length) {
         return m
       }
       const images = await Promise.all(
@@ -1437,9 +1524,9 @@ const inlineImages = async (messages) =>
             return u
           }
           const b = await (await fetch(u)).blob()
-          return new Promise((res) => {
+          return new Promise<string>((res) => {
             const r = new FileReader()
-            r.onload = () => res(r.result)
+            r.onload = () => res(String(r.result))
             r.readAsDataURL(b)
           })
         }),
@@ -1450,13 +1537,11 @@ const inlineImages = async (messages) =>
 
 /**
  * The root component.
- *
- * @returns {JSX.Element}
  */
 export default function App() {
-  const [hello, setHello] = useState(null)
+  const [hello, setHello] = useState<Hello | null>(null)
   const [helloError, setHelloError] = useState('')
-  const [sessions, setSessions] = useState([])
+  const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
   // feeds (sessions plugins write to: event streams, notifications) are listed apart from chats
   const chats = useMemo(() => sessions.filter((s) => !s.feed), [sessions])
@@ -1476,51 +1561,52 @@ export default function App() {
     }
   }, [feedsOpen])
   const autoPicked = useRef(false)
-  const created = useRef(new Set()) // ids created here that the list may not show yet
-  const [activeId, setActiveId] = useState(() => load(KEYS.active, null))
+  const created = useRef(new Set<string | null>()) // ids created here that the list may not show yet
+  const [activeId, setActiveId] = useState<string | null>(() => load(KEYS.active, null))
   const activeFeed = feeds.some((s) => s.id === activeId)
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   // browser defaults = what the last change was; new chats start from them
   const [defaults, setDefaults] = useState(() => mergeSettings(load(KEYS.settings, {})))
-  const [pending, setPending] = useState({}) // session -> settings posted but not yet echoed
-  const fileRef = useRef(null)
+  const [pending, setPending] = useState<Record<string, FlatSettings>>({}) // session -> settings posted but not yet echoed
+  const fileRef = useRef<HTMLInputElement>(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [settingsFocus, setSettingsFocus] = useState(null) // plugin card to open in Settings
+  const [settingsFocus, setSettingsFocus] = useState<string | null>(null) // plugin card to open in Settings
   const [sidebar, setSidebar] = useState(false) // mobile: chat list slid in
   const [sideCollapsed, setSideCollapsed] = useState(() => load(KEYS.sideCollapsed, false))
-  const [config, setConfig] = useState(null)
+  const [config, setConfig] = useState<LlmConfig | null>(null)
   const [configError, setConfigError] = useState('')
-  const [sandbox, setSandbox] = useState(null)
-  const [ext, setExt] = useState(EMPTY_EXT) // UI contributions of other plugins (extensions.js)
+  const [sandbox, setSandbox] = useState<SandboxHealth | null>(null)
+  const [ext, setExt] = useState<Extensions>(EMPTY_EXT) // UI contributions of other plugins (extensions.ts)
   // side pane: every ui.panel is a tab; per chat we keep the active tab, the props each panel was
   // last opened with and the state it saved; `paneTick` re-renders after changes to the ref
-  const paneRef = useRef(load(KEYS.paneState, {}))
+  const paneRef = useRef<Record<string, PaneState>>(load(KEYS.paneState, {}))
   const [, setPaneTick] = useState(0)
   const [paneCollapsed, setPaneCollapsed] = useState(
     () => load(KEYS.paneCollapsed, false) || isNarrow(),
   )
-  const mountedRef = useRef(new Map()) // session -> Set of panel ids mounted (lazily, on first show)
-  const [renaming, setRenaming] = useState(null) // session id whose sidebar title is being edited
-  const [oldChats, setOldChats] = useState(() =>
-    load(KEYS.convs, []).filter((c) => c.messages?.length),
+  const mountedRef = useRef(new Map<string | null, Set<string>>()) // session -> panel ids mounted (lazily, on first show)
+  const [renaming, setRenaming] = useState<string | null>(null) // session id whose sidebar title is being edited
+  const [oldChats, setOldChats] = useState<{ messages?: unknown[] }[]>(() =>
+    load<{ messages?: unknown[] }[]>(KEYS.convs, []).filter((c) => c.messages?.length),
   )
   const [notice, setNotice] = useState('')
-  const [prefillValue, setPrefillValue] = useState(null) // text handed back to the composer
-  const [cmdOut, setCmdOut] = useState(null) // {title, md} a slash command showed (/help, /cost…)
+  const [prefillValue, setPrefillValue] = useState<Prefill | null>(null) // text handed back to the composer
+  const [cmdOut, setCmdOut] = useState<CmdOutput | null>(null) // what a slash command showed (/help, /cost…)
   const closeCmdOut = useCallback(() => setCmdOut(null), [])
-  const setPrefill = (v) => setPrefillValue({ ...v }) // new object each time: re-applies
+  const setPrefill = (v: Prefill) => setPrefillValue({ ...v }) // new object each time: re-applies
 
   // ---- side-pane panels contributed by plugins (ui.panel) and the host API their modules get
   const extRef = useRef(ext)
   extRef.current = ext
-  const sessionOffRef = useRef(new Set()) // plugins off in the active chat (set further down)
+  const sessionOffRef = useRef(new Set<string>()) // plugins off in the active chat (set further down)
   /** The pane state of a chat (created on demand), most recently touched last. */
-  const paneOf = (session) => {
+  const paneOf = (session: string | null): PaneState => {
     const all = paneRef.current
-    const st = all[session] || { active: null, props: {}, saved: {} }
-    delete all[session]
-    all[session] = st
+    const key = String(session)
+    const st = all[key] || { active: null, props: {}, saved: {} }
+    delete all[key]
+    all[key] = st
     const keys = Object.keys(all)
     for (const k of keys.slice(0, Math.max(0, keys.length - 100))) {
       delete all[k] // keep the last 100 chats
@@ -1534,7 +1620,7 @@ export default function App() {
       setPaneTick((t) => t + 1)
     }
   }, [])
-  const foldPane = useCallback((v) => {
+  const foldPane = useCallback((v: boolean) => {
     setPaneCollapsed(v)
     if (!isNarrow()) {
       save(KEYS.paneCollapsed, v)
@@ -1542,7 +1628,7 @@ export default function App() {
   }, [])
   /** Show a tab (expanding the pane) without changing its props. */
   const selectPanel = useCallback(
-    (id, session = activeIdRef.current) => {
+    (id: string | undefined, session = activeIdRef.current) => {
       paneOf(session).active = id
       foldPane(false)
       paneChanged()
@@ -1551,12 +1637,13 @@ export default function App() {
     [foldPane, paneChanged],
   )
   const openPanel = useCallback(
-    (id, props = {}, session = activeIdRef.current) => {
-      if (!extRef.current.panels[id]) {
+    (id: string, props: Record<string, unknown> = {}, session = activeIdRef.current) => {
+      const panel = extRef.current.panels[id]
+      if (!panel) {
         setNotice(`No plugin provides the panel "${id}"`)
         return
       }
-      const owner = extRef.current.panels[id].plugin
+      const owner = panel.plugin
       if (session === activeIdRef.current && sessionOffRef.current.has(owner)) {
         setNotice(`${owner} is switched off in this chat (Plugins, in the sidebar)`)
         return
@@ -1574,8 +1661,8 @@ export default function App() {
   )
   /** Collapse the pane if `id` is the tab on screen (tabs themselves are fixed). */
   const closePanel = useCallback(
-    (id, session = activeIdRef.current) => {
-      const st = paneRef.current[session]
+    (id: string | undefined, session = activeIdRef.current) => {
+      const st = paneRef.current[String(session)]
       if (!st || !st.active || st.active === id) {
         foldPane(true)
       }
@@ -1584,7 +1671,7 @@ export default function App() {
   )
   /** A panel stores its live state (JSON) so a reload or chat switch restores it. */
   const savePanelState = useCallback(
-    (id, state, session = activeIdRef.current) => {
+    (id: string, state: Record<string, unknown>, session = activeIdRef.current) => {
       const st = paneOf(session)
       st.saved = { ...st.saved, [id]: state }
       paneChanged(false)
@@ -1592,37 +1679,47 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [paneChanged],
   )
-  const composer = useMemo(
+  const composer: UiApi['composer'] = useMemo(
     () => ({
       /** Add text (after what is typed), images (data URLs) and provenance to the message box. */
       attach: ({ text = '', images = [], meta = [] } = {}) =>
-        setPrefillValue({ text, images, meta, append: true }),
+        setPrefillValue({
+          text,
+          images,
+          meta: Array.isArray(meta) ? (meta as MetaItem[]) : [meta as MetaItem],
+          append: true,
+        }),
       focus: () => setPrefillValue({}),
     }),
     [],
   )
-  const openSettings = useCallback((pluginId) => {
+  const openSettings = useCallback((pluginId: string) => {
     setSettingsFocus(pluginId || null)
     setShowSettings(true)
   }, [])
-  const sendRef = useRef() // send() of the latest render (set below)
+  const sendRef = useRef<SendFn | null>(null) // send() of the latest render (set below)
   /** Host API sendMessage: the composer's send path (settings, queueing, a new chat if needed). */
-  const sendMessage = useCallback(
+  const sendMessage: UiApi['sendMessage'] = useCallback(
     (text, { images = [], meta = [], interrupt = false } = {}) =>
-      sendRef.current(text, images, meta, { interrupt }),
+      sendRef.current?.(
+        text,
+        images,
+        Array.isArray(meta) ? (meta as MetaItem[]) : meta ? [meta as MetaItem] : [],
+        { interrupt },
+      ) ?? Promise.resolve(),
     [],
   )
   /** Host API openChat(id): switch to a chat or feed the kernel has (ignored otherwise). */
-  const openChat = useCallback((id) => {
+  const openChat = useCallback((id: string) => {
     if (typeof id === 'string' && id) {
       setActiveId(id)
     }
   }, [])
-  const extValue = useMemo(
+  const extValue: ExtValue = useMemo(
     () => ({
       ...ext,
       /** The host API (ctx.api) for a chat, and for a panel when `panel` is given. */
-      makeApi: (session, panel) =>
+      makeApi: (session: string | null, panel?: string) =>
         makeApi({
           session,
           panel,
@@ -1639,10 +1736,8 @@ export default function App() {
   )
   /**
    * A composer toolbar button (ui.toolbar) was clicked: open its panel, or run its module.
-   *
-   * @param {{panel?: string, mod?: object}} t
    */
-  function runToolbar(t) {
+  function runToolbar(t: ToolbarEntry) {
     if (t.panel) {
       openPanel(t.panel, {})
     } else {
@@ -1650,23 +1745,24 @@ export default function App() {
     }
   }
 
-  // tools open panels through an ephemeral `ui.open` event (session.js turns it into this)
+  // tools open panels through an ephemeral `ui.open` event (session.ts turns it into this)
   useEffect(() => {
     /** Open the panel a tool asked for, if it is for the chat on screen. */
-    const on = (ev) => {
-      if (ev.detail?.panel && ev.detail.session === activeIdRef.current) {
-        openPanel(ev.detail.panel, ev.detail.props || {})
+    const on = (ev: Event) => {
+      const d = (ev as CustomEvent).detail
+      if (d?.panel && d.session === activeIdRef.current) {
+        openPanel(d.panel, d.props || {})
       }
     }
     window.addEventListener('harness:ui.open', on)
     return () => window.removeEventListener('harness:ui.open', on)
   }, [openPanel])
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState(null) // search hits, null = not searching
-  const [jump, setJump] = useState(null) // seq to scroll to once the session has loaded
+  const [results, setResults] = useState<SearchResult[] | null>(null) // search hits, null = not searching
+  const [jump, setJump] = useState<{ id: string; seq: number } | null>(null) // seq to scroll to once the session has loaded
   const [archivedVersion, setArchivedVersion] = useState(0)
-  const scrollRef = useRef(null)
-  const innerRef = useRef(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true) // follow new output (off once the user scrolls up)
   const lastTopRef = useRef(0)
   const [atBottom, setAtBottom] = useState(true)
@@ -1693,16 +1789,16 @@ export default function App() {
     api
       .hello()
       .then(setHello)
-      .catch((e) => setHelloError(e.message))
+      .catch((e: Error) => setHelloError(e.message))
     api
       .llmConfig()
       .then(setConfig)
-      .catch((e) => setConfigError(e.message))
+      .catch((e: Error) => setConfigError(e.message))
     refreshSessions()
     loadExtensions()
       .then(setExt)
       .catch(() => {})
-    let t
+    let t: ReturnType<typeof setTimeout> | undefined
     const off = api.onGlobal('session', () => {
       clearTimeout(t)
       t = setTimeout(refreshSessions, 300)
@@ -1720,7 +1816,7 @@ export default function App() {
     api
       .sandboxHealth()
       .then(setSandbox)
-      .catch((e) => setSandbox({ ok: false, problems: [e.message] }))
+      .catch((e: Error) => setSandbox({ ok: false, problems: [e.message] }))
   }, [toolsAvailable, defaults.tools])
 
   // Once the list is loaded: drop a remembered id the kernel no longer has (e.g. harness-data was
@@ -1736,7 +1832,7 @@ export default function App() {
     if (activeId) {
       setActiveId(sessions[0]?.id ?? null)
     } else if (!autoPicked.current && sessions.length) {
-      setActiveId(sessions[0].id)
+      setActiveId(sessions[0]?.id ?? null)
     }
     autoPicked.current = true
   }, [sessions, sessionsLoaded, activeId])
@@ -1766,7 +1862,7 @@ export default function App() {
   )
   // plugins switched off in this chat: their side-pane tabs and toolbar buttons are hidden too
   // (the switch is per session; renderers and tool cards stay so old events still display)
-  const [sessionOff, setSessionOff] = useState(() => new Set())
+  const [sessionOff, setSessionOff] = useState(() => new Set<string>())
   useEffect(() => {
     setSessionOff(new Set())
     if (!known || !activeId) {
@@ -1787,7 +1883,13 @@ export default function App() {
   const stored = useMemo(() => sessionSettingsOf(events), [events])
   useEffect(() => {
     // the log caught up (our echo, or a change from another tab): stop overriding it locally
-    setPending((p) => (activeId in p ? (({ [activeId]: _, ...rest }) => rest)(p) : p))
+    setPending((p) => {
+      if (!activeId || !(activeId in p)) {
+        return p
+      }
+      const { [activeId]: _, ...rest } = p
+      return rest
+    })
   }, [stored]) // eslint-disable-line react-hooks/exhaustive-deps
   const settings = overlay(defaults, (activeId && pending[activeId]) || stored)
   const settingsRef = useRef(settings)
@@ -1802,9 +1904,9 @@ export default function App() {
    * Change settings for the active session (persisted as an `agent-loop.settings` event) and make
    * them the defaults for new chats.
    *
-   * @param {object | ((s: object) => object)} next  full settings or an updater
+   * @param next  full settings or an updater
    */
-  const setSettings = (next) => {
+  const setSettings = (next: Settings | ((s: Settings) => Settings)) => {
     const value = typeof next === 'function' ? next(settingsRef.current) : next
     settingsRef.current = value
     setDefaults(value)
@@ -1818,7 +1920,7 @@ export default function App() {
   // between sending and the first token (and between tool rounds) nothing else is on screen
   const waiting =
     running &&
-    !messages.some((m) => m.draft) &&
+    !messages.some((m) => m.role === 'assistant' && m.draft) &&
     !(last?.role === 'tool' && last.status === 'running')
 
   /** Scroll the chat to the newest output and follow it again. */
@@ -1837,7 +1939,7 @@ export default function App() {
    * bottom → the user is reading, stop following. Content growing never moves scrollTop, so only
    * a real upward scroll (wheel, drag, keys, a search jump) turns following off.
    */
-  const onMessagesScroll = (e) => {
+  const onMessagesScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight
     if (dist < 32) {
@@ -1945,7 +2047,12 @@ export default function App() {
    * Send a user message. Idle: it starts the agent. During a run: it is queued and the agent reads
    * it after its current tool step (or in the next run). A failed send puts the text back in the box.
    */
-  async function send(text, images = [], meta = [], { interrupt = false } = {}) {
+  async function send(
+    text: string,
+    images: ImageRef[] = [],
+    meta: MetaItem[] = [],
+    { interrupt = false }: { interrupt?: boolean } = {},
+  ) {
     if (!text && !images.length) {
       return
     }
@@ -1973,8 +2080,9 @@ export default function App() {
       if (!wasRunning) {
         setRunning(false)
       }
-      setNotice(`Not sent: ${e.message}`)
-      setPrefill({ text, images, meta })
+      setNotice(`Not sent: ${(e as Error).message}`)
+      // images handed back: data URLs (stored blobs cannot go back into the box)
+      setPrefill({ text, images: images.filter((x): x is string => typeof x === 'string'), meta })
     }
   }
 
@@ -1990,7 +2098,7 @@ export default function App() {
       await api.wake(activeId, currentSettings())
     } catch (e) {
       setRunning(false)
-      setNotice(e.message)
+      setNotice((e as Error).message)
     }
   }
 
@@ -1998,10 +2106,9 @@ export default function App() {
    * Edit or resend a user message: fork the chat just before it and send the (new) text there,
    * with the original images. The old branch stays as it was.
    *
-   * @param {object} m  folded user message (seq, imageRefs)
-   * @param {string} text
+   * @param m  folded user message (seq, imageRefs)
    */
-  async function editMessage(m, text) {
+  async function editMessage(m: UserMsg, text: string) {
     if (running || !activeId || (!text && !m.imageRefs?.length)) {
       return
     }
@@ -2015,25 +2122,28 @@ export default function App() {
       await api.sendMessage(id, { text, images: m.imageRefs || [], settings: currentSettings() })
     } catch (e) {
       setRunning(false)
-      setNotice(e.message)
+      setNotice((e as Error).message)
     }
   }
 
   /** Take a queued message back into the input box. */
-  async function unqueueMessage(q) {
+  async function unqueueMessage(q: QueuedMessage) {
+    if (!activeId) {
+      return
+    }
     try {
       const r = await api.unqueue(activeId, q.id)
       setPrefill({ text: r.text || '' })
     } catch (e) {
-      setNotice(e.message)
+      setNotice((e as Error).message)
     }
   }
-  const retryRef = useRef()
+  const retryRef = useRef(retry)
   retryRef.current = retry
   const onRetry = useCallback(() => retryRef.current(), [])
-  const editRef = useRef()
+  const editRef = useRef(editMessage)
   editRef.current = editMessage
-  const onEdit = useCallback((m, text) => editRef.current(m, text), [])
+  const onEdit = useCallback((m: UserMsg, text: string) => editRef.current(m, text), [])
 
   /** Fork the chat just before the last answer and ask again. */
   async function regenerate() {
@@ -2050,10 +2160,10 @@ export default function App() {
       setActiveId(id)
       await api.wake(id, currentSettings())
     } catch (e) {
-      setNotice(e.message)
+      setNotice((e as Error).message)
     }
   }
-  const regenRef = useRef()
+  const regenRef = useRef(regenerate)
   regenRef.current = regenerate
   const onRegenerate = useCallback(() => regenRef.current(), [])
   const onStop = useCallback(() => {
@@ -2062,8 +2172,11 @@ export default function App() {
     }
   }, [activeId])
 
-  const onDecide = useCallback(
+  const onDecide: OnDecide = useCallback(
     (callId, decision, args) => {
+      if (!activeId) {
+        return
+      }
       api
         .decide(activeId, callId, {
           granted: decision !== 'deny',
@@ -2071,7 +2184,7 @@ export default function App() {
           ...(decision === 'plugin' ? { scope: 'plugin' } : {}),
           ...(args ? { args } : {}),
         })
-        .catch((e) => setNotice(e.message))
+        .catch((e: Error) => setNotice(e.message))
     },
     [activeId],
   )
@@ -2086,19 +2199,19 @@ export default function App() {
       setActiveId(id)
       await refreshSessions()
     } catch (e) {
-      setNotice(e.message)
+      setNotice((e as Error).message)
     }
   }
 
   /** Delete a session (not while it is running). */
-  async function deleteChat(id) {
+  async function deleteChat(id: string) {
     if (running && id === activeId) {
       return
     }
     try {
       await api.deleteSession(id)
     } catch (e) {
-      return setNotice(e.message)
+      return setNotice((e as Error).message)
     }
     await refreshSessions()
     if (id === activeId) {
@@ -2107,11 +2220,14 @@ export default function App() {
   }
 
   /** Archive a session: it leaves the list (Archived section); a running one is stopped. */
-  async function archiveChat(id) {
+  async function archiveChat(id: string | null) {
+    if (!id) {
+      return
+    }
     try {
       await api.archiveSession(id)
     } catch (e) {
-      return setNotice(e.message)
+      return setNotice((e as Error).message)
     }
     await refreshSessions()
     setArchivedVersion((v) => v + 1)
@@ -2121,19 +2237,22 @@ export default function App() {
   }
 
   /** Rename a session (from the inline title editors). */
-  async function renameChat(id, title) {
+  async function renameChat(id: string | null, title: string) {
+    if (!id) {
+      return
+    }
     try {
       await api.renameSession(id, title)
     } catch (e) {
-      setNotice(`Rename failed: ${e.message}`)
+      setNotice(`Rename failed: ${(e as Error).message}`)
     }
     refreshSessions()
   }
 
   /** Import chats from a JSON file chosen by the user. */
-  async function onImport(e) {
-    const f = e.target.files?.[0]
-    e.target.value = ''
+  async function onImport(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.currentTarget.files?.[0]
+    e.currentTarget.value = ''
     if (!f) {
       return
     }
@@ -2145,7 +2264,7 @@ export default function App() {
         setActiveId(ids[0])
       }
     } catch (err) {
-      alert('Import failed: ' + err.message)
+      alert('Import failed: ' + (err as Error).message)
     }
   }
 
@@ -2160,21 +2279,23 @@ export default function App() {
         setActiveId(ids[0])
       }
     } catch (err) {
-      setNotice('Import failed: ' + err.message)
+      setNotice('Import failed: ' + (err as Error).message)
     }
   }
 
   /** Export the active chat as JSON ("json") or Markdown ("md"). */
-  async function exportActive(kind) {
+  async function exportActive(kind: 'json' | 'md') {
     if (!active) {
       return
     }
     const conv = {
       id: active.id,
       title: active.title,
-      messages: await inlineImages(
-        messages.filter((m) => !m.draft && ['user', 'assistant', 'tool'].includes(m.role)),
-      ),
+      messages: (await inlineImages(
+        messages.filter(
+          (m) => m.role === 'user' || m.role === 'tool' || (m.role === 'assistant' && !m.draft),
+        ),
+      )) as ExportMessage[],
       updated: Date.now(),
     }
     if (kind === 'md') {
@@ -2185,7 +2306,10 @@ export default function App() {
   }
 
   /** Fork the chat at its latest event and switch to the copy. */
-  async function forkHere(title) {
+  async function forkHere(title?: string) {
+    if (!activeId) {
+      return
+    }
     const at = events[events.length - 1]?.seq ?? 0
     const id = await api.forkSession(activeId, at, title || active?.title)
     created.current.add(id)
@@ -2193,16 +2317,17 @@ export default function App() {
     setActiveId(id)
   }
 
-  // ---- slash commands (commands.js, builtins.js): built-ins plus plugins' ui.command
+  // ---- slash commands (commands.ts, builtins.ts): built-ins plus plugins' ui.command
   const commands = useMemo(() => buildRegistry(BUILTINS, ext.commands), [ext.commands])
   const runningRef = useRef(running)
   runningRef.current = running
-  const cmdUiRef = useRef(null)
-  const pickerRef = useRef(null) // the composer's file picker (/upload)
+  const cmdUiRef = useRef<AppUi | null>(null)
+  const pickerRef = useRef<(() => void) | null>(null) // the composer's file picker (/upload)
   // rebuilt every render so commands see current state; methods read refs where they await
   cmdUiRef.current = {
     notice: setNotice,
-    show: (md, o = {}) => setCmdOut({ md: String(md), title: o.title || 'Output' }),
+    show: (md: string, o: { title?: string } = {}) =>
+      setCmdOut({ md: String(md), title: o.title || 'Output' }),
     session: () => activeIdRef.current,
     ensureSession,
     running: () => runningRef.current,
@@ -2211,29 +2336,29 @@ export default function App() {
     settings: () => ({ ...settingsRef.current, model }),
     models: () => models,
     effortOptions: EFFORT_OPTIONS,
-    setModel: (m) => setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } })),
-    setEffort: (e) => setSettings((s) => ({ ...s, effort: e })),
-    setTools: (t) => setSettings((s) => ({ ...s, tools: t })),
+    setModel: (m: string) =>
+      setSettings((s) => ({ ...s, models: { ...s.models, [s.provider]: m } })),
+    setEffort: (e: string) => setSettings((s) => ({ ...s, effort: e })),
+    setTools: (t: ToolsMode) => setSettings((s) => ({ ...s, tools: t })),
     newChat: addChat,
     fork: forkHere,
     archive: () => archiveChat(activeIdRef.current),
-    rename: (t) => renameChat(activeIdRef.current, t),
+    rename: (t: string) => renameChat(activeIdRef.current, t),
     exportChat: exportActive,
     retry,
     regenerate,
-    stop: () => api.stop(activeIdRef.current),
+    stop: () => activeIdRef.current && api.stop(activeIdRef.current),
     pickFiles: () => pickerRef.current?.(),
-    pluginOff: (id) => sessionOffRef.current.has(id),
+    pluginOff: (id: string) => sessionOffRef.current.has(id),
     commands: () => commands,
   }
   /**
    * Composer text was submitted: run it if it is a command.
    *
-   * @param {string} text
-   * @returns {'ran' | 'unknown' | null}  null: not a command, send it as a message
+   * @returns null: not a command, send it as a message
    */
   const onCommand = useCallback(
-    (text) => {
+    (text: string): 'ran' | 'unknown' | null => {
       const hit = resolve(text, commands)
       if (!hit) {
         return null
@@ -2246,23 +2371,26 @@ export default function App() {
       }
       setCmdOut(null)
       const base = cmdUiRef.current
-      // output titled by the command that showed it, unless the command names it
-      const ui = {
-        ...base,
-        show: (md, o = {}) => base.show(md, { title: o.title || `/${hit.name}`, ...o }),
+      if (!base) {
+        return null
       }
-      runCommand(hit, { api: extValue.makeApi(ui.session()), ui })
+      // output titled by the command that showed it, unless the command names it
+      const ui: AppUi = {
+        ...base,
+        show: (md: string, o: { title?: string } = {}) =>
+          base.show(md, { ...o, title: o.title || `/${hit.name}` }),
+      }
+      runCommand({ ...hit, cmd: hit.cmd }, { api: extValue.makeApi(ui.session()), ui })
       return 'ran'
     },
     [commands, extValue],
   )
   /** Suggestions for the composer's `/` popup. */
   const onComplete = useCallback(
-    (text) =>
-      complete(text, commands, {
-        api: extValue.makeApi(activeIdRef.current),
-        ui: cmdUiRef.current,
-      }),
+    async (text: string): Promise<Suggestion[]> => {
+      const ui = cmdUiRef.current
+      return ui ? complete(text, commands, { api: extValue.makeApi(activeIdRef.current), ui }) : []
+    },
     [commands, extValue],
   )
 
@@ -2278,8 +2406,8 @@ export default function App() {
     .filter((t) => !sessionOff.has(t.plugin))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
   const toolbar = ext.toolbar.filter((t) => !sessionOff.has(t.plugin))
-  const paneState = paneRef.current[activeId] || { props: {}, saved: {} }
-  const activePanel = tabs.some((t) => t.id === paneState.active) ? paneState.active : tabs[0]?.id
+  const paneState: PaneState = paneRef.current[String(activeId)] || { props: {}, saved: {} }
+  const activePanel = tabs.find((t) => t.id === paneState.active)?.id ?? tabs[0]?.id
   let mounted = mountedRef.current.get(activeId)
   if (!mounted) {
     mounted = new Set()
@@ -2301,7 +2429,7 @@ export default function App() {
   }
 
   /** One chat or feed in the sidebar list. */
-  const sessionItem = (s) => (
+  const sessionItem = (s: SessionSummary) => (
     <div
       key={s.id}
       className={`item ${s.id === activeId ? 'active' : ''}`}
@@ -2459,7 +2587,7 @@ export default function App() {
                   <button
                     key={l.href}
                     type="button"
-                    class="ghost"
+                    className="ghost"
                     onClick={() => window.open(l.href, '_blank', 'noopener,noreferrer')}
                   >
                     {l.title}
@@ -2499,7 +2627,7 @@ export default function App() {
                 title="Show the side panel"
                 onClick={() => selectPanel(activePanel)}
               >
-                <Icon icon={ext.panels[activePanel]?.icon} fallback="▤" />
+                <Icon icon={activePanel ? ext.panels[activePanel]?.icon : undefined} fallback="▤" />
               </button>
             )}
             {active && (
@@ -2554,7 +2682,7 @@ export default function App() {
             </div>
           )}
           {envError && <div className="banner">⚠ {envError}</div>}
-          {settings.tools !== 'off' && sandbox && (!sandbox.ok || sandbox.warnings?.length > 0) && (
+          {settings.tools !== 'off' && sandbox && (!sandbox.ok || !!sandbox.warnings?.length) && (
             <div className="banner">
               ⚠ Code sandbox: {[...(sandbox.problems || []), ...(sandbox.warnings || [])].join(' ')}
             </div>
