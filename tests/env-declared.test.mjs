@@ -45,7 +45,7 @@ function sources(dirs) {
       const p = path.join(d, e.name)
       if (e.isDirectory()) {
         walk(p)
-      } else if (/\.(m?js|py|sh)$/.test(e.name)) {
+      } else if (/\.(m?js|ts|py|sh)$/.test(e.name)) {
         out.push(p)
       }
     }
