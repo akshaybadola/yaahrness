@@ -37,8 +37,8 @@ In JS files, use the types from JSDoc:
 | 5 edges | `kernel/guard.ts`, `auth.ts`, `settings.ts` (the auth/config routes stay in `routes.js` until step 6) | done |
 | 6a kernel | every file in `kernel/` (index, routes, hosts, procplugin, host/*, serve, deps, logger, util, errors, configfile, router, sandboxenv, secrets) | done: the TCB ratchet is at 0 errors |
 | 6b plugins | `sdk/services.ts` + typed `PluginApi`; `.ts` ui assets (kernel strips types); sandbox group: sandbox-podman, sandbox-egress, code-exec, sandbox-files, sandbox-git, sandbox-console (server and `ui/` modules; in the TCB ratchet) | sandbox group done |
-| 6b plugins (rest) | llm, agent-loop, scheduler, notify, trajectory, ui-web (server); then `Kernel.api()` returns `PluginApi` | next |
-| 6c ui-web | React app (separate Vite build) | |
+| 6b plugins (rest) | llm, notify, agent-loop, scheduler, trajectory, ui-web (server part), with their `ui/` modules; `Kernel.api()` returns `PluginApi` (the kernel's API object is checked against the type plugins see) | done |
+| 6c ui-web | React app (separate Vite build) | next |
 
 ## Typing a plugin
 

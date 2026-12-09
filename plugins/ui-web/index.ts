@@ -190,7 +190,7 @@ export default {
             }
           }
           if (hits.length || has(String(s.title).toLowerCase())) {
-            results.push({ id: s.id, title: s.title, updated: s['updated'], hits: hits.slice(-5) })
+            results.push({ id: s.id, title: s.title, updated: s.updated, hits: hits.slice(-5) })
             if (results.length >= limit) {
               break
             }

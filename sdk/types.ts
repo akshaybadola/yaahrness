@@ -249,10 +249,15 @@ export type PluginEvent<P = any> = Omit<LogEvent<P>, 'session' | 'actor' | 'orig
 /** A session as `k.log.list()` gives it to a plugin. */
 export interface PluginSessionSummary {
   id: string
-  title?: string
+  title: string
+  created: number
+  updated: number
+  lastSeq: number
+  /** set when the session is a fork: where it branched off */
+  fork: { parent: string; at: number } | null
+  /** listed apart from chats (notifications, trainer events) */
   feed?: boolean
   archived?: boolean
-  [k: string]: unknown
 }
 
 /** The raw blob store (`k.log.blobs`, capability "blobs"; in process only). */
@@ -350,10 +355,7 @@ export interface PluginApi<C = Record<string, unknown>> {
   }
   approvals: {
     /** "Always allow" `tool` in a session this plugin created (kernel writes the event). */
-    grant(
-      session: string,
-      g: { tool: string; reason?: string },
-    ): PluginEvent<ApprovalPayload> | null
+    grant(session: string, g: { tool: string; reason?: string }): PluginEvent | null
   }
   policy: { add(p: Policy): void }
   context: {

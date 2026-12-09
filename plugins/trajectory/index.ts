@@ -38,7 +38,7 @@ export default {
     await k.http.route('GET', '/sessions', async (req, res) => {
       const list = await k.log.list()
       json(res, 200, {
-        sessions: [...list].sort((a, b) => Number(b['updated'] || 0) - Number(a['updated'] || 0)),
+        sessions: [...list].sort((a, b) => (b.updated || 0) - (a.updated || 0)),
       })
     })
     await k.http.route('GET', '/sessions/:id', async (req, res, { params }) => {

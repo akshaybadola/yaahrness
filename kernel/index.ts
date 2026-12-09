@@ -35,6 +35,7 @@ import type { Route, UsageRecord } from './router.ts'
 import type { Logger, ScopedLog } from './logger.ts'
 import type { NetProxy, ProxyKernel } from './netproxy.ts'
 import type { CapManifest } from './caps.ts'
+import type { PluginApi } from '../sdk/types.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** A declared capability value as a list (booleans and null: empty). */
@@ -546,7 +547,7 @@ export class Kernel {
   api(
     pluginId: string,
     { manifest = {} as KManifest, rec = newRecord(), config = {} }: { manifest?: KManifest; rec?: UsageRecord; config?: Record<string, any> } = {},
-  ): any {
+  ): PluginApi<any> {
     const kernel = this
     const dataDir = path.join(this.home, 'plugins', pluginId)
     /** Check a use against the plugin's declared capabilities (throws when denied). */
