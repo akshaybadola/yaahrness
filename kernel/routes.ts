@@ -285,7 +285,9 @@ export function coreRoutes(k: Kernel): Route[] {
       k.store.archive(s.id)
       sendJson(res, 200, { ok: true })
     }),
-    R('GET', '/archive', (req: any, res: any) => sendJson(res, 200, { sessions: k.store.listArchived() })),
+    R('GET', '/archive', (req: any, res: any) =>
+      sendJson(res, 200, { sessions: k.store.listArchived() }),
+    ),
     R('POST', '/archive/:id/restore', async (req: any, res: any, { params }) => {
       let fork
       try {
@@ -329,7 +331,10 @@ export function coreRoutes(k: Kernel): Route[] {
     R('GET', '/sessions/:id/events', (req: any, res: any, { params, query }) => {
       const s = sess(params.id)
       const since = Number(query.get('since')) || 0
-      sendJson(res, 200, { events: s.readAll().filter((e: any) => e.seq > since), lastSeq: s.lastSeq })
+      sendJson(res, 200, {
+        events: s.readAll().filter((e: any) => e.seq > since),
+        lastSeq: s.lastSeq,
+      })
     }),
     // UI-originated events of kinds a plugin accepted with k.events.acceptUser (e.g. a triage decision).
     R('POST', '/sessions/:id/events', async (req: any, res: any, { params, json }) => {
@@ -643,7 +648,9 @@ export function coreRoutes(k: Kernel): Route[] {
         }
         const revoke = b.revoke === 'all' ? null : (b.revoke || []).map((x: any) => x.path ?? x)
         list = revoke
-          ? list.filter((x) => !revoke.some((r: any) => path.resolve(k.root, expandHome(r)) === x.path))
+          ? list.filter(
+              (x) => !revoke.some((r: any) => path.resolve(k.root, expandHome(r)) === x.path),
+            )
           : []
         file.plugins ||= {}
         file.plugins.approvedMounts ||= {}
@@ -872,7 +879,9 @@ export function coreRoutes(k: Kernel): Route[] {
     }),
     R('GET', '/assets/:plugin/:file', (req: any, res: any, { params }) => serveAsset(res, params)),
     // one level of subdirectory, for vendored libraries (e.g. ui/vendor/pdf.mjs -> /assets/<id>/vendor/pdf.mjs)
-    R('GET', '/assets/:plugin/:sub/:file', (req: any, res: any, { params }) => serveAsset(res, params)),
+    R('GET', '/assets/:plugin/:sub/:file', (req: any, res: any, { params }) =>
+      serveAsset(res, params),
+    ),
   ]
 
   /**
@@ -882,7 +891,8 @@ export function coreRoutes(k: Kernel): Route[] {
     const dir = k.assetDirs.get(params.plugin)
     const subOk = params.sub === undefined || /^[\w-][\w.-]*$/.test(params.sub)
     const nameOk =
-      /^[\w-][\w.-]*\.(js|mjs|ts|css|json|svg|png)$/.test(params.file) && !params.file.endsWith('.d.ts')
+      /^[\w-][\w.-]*\.(js|mjs|ts|css|json|svg|png)$/.test(params.file) &&
+      !params.file.endsWith('.d.ts')
     if (!dir || !subOk || !nameOk) {
       return fail(res, 404, 'Not found')
     }
@@ -931,7 +941,11 @@ function serveStripped(res: ServerResponse, abs: string) {
     const st = fs.statSync(abs)
     hit = stripped.get(abs)
     if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
-      hit = { mtimeMs: st.mtimeMs, size: st.size, js: stripTypeScriptTypes(fs.readFileSync(abs, 'utf8')) }
+      hit = {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        js: stripTypeScriptTypes(fs.readFileSync(abs, 'utf8')),
+      }
       stripped.set(abs, hit)
     }
   } catch (e) {
@@ -1023,7 +1037,9 @@ async function applyLive(k: Kernel, p: PluginEntry, fields: any, current: any, n
     await fn(structuredClone(next))
   } catch (e) {
     // k.logger is the factory (no .warn): this line used to throw TypeError instead of logging
-    k.log.warn(`${p.manifest.id}: live config change failed, restart needed: ${(e as Error).message}`)
+    k.log.warn(
+      `${p.manifest.id}: live config change failed, restart needed: ${(e as Error).message}`,
+    )
     return false
   }
   return sandbox ? 'sandbox' : 'live'
@@ -1171,7 +1187,11 @@ function confinementOf(kernel: Kernel, p: PluginEntry) {
  * kernel's copy may be older): `[{path, mode, source, approved, refused?, denied?}]`; `denied`:
  * the user said no (`plugins.deniedMounts`), so the request modal does not ask again.
  */
-function mountsView(kernel: Kernel, m: any, file: Record<string, any>): Array<MountRequest & { refused?: string; denied?: boolean }> {
+function mountsView(
+  kernel: Kernel,
+  m: any,
+  file: Record<string, any>,
+): Array<MountRequest & { refused?: string; denied?: boolean }> {
   return requestedMounts(kernel, m, {
     config: file.plugins?.config?.[m.id] || {},
     approvals: file.plugins?.approvedMounts?.[m.id] || [],

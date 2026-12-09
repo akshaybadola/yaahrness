@@ -25,7 +25,11 @@ const peer = new Peer({
   methods: {
     /** Import a plugin and run its setup with a remote `k`. */
     'plugin.load': async ({ plugin, entry, init }) => {
-      const state: { pending: Promise<unknown>[]; stoppers: Array<() => unknown>; tools: Map<string, any> } = {
+      const state: {
+        pending: Promise<unknown>[]
+        stoppers: Array<() => unknown>
+        tools: Map<string, any>
+      } = {
         pending: [],
         stoppers: [],
         tools: new Map(),

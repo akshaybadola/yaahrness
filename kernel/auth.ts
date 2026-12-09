@@ -178,7 +178,8 @@ export function createAuth({
     },
 
     /** Does the request carry the session cookie? */
-    fromCookie: (req: Pick<IncomingMessage, 'headers'>) => tokenMatches(token, cookies(req)[cookieName(home || token)]),
+    fromCookie: (req: Pick<IncomingMessage, 'headers'>) =>
+      tokenMatches(token, cookies(req)[cookieName(home || token)]),
 
     /** Set-Cookie value that signs a browser in (`clear`: signs it out). */
     setCookie(clear: boolean = false) {

@@ -39,8 +39,14 @@ export interface RemoteKernel {
     get(sha: string): Buffer
   }
   services: { get(name: string): { plugin?: string; impl?: any } | undefined }
-  plugins: { get(id: string): { manifest?: { serviceMethods?: Record<string, unknown> } } | undefined }
-  store: { open(id: string): { append(kind: string, payload: object, opts?: { actor?: string }): { seq: number } } | null }
+  plugins: {
+    get(id: string): { manifest?: { serviceMethods?: Record<string, unknown> } } | undefined
+  }
+  store: {
+    open(
+      id: string,
+    ): { append(kind: string, payload: object, opts?: { actor?: string }): { seq: number } } | null
+  }
   config: { plugins?: { blobs?: { maxBytes?: unknown } } }
   logger: { scope(id: string): { debug(m: string, f?: object): void; warn(m: string): void } }
   stoppers: Array<() => unknown>
@@ -119,7 +125,10 @@ function adapt(path: string, args: any[], peer: Peer, pluginId: string): any[] {
       {
         ...spec,
         /** Run the remote tool; aborts are forwarded as `tool.cancel`. */
-        run: async (a: unknown, ctx: { callId: string; session: string; actor: string; signal?: AbortSignal }) => {
+        run: async (
+          a: unknown,
+          ctx: { callId: string; session: string; actor: string; signal?: AbortSignal },
+        ) => {
           /** Forward the abort to the remote plugin. */
           const onAbort = () =>
             peer.notify('tool.cancel', {
@@ -155,7 +164,11 @@ function adapt(path: string, args: any[], peer: Peer, pluginId: string): any[] {
       method,
       p,
       /** Forward the request as plain data and write the remote handler's reply. */
-      async (req: IncomingMessage, res: ServerResponse, ctx: { params: Record<string, string>; query: URLSearchParams }) => {
+      async (
+        req: IncomingMessage,
+        res: ServerResponse,
+        ctx: { params: Record<string, string>; query: URLSearchParams },
+      ) => {
         const hasBody = !['GET', 'HEAD'].includes(req.method ?? '')
         const out =
           (await handler({
@@ -227,7 +240,9 @@ export function remoteService(
   impl: any,
 ): Record<string, (...args: any[]) => unknown> {
   const provider = kernel.services.get(name)?.plugin
-  const methods = provider ? kernel.plugins.get(provider)?.manifest?.serviceMethods?.[name] : undefined
+  const methods = provider
+    ? kernel.plugins.get(provider)?.manifest?.serviceMethods?.[name]
+    : undefined
   if (!methods || typeof methods !== 'object') {
     throw new Error(
       `service "${name}" offers no methods to out-of-process plugins ` +
@@ -235,7 +250,9 @@ export function remoteService(
     )
   }
   const out: Record<string, (...args: any[]) => unknown> = {}
-  for (const [method, rule] of Object.entries(methods as Record<string, { session?: unknown } | null>)) {
+  for (const [method, rule] of Object.entries(
+    methods as Record<string, { session?: unknown } | null>,
+  )) {
     if (typeof impl?.[method] !== 'function') {
       continue
     }
@@ -268,7 +285,10 @@ export function remoteService(
  * traffic such as a language kernel). The process is killed when the kernel stops, or when a
  * callback fails because the plugin's connection is gone.
  */
-export function withRemoteSpawn(svc: any, { kernel, pluginId }: { kernel: RemoteKernel; pluginId: string }): any {
+export function withRemoteSpawn(
+  svc: any,
+  { kernel, pluginId }: { kernel: RemoteKernel; pluginId: string },
+): any {
   const out: Record<string, any> = {}
   for (let o = svc; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const key of Object.getOwnPropertyNames(o)) {
@@ -278,7 +298,10 @@ export function withRemoteSpawn(svc: any, { kernel, pluginId }: { kernel: Remote
       }
     }
   }
-  const procs = (kernel.remoteProcs ||= new Map<string, { proc: { kill(): unknown }; plugin: string }>())
+  const procs = (kernel.remoteProcs ||= new Map<
+    string,
+    { proc: { kill(): unknown }; plugin: string }
+  >())
   if (!kernel.remoteProcsStopper) {
     kernel.remoteProcsStopper = true
     kernel.stoppers.push(() => {
@@ -563,7 +586,12 @@ export function kernelMethods({
     /** A log line from the plugin. */
     log: (p) => {
       const logger = resolve(p).k.logger
-      const level: 'debug' | 'info' | 'warn' | 'error' = ['debug', 'info', 'warn', 'error'].includes(p?.level)
+      const level: 'debug' | 'info' | 'warn' | 'error' = [
+        'debug',
+        'info',
+        'warn',
+        'error',
+      ].includes(p?.level)
         ? p.level
         : 'info'
       logger[level](String(p?.message ?? ''), ...(p?.fields ? [p.fields] : []))

@@ -91,6 +91,9 @@ test('Blobs.put writes 0600 through a unique temporary file', () => {
   fs.writeFileSync(path.join(dir, 'x.tmp'), 'stale') // the old fixed tmp name is not used
   const sha = b.put('hello')
   assert.equal(fs.statSync(b.path(sha)).mode & 0o777, 0o600)
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith('.put-')), [])
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((f) => f.startsWith('.put-')),
+    [],
+  )
   fs.rmSync(dir, { recursive: true, force: true })
 })

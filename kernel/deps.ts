@@ -33,7 +33,11 @@ export interface DepManifest {
 export interface DepGraph {
   providers(name: string, enabled?: Set<string>): Array<{ id: string; version: string }>
   check(id: string, enabled: Set<string>): string[]
-  plan(id: string, on: boolean, enabled: Set<string>): { enable: string[]; disable: string[]; problems: string[] }
+  plan(
+    id: string,
+    on: boolean,
+    enabled: Set<string>,
+  ): { enable: string[]; disable: string[]; problems: string[] }
 }
 
 /**
@@ -43,7 +47,10 @@ export function providesOf(p: unknown): Array<{ name: string; version: string }>
   if (Array.isArray(p)) {
     return p.map((name) => ({ name: String(name), version: DEFAULT_SERVICE_VERSION }))
   }
-  return Object.entries((p as Record<string, unknown>) || {}).map(([name, version]) => ({ name, version: String(version) }))
+  return Object.entries((p as Record<string, unknown>) || {}).map(([name, version]) => ({
+    name,
+    version: String(version),
+  }))
 }
 
 /**
@@ -53,13 +60,20 @@ export function needsOf(r: unknown): Array<{ name: string; range: string }> {
   if (Array.isArray(r)) {
     return r.map((name) => ({ name: String(name), range: '*' }))
   }
-  return Object.entries((r as Record<string, unknown>) || {}).map(([name, range]) => ({ name, range: String(range || '*') }))
+  return Object.entries((r as Record<string, unknown>) || {}).map(([name, range]) => ({
+    name,
+    range: String(range || '*'),
+  }))
 }
 
 /**
  * Service names a manifest provides / requires (for code that only needs names).
  */
-export function serviceNames(m: Partial<DepManifest>): { provides: string[]; requires: string[]; optional: string[] } {
+export function serviceNames(m: Partial<DepManifest>): {
+  provides: string[]
+  requires: string[]
+  optional: string[]
+} {
   return {
     provides: providesOf(m.provides).map((s) => s.name),
     requires: needsOf(m.requires).map((s) => s.name),
@@ -114,7 +128,10 @@ export function depGraph(manifests: DepManifest[], kernelVersion: string = '0.0.
   }
 
   /** Does some provider in `list` satisfy `range`? */
-  const satisfying = (list: Array<{ id: string; version: string }>, range: string): Array<{ id: string; version: string }> =>
+  const satisfying = (
+    list: Array<{ id: string; version: string }>,
+    range: string,
+  ): Array<{ id: string; version: string }> =>
     list.filter(
       (p) =>
         semver.valid(p.version) && semver.satisfies(p.version, range, { includePrerelease: true }),

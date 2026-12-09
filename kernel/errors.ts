@@ -113,9 +113,14 @@ export function describeError(e: unknown): Described {
  *
  * Example: throw wrapError(e, `POST ${url} (model gpt-x)`)
  */
-export function wrapError(e: unknown, context: string): Error & { code: string | null; status?: unknown } {
+export function wrapError(
+  e: unknown,
+  context: string,
+): Error & { code: string | null; status?: unknown } {
   const d = describeError(e)
-  const err = new Error(`${context}: ${d.message}${d.hint ? ` — ${d.hint}` : ''}`, { cause: e }) as Error & {
+  const err = new Error(`${context}: ${d.message}${d.hint ? ` — ${d.hint}` : ''}`, {
+    cause: e,
+  }) as Error & {
     code: string | null
     status?: unknown
   }

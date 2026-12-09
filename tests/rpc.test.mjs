@@ -8,7 +8,12 @@ test('lines: splits chunks, reports junk, drops over-long lines without bufferin
   const s = new PassThrough()
   const got = []
   const junk = []
-  lines(s, (m) => got.push(m), (l) => junk.push(l), { maxLine: 16 })
+  lines(
+    s,
+    (m) => got.push(m),
+    (l) => junk.push(l),
+    { maxLine: 16 },
+  )
   s.write('{"a":1}\n{"b"')
   s.write(':2}\nnot json\n')
   s.write('{"x":"' + 'y'.repeat(40))

@@ -28,7 +28,8 @@ export const env = (name: string): string => (process.env[name] || '').trim()
  *
  * Example: num('x', 5) // 5
  */
-export const num = <T>(value: unknown, fallback: T): number | T => (Number(value) > 0 ? Number(value) : fallback)
+export const num = <T>(value: unknown, fallback: T): number | T =>
+  Number(value) > 0 ? Number(value) : fallback
 
 /**
  * Send a JSON response.
@@ -41,14 +42,18 @@ export const sendJson = (res: ServerResponse, status: number, body: unknown): vo
 /**
  * Send an error response shaped `{ error: { message } }`.
  */
-export const fail = (res: ServerResponse, status: number, message: string): void => sendJson(res, status, { error: { message } })
+export const fail = (res: ServerResponse, status: number, message: string): void =>
+  sendJson(res, status, { error: { message } })
 
 /**
  * Read and parse a JSON request body.
  *
  * @throws {Error} with `.status` 413 (too large) or 400 (invalid JSON)
  */
-export async function readJson(req: IncomingMessage | AsyncIterable<Buffer>, limit: number = 64 * 1024 * 1024): Promise<any> {
+export async function readJson(
+  req: IncomingMessage | AsyncIterable<Buffer>,
+  limit: number = 64 * 1024 * 1024,
+): Promise<any> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
@@ -81,7 +86,8 @@ export const readJsonFile = <T>(file: string, fallback: T): any => {
  *
  * Example: within('/a/b', '/a/b/c.txt') // true;  within('/a/b', '/a/bc') // false
  */
-export const within = (base: string, target: string): boolean => target === base || target.startsWith(base + path.sep)
+export const within = (base: string, target: string): boolean =>
+  target === base || target.startsWith(base + path.sep)
 
 /**
  * Resolve `rel` under `base` and refuse anything that leaves it, symlinks included (realpath on

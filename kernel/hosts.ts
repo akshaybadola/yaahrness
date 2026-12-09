@@ -206,7 +206,9 @@ export class PluginHosts {
       })
     } catch (e) {
       g.members.delete(m.id)
-      throw new Error(`setup in plugin host "${group}" failed: ${(e as Error).message}`, { cause: e })
+      throw new Error(`setup in plugin host "${group}" failed: ${(e as Error).message}`, {
+        cause: e,
+      })
     }
   }
 }

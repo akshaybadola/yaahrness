@@ -192,9 +192,14 @@ export class Peer {
       const params = this.decode(m.params ?? {}) as any
       if (method === 'fn.call') {
         return this.reply(id, async () => {
-          const fn = isRecord(params) && typeof params['id'] === 'string' ? this.fns.get(params['id']) : undefined
+          const fn =
+            isRecord(params) && typeof params['id'] === 'string'
+              ? this.fns.get(params['id'])
+              : undefined
           if (!fn) {
-            throw new Error(`unknown function handle "${isRecord(params) ? String(params['id']) : '?'}"`)
+            throw new Error(
+              `unknown function handle "${isRecord(params) ? String(params['id']) : '?'}"`,
+            )
           }
           return fn(...(Array.isArray(params['args']) ? params['args'] : []))
         })
@@ -275,7 +280,12 @@ export class Peer {
       while (proto && proto !== Object.prototype) {
         for (const key of Object.getOwnPropertyNames(proto)) {
           const d = Object.getOwnPropertyDescriptor(proto, key)
-          if (key !== 'constructor' && !UNSAFE_KEYS.has(key) && !(key in out) && typeof d?.value === 'function') {
+          if (
+            key !== 'constructor' &&
+            !UNSAFE_KEYS.has(key) &&
+            !(key in out) &&
+            typeof d?.value === 'function'
+          ) {
             out[key] = this.encode(d.value.bind(v), seen, depth + 1) as Json
           }
         }

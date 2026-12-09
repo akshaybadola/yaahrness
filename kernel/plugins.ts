@@ -68,7 +68,13 @@ interface Logger {
  * what needs the operator (`grants`: session reach, strict capabilities, auto-approved mounts) or
  * claim a runtime (`mode`): they are dropped with a warning.
  */
-export const KERNEL_KEYS: readonly string[] = ['grants', 'mode', 'modeError', 'confinement', 'error']
+export const KERNEL_KEYS: readonly string[] = [
+  'grants',
+  'mode',
+  'modeError',
+  'confinement',
+  'error',
+]
 
 /** Is `entry` a file inside `dir` (no "..", no absolute path)? */
 function inside(dir: string, entry: string): boolean {
@@ -167,11 +173,15 @@ export function discover(
           throw new Error('process plugins need "command": [...]')
         }
         if (m.entry !== undefined && (typeof m.entry !== 'string' || !inside(sub, m.entry))) {
-          throw new Error(`"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`)
+          throw new Error(
+            `"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`,
+          )
         }
         const smuggled = KERNEL_KEYS.filter((key) => Object.hasOwn(m, key))
         if (smuggled.length) {
-          log?.warn(`plugin "${m.id}": ${smuggled.join(', ')} in plugin.json ignored (only the kernel sets them)`)
+          log?.warn(
+            `plugin "${m.id}": ${smuggled.join(', ')} in plugin.json ignored (only the kernel sets them)`,
+          )
           for (const key of smuggled) {
             delete m[key]
           }
@@ -204,7 +214,10 @@ export function discover(
  *
  * Where a plugin runs: "process", "inproc" or "host:<group>".
  */
-export function runtimeOf(kernel: Kernel, m: { runtime?: string | undefined; id: string; dir?: string | undefined }): string {
+export function runtimeOf(
+  kernel: Kernel,
+  m: { runtime?: string | undefined; id: string; dir?: string | undefined },
+): string {
   if (m.runtime === 'process') {
     return 'process'
   }
@@ -216,9 +229,9 @@ export function runtimeOf(kernel: Kernel, m: { runtime?: string | undefined; id:
     }
     return chosen
   }
-  const trusted = ((cfg.trusted as string[] | undefined) || [path.join(kernel.root, 'plugins')]).map((d) =>
-    path.resolve(kernel.root, d),
-  )
+  const trusted = (
+    (cfg.trusted as string[] | undefined) || [path.join(kernel.root, 'plugins')]
+  ).map((d) => path.resolve(kernel.root, d))
   // exact parent: a repo copied into plugins/ does not bring its own plugins/ folder in with it
   const parent = path.dirname(path.resolve(m.dir ?? '.'))
   const inTrusted = trusted.some((d) => parent === d)
@@ -428,15 +441,20 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
  * Load one plugin: import it (or spawn it), run setup and verify it provided what it promised.
  * On failure everything it registered is rolled back and the plugin is marked failed.
  */
-async function loadOne(kernel: Kernel, m: Manifest, config: Record<string, unknown>): Promise<void> {
+async function loadOne(
+  kernel: Kernel,
+  m: Manifest,
+  config: Record<string, unknown>,
+): Promise<void> {
   const rec = newRecord()
   const k = kernel.api(m.id, { manifest: m, rec, config })
-  const entry: { manifest: Manifest; status: string; rec: unknown; mode: string; error?: string } = {
-    manifest: m,
-    status: 'loading',
-    rec,
-    mode: m.mode || 'inproc',
-  }
+  const entry: { manifest: Manifest; status: string; rec: unknown; mode: string; error?: string } =
+    {
+      manifest: m,
+      status: 'loading',
+      rec,
+      mode: m.mode || 'inproc',
+    }
   kernel.plugins.set(m.id, entry)
   const t0 = Date.now()
   if (config && Object.keys(config).length) {
@@ -453,8 +471,9 @@ async function loadOne(kernel: Kernel, m: Manifest, config: Record<string, unkno
     } else {
       // `npm run bundle` pre-registers in-process plugins (scripts/bundle.mjs); else import from disk
       const mod =
-        (globalThis as { __HARNESS_BUNDLED__?: Record<string, any> }).__HARNESS_BUNDLED__?.[`${m.id}/${m.entry}`] ||
-        (await import(pathToFileURL(path.join(m.dir, m.entry)).href))
+        (globalThis as { __HARNESS_BUNDLED__?: Record<string, any> }).__HARNESS_BUNDLED__?.[
+          `${m.id}/${m.entry}`
+        ] || (await import(pathToFileURL(path.join(m.dir, m.entry)).href))
       const def = mod.default
       const setup = typeof def === 'function' ? def : def?.setup
       if (typeof setup !== 'function') {

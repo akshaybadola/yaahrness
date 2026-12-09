@@ -177,7 +177,11 @@ export function declared(manifest: CapManifest, cap: Cap | string): Declared {
   }
   const v = cap
     .split('.')
-    .reduce<unknown>((o, key) => (o == null || typeof o !== 'object' ? undefined : (o as Record<string, unknown>)[key]), c)
+    .reduce<unknown>(
+      (o, key) =>
+        o == null || typeof o !== 'object' ? undefined : (o as Record<string, unknown>)[key],
+      c,
+    )
   if (isCap(cap) && CAPS[cap] === 'bool') {
     return Boolean(v)
   }
@@ -195,7 +199,10 @@ export function declared(manifest: CapManifest, cap: Cap | string): Declared {
  * @returns {object|undefined}
  */
 type CapTree = Record<string, unknown>
-export function mergeCaps(base: CapTree | undefined, grant: CapTree | undefined): CapTree | undefined {
+export function mergeCaps(
+  base: CapTree | undefined,
+  grant: CapTree | undefined,
+): CapTree | undefined {
   if (!grant) {
     return base
   }
@@ -237,7 +244,10 @@ export class Capabilities {
    * @param {(line: string) => void} [log]
    * @throws {Error} on an unknown `undeclared` or `mode` value (a typo must not loosen the checks)
    */
-  constructor(cfg: { undeclared?: string; mode?: string } = {}, log: (line: string) => void = () => {}) {
+  constructor(
+    cfg: { undeclared?: string; mode?: string } = {},
+    log: (line: string) => void = () => {},
+  ) {
     // config comes from a file: check the strings, a typo must not loosen the checks
     const undeclared = cfg.undeclared || 'deny'
     const mode = cfg.mode || 'enforce'

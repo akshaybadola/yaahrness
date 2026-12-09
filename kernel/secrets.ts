@@ -33,7 +33,10 @@ export interface SecretKernel {
   /** every manifest found in the plugin dirs (kernel/plugins.ts sets it before loading) */
   manifests?: SecretManifest[]
   log: { warn(msg: string): void }
-  caps: { note(r: unknown, cap: string, value: unknown, outcome: 'denied'): void; rec(id: string): unknown }
+  caps: {
+    note(r: unknown, cap: string, value: unknown, outcome: 'denied'): void
+    rec(id: string): unknown
+  }
   secretWarned?: Set<string>
 }
 
@@ -44,7 +47,9 @@ const outside = (m: SecretManifest): boolean =>
 /** Names a manifest declares itself (operator grants merged into `capabilities` do not count). */
 function ownDeclarations(m: SecretManifest): string[] {
   const granted = new Set(grantedSecrets(m))
-  const caps = Array.isArray(m.capabilities?.['secrets']) ? (m.capabilities['secrets'] as unknown[]) : []
+  const caps = Array.isArray(m.capabilities?.['secrets'])
+    ? (m.capabilities['secrets'] as unknown[])
+    : []
   const env = (m.settings?.env || []).map((f) => f.key)
   return [...caps.map(String).filter((n) => !granted.has(n)), ...env]
 }
@@ -70,7 +75,11 @@ export function otherDeclarers(kernel: SecretKernel, m: SecretManifest, name: st
 }
 
 /** Why `m` may not read `name`, or null when it may. */
-export function secretRefusal(kernel: SecretKernel, m: SecretManifest, name: string): string | null {
+export function secretRefusal(
+  kernel: SecretKernel,
+  m: SecretManifest,
+  name: string,
+): string | null {
   if (!outside(m) || grantedSecrets(m).includes(name)) {
     return null
   }

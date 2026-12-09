@@ -30,7 +30,10 @@ test('onGlobal shares one EventSource, fans out, closes with the last listener',
   })
   assert.equal(made.length, 1)
   made[0].fire('session', 'x')
-  assert.deepEqual(got, [['a', 'x'], ['b', 'x']])
+  assert.deepEqual(got, [
+    ['a', 'x'],
+    ['b', 'x'],
+  ])
   offA()
   offC()
   assert.equal(made[0].closed, false)

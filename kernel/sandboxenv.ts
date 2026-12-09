@@ -14,7 +14,9 @@ import type { SecretKernel, SecretManifest } from './secrets.ts'
 
 /** The kernel parts used. */
 export interface EnvKernel extends SecretKernel {
-  caps: SecretKernel['caps'] & { gate(id: string, m: SecretManifest, cap: string, value?: string): void }
+  caps: SecretKernel['caps'] & {
+    gate(id: string, m: SecretManifest, cap: string, value?: string): void
+  }
   netproxy?: { envFor(id: string): Record<string, string> } | null
 }
 

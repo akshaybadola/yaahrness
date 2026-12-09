@@ -66,7 +66,10 @@ export function getPath(obj: unknown, key: string): any {
   }
   return key
     .split('.')
-    .reduce<any>((o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined), obj)
+    .reduce<any>(
+      (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined),
+      obj,
+    )
 }
 
 /**
@@ -175,7 +178,9 @@ export function checkSchema(fields: unknown, where: string = 'settings'): string
       continue
     }
     if (!safeKey(f.key)) {
-      out.push(`${where}.${f.key}: invalid key (empty segment, __proto__, prototype or constructor)`)
+      out.push(
+        `${where}.${f.key}: invalid key (empty segment, __proto__, prototype or constructor)`,
+      )
       continue
     }
     if (seen.has(f.key)) {
@@ -328,7 +333,10 @@ export function resolveLocations(root: string, home: string): { config: Location
   } catch {
     /* none yet */
   }
-  const defaults: Record<string, string> = { config: defaultConfigPath(root), env: envFilePath(home) }
+  const defaults: Record<string, string> = {
+    config: defaultConfigPath(root),
+    env: envFilePath(home),
+  }
   const out: Record<string, Location> = {}
   for (const [key, name] of Object.entries(LOCATION_VARS)) {
     const shell = SHELL_ENV[name]
@@ -510,10 +518,16 @@ export function envState(
   keys: string[],
   secretKeys: Set<string>,
   defaults: Record<string, unknown> = {},
-): Record<string, { source: 'file' | 'shell' | 'default' | 'unset'; value: string; set: boolean; shell: boolean }> {
+): Record<
+  string,
+  { source: 'file' | 'shell' | 'default' | 'unset'; value: string; set: boolean; shell: boolean }
+> {
   const file = readEnvFile(envPath)
   const declared = new Set(keys)
-  const out: Record<string, { source: 'file' | 'shell' | 'default' | 'unset'; value: string; set: boolean; shell: boolean }> = {}
+  const out: Record<
+    string,
+    { source: 'file' | 'shell' | 'default' | 'unset'; value: string; set: boolean; shell: boolean }
+  > = {}
   for (const k of new Set([...keys, ...Object.keys(file)])) {
     const inFile = k in file
     const shell = k in SHELL_ENV && SHELL_ENV[k] !== ''

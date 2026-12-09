@@ -31,7 +31,9 @@ import type { CapManifest } from './caps.ts'
 /** The kernel parts the proxy uses. */
 export interface ProxyKernel {
   config: { capabilities?: { netAllowPrivate?: unknown } }
-  logger: { scope(id: string): { debug(m: string, f?: object): void; warn(m: string, f?: object): void } }
+  logger: {
+    scope(id: string): { debug(m: string, f?: object): void; warn(m: string, f?: object): void }
+  }
   hosts?: { members(group: string): string[] }
   plugins: { get(id: string): { manifest?: CapManifest & { id?: string } } | undefined }
   caps: {
@@ -86,7 +88,8 @@ export function ipv6Bytes(ip: string): Uint8Array | null {
   if (tail?.[1]) {
     if (!net.isIPv4(tail[1])) return null
     const [a, b, c, d] = tail[1].split('.').map(Number) as [number, number, number, number]
-    v = v.slice(0, -tail[1].length) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16)
+    v =
+      v.slice(0, -tail[1].length) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16)
   }
   const halves = v.split('::')
   if (halves.length > 2) return null
@@ -147,7 +150,8 @@ export function isPrivateIp(ip: string): boolean {
     return isPrivateIp(v4)
   }
   const [b0 = 0, b1 = 0] = bytes
-  const unspecOrLoop = bytes.slice(0, 15).every((x) => x === 0) && (bytes[15] === 0 || bytes[15] === 1)
+  const unspecOrLoop =
+    bytes.slice(0, 15).every((x) => x === 0) && (bytes[15] === 0 || bytes[15] === 1)
   return (
     unspecOrLoop ||
     (b0 & 0xfe) === 0xfc || // fc00::/7 unique local
@@ -214,7 +218,9 @@ export async function startNetProxy(kernel: ProxyKernel): Promise<NetProxy> {
       id =
         members.find((m) =>
           kernel.caps.allows(kernel.plugins.get(m)?.manifest || {}, 'net', host),
-        ) || members[0] || null
+        ) ||
+        members[0] ||
+        null
     }
     const manifest = id ? kernel.plugins.get(id)?.manifest : undefined
     if (!id || !manifest) {
@@ -244,7 +250,10 @@ export async function startNetProxy(kernel: ProxyKernel): Promise<NetProxy> {
     const own = new Set<number>([...(kernel.listenPorts?.() || []), listenPort()])
     // the harness API itself: never, whatever is declared (finding B in the security review);
     // compared canonically, so "::ffff:7f00:1" is 127.0.0.1
-    if (own.has(port) && addrs.some((a) => local.has(canonicalIp(a.address)) || isPrivateIp(a.address))) {
+    if (
+      own.has(port) &&
+      addrs.some((a) => local.has(canonicalIp(a.address)) || isPrivateIp(a.address))
+    ) {
       throw refuse(`port ${port} on this machine is the harness itself`, 403)
     }
     const good = addrs.filter((a) => allowPrivate || literal || !isPrivateIp(a.address))

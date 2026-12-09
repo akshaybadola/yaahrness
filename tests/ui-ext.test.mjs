@@ -147,7 +147,12 @@ test('ask_user: several questions in one form, answered together', async () => {
           { id: 'pool', question: 'Which pool?', choices: ['a', 'b', 'c'] },
           { question: 'Stratify on score?', choices: ['yes', 'no'], allow_other: false },
           { question: 'Anything else?', optional: true },
-          { id: 'obj', question: 'Objects?', choices: [{ label: 'x', description: 'd' }, 'y'], optional: true },
+          {
+            id: 'obj',
+            question: 'Objects?',
+            choices: [{ label: 'x', description: 'd' }, 'y'],
+            optional: true,
+          },
         ],
       }),
       { content: 'thanks' },

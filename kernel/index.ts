@@ -547,7 +547,11 @@ export class Kernel {
    */
   api(
     pluginId: string,
-    { manifest = {} as KManifest, rec = newRecord(), config = {} }: { manifest?: KManifest; rec?: UsageRecord; config?: Record<string, any> } = {},
+    {
+      manifest = {} as KManifest,
+      rec = newRecord(),
+      config = {},
+    }: { manifest?: KManifest; rec?: UsageRecord; config?: Record<string, any> } = {},
   ): PluginApi<any> {
     const kernel = this
     const dataDir = path.join(this.home, 'plugins', pluginId)
@@ -684,7 +688,10 @@ export class Kernel {
         list: () => {
           gate('sessions', 'read')
           const words = declared(manifest, 'sessions') || []
-          const every = !manifest.capabilities || asList(words).includes('list') || asList(words).includes('all')
+          const every =
+            !manifest.capabilities ||
+            asList(words).includes('list') ||
+            asList(words).includes('all')
           const all = kernel.store.list()
           return every ? all : all.filter((x) => !kernel.sessionAccess(pluginId, manifest, x.id))
         },
@@ -775,7 +782,10 @@ export class Kernel {
          * operator grant outside the kernel process). Returns the event, or null when that tool is
          * already granted.
          */
-        grant: (session: string, { tool, reason = '' }: { tool?: string; reason?: string } = {}) => {
+        grant: (
+          session: string,
+          { tool, reason = '' }: { tool?: string; reason?: string } = {},
+        ) => {
           const s = kernel.store.open(session)
           if (!s) {
             throw new Error(`no such session "${session}"`)
@@ -900,7 +910,9 @@ export class Kernel {
           kernel.routes.push(compileRoute(method, full, handler, auth, pluginId))
         },
         /** Serve the web app itself at "/" (standalone server only); needs permission http:root. */
-        mountRoot: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown) => {
+        mountRoot: (
+          handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => unknown,
+        ) => {
           gate('http.root')
           note(rec.routes, 'ROOT /')
           reg('root handler', {})

@@ -40,7 +40,10 @@ export interface Host {
   [k: string]: any
 }
 
-export async function createHost({ root = process.cwd(), home }: { root?: string; home?: string } = {}): Promise<Host> {
+export async function createHost({
+  root = process.cwd(),
+  home,
+}: { root?: string; home?: string } = {}): Promise<Host> {
   root = path.resolve(root)
   home = path.resolve(home || env('HARNESS_HOME') || path.join(root, 'harness-data'))
   let ready: Promise<Kernel> | null = null

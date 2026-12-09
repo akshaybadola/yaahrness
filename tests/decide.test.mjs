@@ -3,7 +3,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decide } from '../kernel/tools.ts'
 
-const input = { session: 's', call: { id: 'c', name: 't', args: {} }, spec: { name: 't' }, actor: 'agent', settingsOf: () => undefined }
+const input = {
+  session: 's',
+  call: { id: 'c', name: 't', args: {} },
+  spec: { name: 't' },
+  actor: 'agent',
+  settingsOf: () => undefined,
+}
 const pol = (id, d) => ({ id, owner: 'p', check: () => d })
 
 test('READ with no policies passes without approval', async () => {
@@ -11,8 +17,15 @@ test('READ with no policies passes without approval', async () => {
 })
 
 test('ACT fails closed: approval unless some policy allows', async () => {
-  assert.match((await decide([pol('a', undefined)], input, 'ACT')).approve, /ACT tool and no policy allowed/)
-  assert.deepEqual(await decide([pol('a', { allow: 'ok' })], input, 'ACT'), { kind: 'pass', approve: null, allowed: true })
+  assert.match(
+    (await decide([pol('a', undefined)], input, 'ACT')).approve,
+    /ACT tool and no policy allowed/,
+  )
+  assert.deepEqual(await decide([pol('a', { allow: 'ok' })], input, 'ACT'), {
+    kind: 'pass',
+    approve: null,
+    allowed: true,
+  })
 })
 
 test('APPROVE always asks, even when a policy allows', async () => {
@@ -24,7 +37,18 @@ test('APPROVE always asks, even when a policy allows', async () => {
 test('deny wins over allow and approve, and stops the chain', async () => {
   let ran = false
   const v = await decide(
-    [pol('a', { allow: 'x' }), pol('b', { approve: 'y' }), pol('c', { deny: 'no' }), { id: 'd', owner: 'p', check: () => { ran = true } }],
+    [
+      pol('a', { allow: 'x' }),
+      pol('b', { approve: 'y' }),
+      pol('c', { deny: 'no' }),
+      {
+        id: 'd',
+        owner: 'p',
+        check: () => {
+          ran = true
+        },
+      },
+    ],
     input,
     'READ',
   )
@@ -32,11 +56,27 @@ test('deny wins over allow and approve, and stops the chain', async () => {
 })
 
 test('a policy reason replaces the APPROVE tier reason; the first one wins', async () => {
-  const v = await decide([pol('a', { approve: 'first' }), pol('b', { approve: 'second' })], input, 'APPROVE')
+  const v = await decide(
+    [pol('a', { approve: 'first' }), pol('b', { approve: 'second' })],
+    input,
+    'APPROVE',
+  )
   assert.equal(v.approve, 'first')
 })
 
 test('a throwing policy fails the call (fail closed)', async () => {
-  const v = await decide([{ id: 'x', owner: 'p', check: () => { throw new Error('boom') } }], input, 'READ')
+  const v = await decide(
+    [
+      {
+        id: 'x',
+        owner: 'p',
+        check: () => {
+          throw new Error('boom')
+        },
+      },
+    ],
+    input,
+    'READ',
+  )
   assert.deepEqual([v.kind, v.policy.id, /boom/.test(v.error)], ['failed', 'x', true])
 })

@@ -206,8 +206,11 @@ export default {
       /**
        * Whether guard decides approvals for this tool (the approvals plugin then abstains).
        */
-      covers: (spec: ToolInfo, settingsOf?: PolicyInput['settingsOf'], configOf?: PolicyInput['configOf']) =>
-        spec.tier === 'ACT' && modeOf(spec.owner, settingsOf, configOf) !== null,
+      covers: (
+        spec: ToolInfo,
+        settingsOf?: PolicyInput['settingsOf'],
+        configOf?: PolicyInput['configOf'],
+      ) => spec.tier === 'ACT' && modeOf(spec.owner, settingsOf, configOf) !== null,
     })
 
     // remembered "always allow" grants: the same cache class as the approvals plugin uses

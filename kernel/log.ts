@@ -48,7 +48,10 @@ export interface SessionSummary {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const asFork = (v: unknown): ForkPoint | null =>
-  v && typeof v === 'object' && typeof (v as ForkPoint).parent === 'string' && typeof (v as ForkPoint).at === 'number'
+  v &&
+  typeof v === 'object' &&
+  typeof (v as ForkPoint).parent === 'string' &&
+  typeof (v as ForkPoint).at === 'number'
     ? { parent: (v as ForkPoint).parent, at: (v as ForkPoint).at }
     : null
 
@@ -434,7 +437,10 @@ export class SessionStore extends EventEmitter {
     const newSeq = upto[upto.length - 1]!.seq
     const sid = newId()
     // the fork hint lets append() number the header from the fork point
-    const s = new Session(this, sid, path.join(this.dir, sid + '.jsonl'), { parent: id, at: newSeq })
+    const s = new Session(this, sid, path.join(this.dir, sid + '.jsonl'), {
+      parent: id,
+      at: newSeq,
+    })
     this.sessions.set(s.id, s)
     s.append(
       'session',

@@ -133,13 +133,16 @@ export function requireLevel(kernel: ConfineKernel): RequireLevel {
 }
 
 /** The harness's own plugins folder (the only one `strict` lets run in-process). */
-export const ownPluginDir = (kernel: Pick<ConfineKernel, 'root'>): string => path.resolve(kernel.root, 'plugins')
+export const ownPluginDir = (kernel: Pick<ConfineKernel, 'root'>): string =>
+  path.resolve(kernel.root, 'plugins')
 
 /**
  * Is the plugin one of the harness's own (its folder directly in <root>/plugins)?
  */
-export const isOwnPlugin = (kernel: Pick<ConfineKernel, 'root'>, m: { dir?: string | undefined }): boolean =>
-  !!m.dir && path.dirname(path.resolve(m.dir)) === ownPluginDir(kernel)
+export const isOwnPlugin = (
+  kernel: Pick<ConfineKernel, 'root'>,
+  m: { dir?: string | undefined },
+): boolean => !!m.dir && path.dirname(path.resolve(m.dir)) === ownPluginDir(kernel)
 
 /**
  * Kernel-wide settings that break `plugins.confine.require` (checked before any plugin loads).
@@ -329,7 +332,10 @@ export function probe(kernel: ConfineKernel): Promise<{ ok: boolean; why?: strin
       })
       const out = await run(cmd, args)
       if (out.code !== 0) {
-        return { ok: false, why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || String(out.code)}` }
+        return {
+          ok: false,
+          why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || String(out.code)}`,
+        }
       }
       if (out.out.trim() !== 'HIDDEN') {
         return { ok: false, why: 'probe: a file outside the sandbox was visible inside it' }
@@ -346,10 +352,15 @@ export function probe(kernel: ConfineKernel): Promise<{ ok: boolean; why?: strin
 /**
  * The bwrap binary to use (`plugins.confine.bwrap`, default "bwrap" on PATH).
  */
-export const bwrapBin = (kernel: ConfineKernel): string => kernel.config.plugins?.confine?.bwrap || 'bwrap'
+export const bwrapBin = (kernel: ConfineKernel): string =>
+  kernel.config.plugins?.confine?.bwrap || 'bwrap'
 
 /** Run a command and collect its output (never rejects; killed after 20 s). */
-function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<RunResult> {
   return new Promise((resolve) => {
     let out = ''
     let err = ''
@@ -485,7 +496,9 @@ export function requestedMounts(
  */
 export function normaliseApprovals(kernel: Pick<ConfineKernel, 'root'>, list: unknown): Approval[] {
   return (Array.isArray(list) ? list : [])
-    .filter((x): x is Approval => x && typeof x.path === 'string' && (x.mode === 'ro' || x.mode === 'rw'))
+    .filter(
+      (x): x is Approval => x && typeof x.path === 'string' && (x.mode === 'ro' || x.mode === 'rw'),
+    )
     .map((x) => ({ path: path.resolve(kernel.root, expandHome(x.path)), mode: x.mode }))
 }
 
@@ -632,7 +645,12 @@ export async function interpreterMounts(
     kernel.interpreterProbes.set(key, probeRun)
   }
   const out = await probeRun
-  let info: { executable?: string; version?: string; path?: unknown[]; editable?: Record<string, string> }
+  let info: {
+    executable?: string
+    version?: string
+    path?: unknown[]
+    editable?: Record<string, string>
+  }
   try {
     info = JSON.parse(out.out.trim().split('\n').at(-1) ?? '')
   } catch {
@@ -686,7 +704,11 @@ export async function interpreterMounts(
  *
  * Example: refusedMount(kernel, '/')   // 'it contains the harness data dir'
  */
-export function refusedMount(kernel: Pick<ConfineKernel, 'home'>, p: string, dataDir?: string): string | null {
+export function refusedMount(
+  kernel: Pick<ConfineKernel, 'home'>,
+  p: string,
+  dataDir?: string,
+): string | null {
   // bwrap binds what a path points to: judge the real path as well as the written one, so a
   // symlink to (or into) the harness data dir is refused like the folder itself
   const real = (x: string) => {
@@ -717,4 +739,5 @@ export function refusedMount(kernel: Pick<ConfineKernel, 'home'>, p: string, dat
 /**
  * Expand a leading "~" to $HOME.
  */
-export const expandHome = (p: string): string => String(p).replace(/^~(?=$|\/)/, process.env.HOME || '/')
+export const expandHome = (p: string): string =>
+  String(p).replace(/^~(?=$|\/)/, process.env.HOME || '/')

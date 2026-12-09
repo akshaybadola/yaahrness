@@ -56,7 +56,8 @@ export function remoteK(peer: any, init: any, state: any) {
     /** A declared secret ('' when not declared or not set). */
     env: (name: string) => String(init.secrets?.[name] ?? '').trim(),
     log: {
-      append: (session: string, kind: string, payload: any, opts: any) => call('log.append', session, kind, payload, opts),
+      append: (session: string, kind: string, payload: any, opts: any) =>
+        call('log.append', session, kind, payload, opts),
       read: (session: string, opts: any) => call('log.read', session, opts),
       readAll: (session: string) => call('log.readAll', session),
       latest: (session: string, kind: string) => call('log.latest', session, kind),
@@ -277,7 +278,16 @@ export function localSpawn(svc: any) {
     ...(typeof remotePty === 'function'
       ? {
           /** Open a terminal in the kernel; its output arrives here. */
-          pty: async (session: string, opts: { argv?: string[]; cols?: number; rows?: number; env?: object; cwd?: string } = {}) => {
+          pty: async (
+            session: string,
+            opts: {
+              argv?: string[]
+              cols?: number
+              rows?: number
+              env?: object
+              cwd?: string
+            } = {},
+          ) => {
             const dataFns: Array<(b: any) => void> = []
             const exitFns: Array<(code: number) => void> = []
             const early: any[] = [] // output before the caller's onData (none is lost)

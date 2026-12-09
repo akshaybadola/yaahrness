@@ -56,7 +56,15 @@ export class Ledger {
   readonly keepDays: number
   days: Record<string, Record<string, number>> = {}
 
-  constructor({ file, timeZone = 'Asia/Kolkata', keepDays = 60 }: { file: string; timeZone?: string; keepDays?: number }) {
+  constructor({
+    file,
+    timeZone = 'Asia/Kolkata',
+    keepDays = 60,
+  }: {
+    file: string
+    timeZone?: string
+    keepDays?: number
+  }) {
     this.file = file
     this.timeZone = timeZone
     this.keepDays = keepDays

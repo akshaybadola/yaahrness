@@ -27,7 +27,9 @@ interface Entry {
 }
 
 const errInfo = (e: unknown): { code?: string | undefined; message: string } =>
-  e instanceof Error ? { code: (e as NodeJS.ErrnoException).code, message: e.message } : { message: String(e) }
+  e instanceof Error
+    ? { code: (e as NodeJS.ErrnoException).code, message: e.message }
+    : { message: String(e) }
 
 export class SessionGrants {
   readonly file: string
@@ -60,7 +62,9 @@ export class SessionGrants {
     try {
       j = JSON.parse(raw)
     } catch (e) {
-      this.log?.warn(`session grants ignored: ${this.file} is not valid JSON (${errInfo(e).message})`)
+      this.log?.warn(
+        `session grants ignored: ${this.file} is not valid JSON (${errInfo(e).message})`,
+      )
       return
     }
     const grants = j && typeof j === 'object' ? (j as { grants?: unknown }).grants : undefined
@@ -85,7 +89,9 @@ export class SessionGrants {
       this.grants.set(plugin, m)
     }
     if (dropped) {
-      this.log?.warn(`session grants: ${dropped} malformed entr${dropped === 1 ? 'y' : 'ies'} in ${this.file} ignored`)
+      this.log?.warn(
+        `session grants: ${dropped} malformed entr${dropped === 1 ? 'y' : 'ies'} in ${this.file} ignored`,
+      )
     }
   }
 
