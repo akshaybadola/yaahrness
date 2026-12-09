@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { rebuildRequest } from '../plugins/agent-loop/render.js'
+import { rebuildRequest } from '../plugins/agent-loop/render.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 

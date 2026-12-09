@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { render } from '../plugins/agent-loop/render.js'
+import { render } from '../plugins/agent-loop/render.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 const send = (b, s, body) => b.api('POST', `/agent-loop/sessions/${s}/message`, body)

@@ -43,7 +43,7 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |
 
 Rules the dispatcher guarantees: every `tool_call` ends with exactly one `tool_result` (on restart the kernel closes dangling calls with an
-`interrupted` result); every model request is rebuildable from the log: `rebuildRequest(events, requestSeq)` in `plugins/agent-loop/render.js` returns
+`interrupted` result); every model request is rebuildable from the log: `rebuildRequest(events, requestSeq)` in `plugins/agent-loop/render.ts` returns
 `{messages, tools, params}`, where messages = `render(events before the request)` (render looks only at the events it is given, so a prefix
 renders exactly as it did then), tools = the latest `tools` event before it (if `tools:true`), params = the `request` payload. A property test
 checks this against every request actually sent, including a system-prompt change, a tool added mid-session and thinking blocks.

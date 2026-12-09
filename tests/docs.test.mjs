@@ -119,7 +119,7 @@ test('every core event kind used by the kernel and agent-loop is documented in E
     'kernel/tools.ts',
     'kernel/index.ts',
     'kernel/routes.ts',
-    'plugins/agent-loop/index.js',
+    'plugins/agent-loop/index.ts',
   ]
     .map((f) => fs.readFileSync(path.join(REPO, f), 'utf8'))
     .join('\n')

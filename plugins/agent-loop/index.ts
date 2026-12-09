@@ -11,37 +11,80 @@
  *   agent.running(sessionId)                     // false
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
-import { render, rebuildRequest, maskUptoOf, MASK_MIN_CHARS } from './render.js'
+import { render, rebuildRequest, maskUptoOf, MASK_MIN_CHARS } from './render.ts'
+import type { Ev } from './render.ts'
 import crypto from 'node:crypto'
+import type { AgentService, AgentSettings, InjectPayload, LlmMessage } from '../../sdk/services.ts'
+import type { PluginApi, PluginEvent, ToolContext, ToolInfo, ToolResult } from '../../sdk/types.ts'
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- event payloads (the log's JSON) and request
+   bodies; each place checks what it reads */
+
+/** plugins.config["agent-loop"] */
+export interface AgentConfig {
+  maxSteps?: number
+  defaultProvider?: string
+  defaultTools?: string
+  /** plugins on in a new session (ids; null = every plugin) */
+  sessionPlugins?: string[] | null
+  hideToolResults?: { enabled?: boolean; triggerChars?: number; keepChars?: number }
+  dynamicTools?: {
+    enabled?: boolean
+    unit?: string
+    core?: string[]
+    groups?: Record<string, unknown>
+  }
+  [k: string]: unknown
+}
+
 const SHA_RE = /^[a-f0-9]{64}$/
 /** Rough token count of anything JSON-able (characters / 3.5; code and logs run below 4). */
-export const estTokens = (x) =>
+export const estTokens = (x: unknown): number =>
   Math.ceil((typeof x === 'string' ? x : JSON.stringify(x ?? '')).length / 3.5)
 /** The agent loop's own tools (offered depending on config, never switched off per session). */
 const OWN_TOOLS = ['read_result', 'load_tools']
 import { fail, sendJson } from '../../kernel/util.ts'
 import { describeError } from '../../kernel/errors.ts'
 
-/** Maximum model/tool round trips per run (a safety net against endless loops). */
-/** Default limit of tool steps per run (config `maxSteps`). */
+/** Default limit of model/tool round trips per run (config `maxSteps`; a safety net). */
 const MAX_STEPS = 50
 
 /**
  * Random id that ties streamed deltas to the assistant event logged afterwards.
- *
- * @returns {string}
  */
 const newStream = () => Math.random().toString(36).slice(2, 10)
 
 /**
  * Convert raw tool calls from the model into dispatcher calls. Arguments that are not valid JSON
  * (e.g. a cut-off reply) become an `argsError` the model sees as the tool result.
- *
- * @param {{id: string, name: string, arguments?: string}[]} calls
- * @returns {{id: string, name: string, args: object|null, argsRaw?: string, argsError?: string}[]}
  */
-function parseCalls(calls) {
-  return calls.map((call) => {
+/** One streamed model reply, as the loop logs it. */
+interface Reply {
+  streamId: string
+  text: string
+  reasoning: string
+  calls: Array<{ id: string; name: string; arguments: string }>
+  blocks: unknown[]
+  usage: Record<string, unknown> | undefined
+  timing: Record<string, unknown> | undefined
+  contextWindow: number | null | undefined
+  failure: string | null
+  failureDetail?: { chain: unknown; code: unknown; hint: unknown }
+}
+
+type LlmStreamTools = import('../../sdk/services.ts').LlmStreamArgs['tools']
+
+/** A model's tool call, parsed for the dispatcher. */
+interface ParsedCall {
+  id: string
+  name: string
+  args: Record<string, unknown> | null
+  argsRaw?: string
+  argsError?: string
+}
+
+function parseCalls(calls: Array<{ id: string; name: string; arguments?: string }>): ParsedCall[] {
+  return calls.map((call): ParsedCall => {
     try {
       return { id: call.id, name: call.name, args: JSON.parse(call.arguments || '{}') }
     } catch (error) {
@@ -49,8 +92,8 @@ function parseCalls(calls) {
         id: call.id,
         name: call.name,
         args: null,
-        argsRaw: call.arguments,
-        argsError: `arguments are not valid JSON (${error.message}) — the reply may have been cut off`,
+        argsRaw: call.arguments ?? '',
+        argsError: `arguments are not valid JSON (${(error as Error).message}) — the reply may have been cut off`,
       }
     }
   })
@@ -58,11 +101,8 @@ function parseCalls(calls) {
 
 /**
  * One-line description of an event for branch diffs.
- *
- * @param {object} e
- * @returns {string}
  */
-function briefOf(e) {
+function briefOf(e: { payload?: any }): string {
   const p = e.payload || {}
   const text = p.text || p.content || p.name || p.title || ''
   return String(text).slice(0, 120)
@@ -71,13 +111,11 @@ function briefOf(e) {
 export default {
   /**
    * Plugin entry point: provides the "agent" service and the HTTP routes.
-   *
-   * @param {object} k  kernel API object
    */
-  setup(k) {
+  setup(k: PluginApi<AgentConfig>) {
     // plugins on in a new session (ids; null = every plugin); applies live (plugin.json)
     let sessionPlugins = Array.isArray(k.config?.sessionPlugins) ? k.config.sessionPlugins : null
-    k.settings.onChange((config) => {
+    k.settings.onChange((config: AgentConfig) => {
       sessionPlugins = Array.isArray(config.sessionPlugins) ? config.sessionPlugins : null
     })
     k.settings.effective(() => ({
@@ -92,22 +130,16 @@ export default {
 
     /**
      * Publish the run state ("started" / "finished") as an ephemeral event for the UI.
-     *
-     * @param {string} session
-     * @param {string} state
-     * @param {object} [extra]
      */
-    const status = (session, state, extra) => k.events.emit(session, 'run', { state, ...extra })
+    const status = (session: string, state: string, extra: object = {}) =>
+      k.events.emit(session, 'run', { state, ...extra })
 
     /**
      * Plugins switched off for one session: the newest `agent-loop.plugins` event (latest wins).
      * Their context blocks and tools are left out of the model's context; a call to one of their
      * tools is refused by the dispatcher (still logged).
-     *
-     * @param {string} session
-     * @returns {Set<string>} plugin ids
      */
-    function disabledPlugins(session) {
+    function disabledPlugins(session: string) {
       const e = k.log.latest(session, 'agent-loop.plugins')
       if (e) {
         return new Set(e.payload.disabled || [])
@@ -118,8 +150,6 @@ export default {
 
     /**
      * Plugins that add to the model's context (tools or system prompt blocks), except this one.
-     *
-     * @returns {string[]}
      */
     function switchable() {
       const ids = new Set(k.tools.list().map((t) => t.owner))
@@ -129,7 +159,7 @@ export default {
       ids.delete(k.id)
       return [...ids].sort()
     }
-    let contextOwners = new Set() // refreshed by refreshOwners(); context.list() is async
+    let contextOwners = new Set<string>() // refreshed by refreshOwners(); context.list() is async
     /** Refresh the plugins that contribute system-prompt blocks. */
     async function refreshOwners() {
       contextOwners = new Set((await k.context.list()).map((c) => c.plugin))
@@ -137,8 +167,6 @@ export default {
 
     /**
      * Plugins off in a new session: every switchable plugin not in `sessionPlugins`.
-     *
-     * @returns {string[]}
      */
     function defaultDisabled() {
       if (!sessionPlugins) {
@@ -150,11 +178,8 @@ export default {
 
     /**
      * Tools the model may use in this session (tools of session-disabled plugins left out).
-     *
-     * @param {string} session
-     * @returns {object[]} specs from `k.tools.list()`
      */
-    function activeTools(session) {
+    function activeTools(session: string) {
       const off = disabledPlugins(session)
       return k.tools.list().filter((tool) => !off.has(tool.owner) && tool.owner !== k.id)
     }
@@ -176,11 +201,8 @@ export default {
 
     /**
      * Tools loaded in a session (dynamic tool definitions): the newest `agent-loop.tools` event.
-     *
-     * @param {string} session
-     * @returns {{groups: string[], tools: string[]}}
      */
-    function loadedOf(session) {
+    function loadedOf(session: string): { groups: string[]; tools: string[] } {
       const p = k.log.latest(session, 'agent-loop.tools')?.payload
       return { groups: p?.groups || [], tools: p?.tools || [] }
     }
@@ -188,12 +210,8 @@ export default {
     /**
      * Whether a tool's full definition is offered: always without dynamic loading; with it, core
      * tools/groups and loaded ones.
-     *
-     * @param {object} tool  spec from k.tools.list()
-     * @param {{groups: string[], tools: string[]}} loaded
-     * @returns {boolean}
      */
-    function offered(tool, loaded) {
+    function offered(tool: ToolInfo, loaded: { groups: string[]; tools: string[] }) {
       const dyn = dynConf()
       if (!dyn.enabled) {
         return true
@@ -210,12 +228,8 @@ export default {
     /**
      * Load tools into a session (dynamic tool definitions). With unit "group" a tool loads its
      * whole group. Appends an `agent-loop.tools` event only when something new was loaded.
-     *
-     * @param {string} session
-     * @param {{groups?: string[], tools?: string[]}} want
-     * @returns {{added: string[], unknown: string[]}}  added: group ids / tool names newly loaded
      */
-    function loadTools(session, want) {
+    function loadTools(session: string, want: { groups?: string[]; tools?: string[] }) {
       const active = activeTools(session)
       const groups = new Set(active.map((t) => t.owner))
       const byName = new Map(active.map((t) => [t.name, t]))
@@ -258,20 +272,15 @@ export default {
     /**
      * The tool index added to the system prompt with dynamic loading: every group and tool with a
      * few words. It changes only when the set of tools changes (not when tools are loaded).
-     *
-     * @param {string} session
-     * @returns {string}
      */
-    function toolIndex(session) {
+    function toolIndex(session: string) {
       const dyn = dynConf()
-      const byGroup = new Map()
+      const byGroup = new Map<string, ToolInfo[]>()
       for (const t of activeTools(session)) {
         byGroup.set(t.owner, [...(byGroup.get(t.owner) || []), t])
       }
-      const short = (d) => {
-        const first = String(d || '')
-          .split(/(?<=[.!?])\s|\n/)[0]
-          .trim()
+      const short = (d: unknown) => {
+        const first = (String(d || '').split(/(?<=[.!?])\s|\n/)[0] ?? '').trim()
         return first.length > 90 ? first.slice(0, 87) + '...' : first
       }
       const lines = [
@@ -294,12 +303,8 @@ export default {
     /**
      * Make sure the log holds the current system prompt (user prompt + plugin context blocks of
      * the plugins on for this session). A new `system` event is appended only when the text changed.
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @returns {Promise<boolean>} whether tools are enabled for this run
      */
-    async function ensureSystem(session, settings) {
+    async function ensureSystem(session: string, settings: AgentSettings) {
       await refreshOwners()
       if (
         sessionPlugins &&
@@ -336,11 +341,8 @@ export default {
 
     /**
      * Tool definitions in the OpenAI function format.
-     *
-     * @param {string} session
-     * @returns {object[]}
      */
-    function toolDefinitions(session) {
+    function toolDefinitions(session: string) {
       const loaded = loadedOf(session)
       const own = k.tools
         .list()
@@ -350,21 +352,20 @@ export default {
             // always: long results are truncated (kernel) and their stubs/notes point to it
             t.name === 'read_result' || (t.name === 'load_tools' && dynConf().enabled),
         )
-      return [...own, ...activeTools(session).filter((t) => offered(t, loaded))].map((tool) => ({
-        type: 'function',
-        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-      }))
+      return [...own, ...activeTools(session).filter((t: any) => offered(t, loaded))].map(
+        (tool) => ({
+          type: 'function',
+          function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+        }),
+      )
     }
 
     /**
      * Make sure the log holds the tool definitions offered to the model. A `tools` event is
      * appended only when they changed (a plugin was enabled, upgraded, removed, or switched on or
      * off for this session).
-     *
-     * @param {string} session
-     * @returns {object[]} the definitions
      */
-    function ensureTools(session) {
+    function ensureTools(session: string) {
       const tools = toolDefinitions(session)
       const hash = crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex')
       if (k.log.latest(session, 'tools')?.payload.hash !== hash) {
@@ -375,35 +376,30 @@ export default {
 
     /**
      * Model parameters of a request (logged in `request` events).
-     *
-     * @param {object} settings
-     * @returns {{provider: string, model: string, effort: string, temperature: any}}
      */
-    function paramsOf(settings) {
+    function paramsOf(settings: AgentSettings) {
       return {
-        provider: settings.provider,
-        model: settings.model,
-        effort: settings.effort,
-        temperature: settings.temperature,
+        provider: String(settings['provider'] ?? ''),
+        model: settings['model'] as string | undefined,
+        effort: settings['effort'] as string | undefined,
+        temperature: settings['temperature'] as number | undefined,
       }
     }
 
     /**
      * Stream one model reply, forwarding text deltas to the UI.
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @param {object[]|undefined} tools  tool definitions (undefined = no tools)
-     * @param {AbortSignal} signal
-     * @returns {Promise<{streamId: string, text: string, reasoning: string, calls: object[],
-     *   blocks: object[], usage: any, failure: string|null}>}
      */
-    async function streamReply(session, settings, tools, signal) {
+    async function streamReply(
+      session: string,
+      settings: AgentSettings,
+      tools: unknown[] | undefined,
+      signal: AbortSignal,
+    ): Promise<Reply> {
       const messages = render(k.log.readAll(session), { blobs: k.log.blobs })
       const params = paramsOf(settings)
       // logged BEFORE the call: the request is rebuildable even if the call fails or the kernel dies
       k.log.append(session, 'request', { ...params, tools: !!tools }, { actor: 'agent' })
-      const reply = {
+      const reply: Reply = {
         streamId: newStream(),
         text: '',
         reasoning: '',
@@ -420,38 +416,37 @@ export default {
         const stream = llm.stream({
           ...params,
           messages,
-          tools,
+          tools: tools as LlmStreamTools,
           signal,
           // rate limits / transient errors: the UI shows "retrying in N s" (ephemeral, not logged)
-          onRetry: (info) => k.events.emit(session, 'retry', { stream: reply.streamId, ...info }),
+          onRetry: (info: object) =>
+            k.events.emit(session, 'retry', { stream: reply.streamId, ...info }),
         })
         for await (const delta of stream) {
           if (delta.toolCalls) {
             reply.calls = delta.toolCalls
             reply.blocks = delta.thinkingBlocks || []
             reply.usage = delta.usage
-            reply.contextWindow = delta.contextWindow
+            reply.contextWindow = delta.contextWindow ?? undefined
             if (delta.timings) {
               reply.timing = { server: delta.timings }
             }
             continue
           }
           tFirst ||= Date.now()
-          reply.text += delta.content
+          reply.text += delta.content || ''
           reply.reasoning += delta.reasoning || ''
           k.events.emit(session, 'delta', {
             stream: reply.streamId,
-            text: delta.content,
+            text: delta.content || '',
             reasoning: delta.reasoning || '',
           })
         }
       } catch (error) {
         if (!signal.aborted) {
           const d = describeError(error)
-          reply.failure =
-            d.hint && !error.message.includes(d.hint)
-              ? `${error.message} — ${d.hint}`
-              : error.message
+          const message = (error as Error).message
+          reply.failure = d.hint && !message.includes(d.hint) ? `${message} — ${d.hint}` : message
           reply.failureDetail = { chain: d.chain, code: d.code, hint: d.hint }
           k.logger.error(`model call failed in session ${session}`, error)
         }
@@ -467,14 +462,14 @@ export default {
 
     /**
      * Log the assistant reply (text, reasoning, tool calls, usage, errors).
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @param {object} reply  result of streamReply
-     * @param {object[]} parsed  result of parseCalls
-     * @param {AbortSignal} signal
      */
-    function logAssistant(session, settings, reply, parsed, signal) {
+    function logAssistant(
+      session: string,
+      settings: AgentSettings,
+      reply: Reply,
+      parsed: ParsedCall[],
+      signal: AbortSignal,
+    ) {
       const toolCalls = parsed.map((c) => ({ id: c.id, name: c.name, args: c.args ?? c.argsRaw }))
       const payload = {
         stream: reply.streamId,
@@ -495,12 +490,8 @@ export default {
     /**
      * Run the tool calls of one reply. After a cancel, the remaining calls still get a logged
      * call and result so the log stays consistent (every call has a result).
-     *
-     * @param {string} session
-     * @param {object[]} parsed
-     * @param {AbortSignal} signal
      */
-    async function runTools(session, parsed, signal) {
+    async function runTools(session: string, parsed: ParsedCall[], signal: AbortSignal) {
       const off = disabledPlugins(session)
       const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
       if (dynConf().enabled) {
@@ -516,12 +507,13 @@ export default {
       for (const call of parsed) {
         if (!signal.aborted) {
           const owner = owners.get(call.name)
-          const refused = off.has(owner)
-            ? {
-                ...call,
-                unavailable: `Tool "${call.name}" is not available: plugin "${owner}" is switched off for this session.`,
-              }
-            : call
+          const refused =
+            owner !== undefined && off.has(owner)
+              ? {
+                  ...call,
+                  unavailable: `Tool "${call.name}" is not available: plugin "${owner}" is switched off for this session.`,
+                }
+              : call
           await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
         }
@@ -551,22 +543,29 @@ export default {
      * It keeps the most that fits in `keepMessages` and `keepTokens`; when even the last round is
      * bigger, it keeps just that, so a long tool loop can still be compacted. Automatic summaries
      * are off unless `summarize.enabled`; a manual compact (force) always tries.
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @param {AbortSignal} signal
-     * @param {{force?: boolean, keep?: number}} [opts]  force: summarize now (manual compact),
-     *   ignoring `enabled` and the triggers; keep: messages to keep verbatim
-     * @returns {Promise<{upto: number, kept: number, before: number, after: number}|{skipped: string}>}
-     *   before/after: estimated tokens of the rendered context
      */
-    async function maybeSummarize(session, settings, signal, { force = false, keep } = {}) {
-      const conf = {
+    async function maybeSummarize(
+      session: string,
+      settings: AgentSettings,
+      signal: AbortSignal,
+      { force = false, keep }: { force?: boolean; keep?: number | undefined } = {},
+    ): Promise<
+      | { upto: number; kept: number; before: number; after: number }
+      | { skipped: string }
+      | Record<string, unknown>
+    > {
+      const conf: {
+        enabled?: boolean
+        triggerMessages: number
+        keepMessages: number
+        triggerTokens: number
+        keepTokens: number
+      } = {
         triggerMessages: 60,
         keepMessages: 20,
         triggerTokens: 100_000,
         keepTokens: 30_000,
-        ...(k.config?.summarize || {}),
+        ...((k.config?.['summarize'] as object | undefined) || {}),
       }
       if (keep) {
         conf.keepMessages = keep
@@ -580,19 +579,19 @@ export default {
       if (!force && msgs.length <= conf.triggerMessages && before <= conf.triggerTokens) {
         return { skipped: 'below trigger' }
       }
-      const prev = events.findLast((e) => e.kind === 'summary')
-      const live = events.filter((e) => !prev || e.seq > prev.payload.upto)
+      const prev = events.findLast((e: any) => e.kind === 'summary')
+      const live = events.filter((e: any) => !prev || e.seq > prev.payload.upto)
       const cut = cutPoint(live, conf, maskUptoOf(events))
       if (cut <= 0) {
         return { skipped: 'nothing old enough to summarize' }
       }
-      const upto = live[cut - 1].seq
+      const upto = (live[cut - 1] as PluginEvent).seq
       // flat: tool rounds as text, so the request needs no tool definitions
       const older = render(
-        events.filter((e) => e.seq <= upto),
+        events.filter((e: any) => e.seq <= upto),
         { blobs: k.log.blobs, maskUpto: maskUptoOf(events), flat: true },
       )
-      const ask = [
+      const ask: LlmMessage[] = [
         ...older.filter((m) => m.role !== 'system'),
         {
           role: 'user',
@@ -603,12 +602,12 @@ export default {
         },
       ]
       let text = ''
-      let usage
+      let usage: Record<string, unknown> | undefined
       for await (const delta of llm.stream({
         ...paramsOf(settings),
         messages: ask,
         signal,
-        onRetry: (info) => k.events.emit(session, 'retry', info),
+        onRetry: (info: object) => k.events.emit(session, 'retry', info),
       })) {
         if (delta.toolCalls) {
           usage = delta.usage
@@ -650,16 +649,15 @@ export default {
      * Where to cut a log for a summary: the index in `live` of the first event kept verbatim.
      * Candidates are safe boundaries (see maybeSummarize); the earliest one whose kept part fits
      * the limits wins, else the last one.
-     *
-     * @param {object[]} live  events after the previous summary
-     * @param {{keepMessages: number, keepTokens: number}} conf
-     * @param {number} maskUpto  hide mark (hidden results count as their stub)
-     * @returns {number}  -1 when there is no boundary with something before it
      */
-    function cutPoint(live, conf, maskUpto) {
-      const open = new Set()
-      const callSeq = new Map()
-      const bounds = []
+    function cutPoint(
+      live: readonly PluginEvent[],
+      conf: { keepMessages: number; keepTokens: number },
+      maskUpto: number,
+    ): number {
+      const open = new Set<string>()
+      const callSeq = new Map<string, number>()
+      const bounds: number[] = []
       const size = new Array(live.length).fill(0) // estimated tokens per event
       const count = new Array(live.length).fill(0) // rendered messages per event
       live.forEach((e, i) => {
@@ -697,30 +695,29 @@ export default {
       const fits = bounds.find(
         (i) => sufSize[i] <= conf.keepTokens && sufCount[i] <= conf.keepMessages,
       )
-      return fits ?? bounds.at(-1)
+      return fits ?? bounds.at(-1) ?? -1
     }
 
     /**
      * Dynamic tool definitions: after a compaction (the prompt cache is rebuilt anyway), drop the
      * loaded groups/tools not used since the previous compaction.
-     *
-     * @param {string} session
-     * @param {object[]} live  events since the previous summary
      */
-    function evictUnused(session, live) {
+    function evictUnused(session: string, live: readonly PluginEvent[]) {
       if (!dynConf().enabled) {
         return
       }
-      const used = new Set()
+      const used = new Set<string>()
       for (const e of live) {
         if (e.kind === 'assistant') {
           for (const c of e.payload.tool_calls || []) {
-            used.add(c.name)
+            used.add(String(c.name))
           }
         }
       }
       const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
-      const usedGroups = new Set([...used].map((n) => owners.get(n)).filter(Boolean))
+      const usedGroups = new Set(
+        [...used].map((n) => owners.get(n)).filter((g): g is string => !!g),
+      )
       const cur = loadedOf(session)
       const next = {
         groups: cur.groups.filter((g) => usedGroups.has(g)),
@@ -736,20 +733,17 @@ export default {
      * the stub) exceeds `hideToolResults.triggerChars`, move the mark forward so only the newest
      * results totalling at most `keepChars` stay visible (the newest one always does). Moving in
      * batches keeps the rendered prefix stable between moves, for the prompt cache.
-     *
-     * @param {string} session
-     * @returns {number|null}  the new mark, or null when unchanged
      */
-    function maybeHide(session) {
+    function maybeHide(session: string) {
       const conf = hideConf()
       if (!conf.enabled) {
         return null
       }
       const events = k.log.readAll(session)
-      const prevSummary = events.findLast((e) => e.kind === 'summary')
+      const prevSummary = events.findLast((e: any) => e.kind === 'summary')
       const from = Math.max(maskUptoOf(events), prevSummary?.payload.upto ?? -1)
-      const callSeq = new Map()
-      const visible = [] // [{seq of the call, chars}]
+      const callSeq = new Map<string, number>()
+      const visible: Array<{ seq: number; len: number }> = [] // [{seq of the call, chars}]
       for (const e of events) {
         if (e.kind === 'assistant') {
           for (const c of e.payload.tool_calls || []) {
@@ -769,10 +763,10 @@ export default {
       }
       // keep the newest results within keepChars (at least the newest call's results)
       let kept = 0
-      let upto = null
-      const newest = visible.at(-1).seq
+      let upto: number | null = null
+      const newest = (visible.at(-1) as { seq: number }).seq
       for (let i = visible.length - 1; i >= 0; i -= 1) {
-        const v = visible[i]
+        const v = visible[i] as { seq: number; len: number }
         if (v.seq !== newest && kept + v.len > conf.keepChars) {
           upto = v.seq
           break
@@ -788,13 +782,8 @@ export default {
 
     /**
      * The agent loop for one run: reply, run tools, repeat.
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @param {AbortController} controller  aborted by agent.stop()
-     * @returns {Promise<void>}
      */
-    async function run(session, settings, controller) {
+    async function run(session: string, settings: AgentSettings, controller: AbortController) {
       const { signal } = controller
       status(session, 'started')
       k.logger.info(`run started in session ${session}`, {
@@ -805,7 +794,7 @@ export default {
       const runT0 = Date.now()
       try {
         const toolsOn = await ensureSystem(session, settings)
-        const maxSteps = settings.maxSteps || Number(k.config?.maxSteps) || MAX_STEPS
+        const maxSteps = Number(settings['maxSteps']) || Number(k.config?.maxSteps) || MAX_STEPS
         for (let step = 0; step < maxSteps; step += 1) {
           await maybeSummarize(session, settings, signal)
           maybeHide(session)
@@ -843,7 +832,7 @@ export default {
           where: 'agent',
           chain: d.chain,
           hint: d.hint,
-          stack: error.stack,
+          stack: (error as Error).stack,
         }
         k.log.append(session, 'error', failure, { actor: 'system' })
       } finally {
@@ -854,13 +843,19 @@ export default {
       }
     }
 
-    const queues = new Map() // session -> [{payload, settings}] (in memory: a lost wake is re-fired by its source)
+    const queues = new Map<
+      string,
+      Array<{ payload: InjectPayload; settings?: AgentSettings | undefined }>
+    >() // session -> [{payload, settings}] (in memory: a lost wake is re-fired by its source)
     // session -> [{id, payload, settings}]: user messages sent while a run was active. In memory
     // only: a kernel restart drops them (the UI still shows the text it sent).
-    const userQueues = new Map()
+    const userQueues = new Map<
+      string,
+      Array<{ id: string; payload: any; settings: AgentSettings }>
+    >()
 
     /** Tell UIs what is waiting (ephemeral: the queue is not part of the log). */
-    const queueChanged = (session) =>
+    const queueChanged = (session: string) =>
       k.events.emit(session, 'queue', {
         items: (userQueues.get(session) || []).map((q) => ({
           id: q.id,
@@ -871,12 +866,8 @@ export default {
 
     /**
      * Append a user message (and the first-message title) to the log.
-     *
-     * @param {string} session
-     * @param {object} payload  {text, images?, settings, steer?}
-     * @returns {object} the appended event
      */
-    function appendUser(session, payload) {
+    function appendUser(session: string, payload: any) {
       const s = k.log.open(session)
       const hadUser = !!k.log.latest(session, 'user')
       const event = k.log.append(session, 'user', payload, { actor: 'user' })
@@ -894,13 +885,8 @@ export default {
 
     /**
      * Log every queued user message of a session, oldest first.
-     *
-     * @param {string} session
-     * @param {{steer?: boolean}} [opts]  steer: joined a running tool loop (render keeps its
-     *   reasoning blocks, since the provider sees one continuing turn)
-     * @returns {object|undefined} settings of the newest queued message
      */
-    function takeQueued(session, { steer = false } = {}) {
+    function takeQueued(session: string, { steer = false } = {}) {
       const queue = userQueues.get(session)
       if (!queue?.length) {
         return undefined
@@ -914,17 +900,13 @@ export default {
         })
       }
       queueChanged(session)
-      return queue.at(-1).settings
+      return queue.at(-1)?.settings
     }
 
     /**
      * Start a run (caller has checked that none is active).
-     *
-     * @param {string} session
-     * @param {object} settings
-     * @returns {{done: Promise<void>}}
      */
-    function start(session, settings) {
+    function start(session: string, settings: AgentSettings) {
       const controller = new AbortController()
       runs.set(session, controller)
       return { done: run(session, settings, controller) }
@@ -933,23 +915,24 @@ export default {
     /**
      * If the session is idle, log the next queued `inject` event and run the agent on it.
      * The event is appended only now, so it never lands between a tool call and its result.
-     *
-     * @param {string} session
      */
-    function drain(session) {
+    function drain(session: string) {
       if (runs.has(session)) {
         return
       }
       if (userQueues.get(session)?.length) {
         const settings = takeQueued(session)
-        start(session, settings)
+        start(session, settings ?? settingsOf({}, session))
         return
       }
       const queue = queues.get(session)
       if (!queue?.length) {
         return
       }
-      const { payload, settings } = queue.shift()
+      const { payload, settings } = queue.shift() as {
+        payload: InjectPayload
+        settings?: AgentSettings | undefined
+      }
       if (!queue.length) {
         queues.delete(session)
       }
@@ -962,21 +945,15 @@ export default {
     const agent = {
       /**
        * Is a run active in this session?
-       *
-       * @param {string} session
-       * @returns {boolean}
        */
-      running: (session) => runs.has(session),
+      running: (session: string) => runs.has(session),
 
       /**
        * Start a run in the background.
        *
-       * @param {string} session
-       * @param {object} settings  provider, model, effort, temperature, tools, systemPrompt
-       * @returns {{done: Promise<void>}} `done` settles when the run has finished
        * @throws {Error} with status 409 when a run is already active
        */
-      wake(session, settings) {
+      wake(session: string, settings: AgentSettings) {
         if (runs.has(session)) {
           const message = 'The agent is already running in this session.'
           throw Object.assign(new Error(message), { status: 409 })
@@ -988,18 +965,13 @@ export default {
        * Queue an event for the agent (watchdog alerts, scheduled jobs). It is logged as an
        * `inject` event and the agent runs on it as soon as the session is idle; an identical
        * event (same source, event and run_id) already waiting is not queued twice.
-       *
-       * @param {string} session
-       * @param {{source: string, event?: string, run_id?: string, text?: string, data?: any}} payload
-       * @param {object} [settings]  run settings (default: those of the last user message)
-       * @returns {{queued: boolean, position: number, duplicate?: boolean}}
        */
-      inject(session, payload, settings) {
+      inject(session: string, payload: InjectPayload, settings?: AgentSettings) {
         if (!payload?.source) {
           throw Object.assign(new Error('inject needs a source'), { status: 400 })
         }
         const queue = queues.get(session) || []
-        const key = (p) => `${p.source}|${p.event || ''}|${p.run_id || ''}`
+        const key = (p: InjectPayload) => `${p.source}|${p.event || ''}|${p.run_id || ''}`
         if (queue.some((q) => key(q.payload) === key(payload))) {
           return { queued: true, position: queue.length, duplicate: true }
         }
@@ -1014,24 +986,17 @@ export default {
        * The settings a run in this session would use, with `patch` applied on top (the same layers
        * as a message: plugin defaults < latest message < `agent-loop.settings` < patch). The
        * scheduler uses it to run a job with `{tools: 'ask'}` or `{tools: 'off'}`.
-       *
-       * @param {string} session
-       * @param {object} [patch]  e.g. {tools: 'off'}
-       * @returns {object} full run settings (pass to wake or inject)
        */
-      settings: (session, patch = {}) => settingsOf({ settings: patch }, session),
+      settings: (session: string, patch = {}) => settingsOf({ settings: patch }, session),
 
       /** Number of queued events (injects and user messages) for a session. */
-      queued: (session) =>
+      queued: (session: string) =>
         (queues.get(session)?.length || 0) + (userQueues.get(session)?.length || 0),
 
       /**
        * Cancel the active run, if any.
-       *
-       * @param {string} session
-       * @returns {boolean} whether a run is still registered
        */
-      stop: (session) => {
+      stop: (session: string) => {
         runs.get(session)?.abort()
         return runs.has(session)
       },
@@ -1052,10 +1017,17 @@ export default {
         required: ['call_id'],
       },
       /** Return (a page of) the full result, from the log or its stored blob. */
-      run: async ({ call_id: id, offset = 0, length = 12000 }, ctx) => {
+      run: async (
+        {
+          call_id: id,
+          offset = 0,
+          length = 12000,
+        }: { call_id: string; offset?: number; length?: number },
+        ctx: ToolContext,
+      ) => {
         const r = k.log
           .readAll(ctx.session)
-          .findLast((e) => e.kind === 'tool_result' && e.payload.call_id === id)?.payload
+          .findLast((e: any) => e.kind === 'tool_result' && e.payload.call_id === id)?.payload
         if (!r) {
           return { isError: true, content: `No tool result with call_id "${id}" in this session.` }
         }
@@ -1092,7 +1064,10 @@ export default {
         },
       },
       /** Add groups/tools to the session's loaded set. */
-      run: async ({ groups = [], tools = [] }, ctx) => {
+      run: async (
+        { groups = [], tools = [] }: { groups?: string[]; tools?: string[] },
+        ctx: ToolContext,
+      ) => {
         if (!dynConf().enabled) {
           return 'All tools are already available.'
         }
@@ -1121,13 +1096,11 @@ export default {
     /**
      * Merge request settings over the settings of the session's latest user message and
      * normalise them.
-     *
-     * @param {{settings?: object}} body
-     * @param {string} session
-     * @returns {{provider: string, model: string, effort: string, temperature: any, tools: string,
-     *   systemPrompt: string}}
      */
-    function settingsOf(body, session) {
+    function settingsOf(
+      body: { settings?: Record<string, unknown> },
+      session: string,
+    ): AgentSettings {
       // layers: server defaults (plugin config) < latest message settings < per-session override
       // (an `agent-loop.settings` event) < this request
       const { maxSteps: _stale, ...last } = k.log.latest(session, 'user')?.payload.settings || {}
@@ -1152,11 +1125,8 @@ export default {
 
     /**
      * Find a session or throw a 404 error.
-     *
-     * @param {string} id
-     * @returns {object}
      */
-    function ensure(id) {
+    function ensure(id: string) {
       const session = k.log.open(id)
       if (!session) {
         throw Object.assign(new Error('No such session'), { status: 404 })
@@ -1170,7 +1140,7 @@ export default {
       const body = await json()
       const text = String(body.text || '')
       // images: data URLs (new uploads) or {blob, mime} refs of stored blobs (edit / resend)
-      const images = (body.images || []).slice(0, 8).map((x) => {
+      const images = (body.images || []).slice(0, 8).map((x: any) => {
         if (typeof x === 'string') {
           return k.log.blobs.putDataUrl(x)
         }
@@ -1265,8 +1235,8 @@ export default {
       const session = ensure(params.id)
       const events = k.log.readAll(session.id)
       const msgs = render(events, { blobs: k.log.blobs })
-      const tools = events.findLast((e) => e.kind === 'tools')?.payload
-      const summary = events.findLast((e) => e.kind === 'summary')
+      const tools = events.findLast((e: any) => e.kind === 'tools')?.payload
+      const summary = events.findLast((e: any) => e.kind === 'summary')
       let system = 0
       let history = 0
       let hidden = 0
@@ -1275,7 +1245,7 @@ export default {
           system += estTokens(m.content)
         } else {
           history += estTokens(m)
-          if (m.role === 'tool' && /^\[hidden: result of /.test(m.content)) {
+          if (m.role === 'tool' && /^\[hidden: result of /.test(String(m.content))) {
             hidden += 1
           }
         }
@@ -1307,7 +1277,7 @@ export default {
     // UIs with POST /api/sessions/:id/events {kind: "agent-loop.settings", payload}
     k.events.acceptUser('agent-loop.settings', {
       /** Allow only known keys with sane values. */
-      validate(p) {
+      validate(p: any) {
         const keys = [
           'provider',
           'model',
@@ -1335,13 +1305,13 @@ export default {
     // POST /api/sessions/:id/events {kind: "agent-loop.plugins", payload}
     k.events.acceptUser('agent-loop.plugins', {
       /** Allow only {disabled: string[]}. */
-      validate(p) {
+      validate(p: any) {
         for (const key of Object.keys(p)) {
           if (key !== 'disabled') {
             throw new Error(`unknown key ${key}`)
           }
         }
-        if (!Array.isArray(p.disabled) || !p.disabled.every((x) => typeof x === 'string')) {
+        if (!Array.isArray(p.disabled) || !p.disabled.every((x: any) => typeof x === 'string')) {
           throw new Error('disabled must be a list of plugin ids')
         }
         if (p.disabled.includes(k.id)) {
@@ -1357,7 +1327,7 @@ export default {
     k.http.route('GET', '/plugins', async (req, res) => {
       const byId = new Map()
       /** Entry for one plugin id. */
-      const entry = (id) => {
+      const entry = (id: string) => {
         if (!byId.has(id)) {
           byId.set(id, { id, tools: [], context: [] })
         }
@@ -1380,7 +1350,7 @@ export default {
       const off = disabledPlugins(session.id)
       const byId = new Map()
       /** Entry for one plugin id. */
-      const entry = (id) => {
+      const entry = (id: string) => {
         if (!byId.has(id)) {
           byId.set(id, { id, enabled: !off.has(id), tools: [], context: [] })
         }
@@ -1427,24 +1397,29 @@ export default {
 
     // GET ?a=&b= -> branch diff: shared prefix and the events after it on each side
     k.http.route('GET', '/diff', (req, res, { query }) => {
-      const a = k.log.readAll(ensure(query.get('a')).id)
-      const b = k.log.readAll(ensure(query.get('b')).id)
+      const a = k.log.readAll(ensure(query.get('a') ?? '').id)
+      const b = k.log.readAll(ensure(query.get('b') ?? '').id)
+      const same = (x: PluginEvent | undefined, y: PluginEvent | undefined) =>
+        !!x &&
+        !!y &&
+        x.seq === y.seq &&
+        x.kind === y.kind &&
+        JSON.stringify(x.payload) === JSON.stringify(y.payload)
       let common = 0
-      while (
-        common < a.length &&
-        common < b.length &&
-        a[common].seq === b[common].seq &&
-        a[common].kind === b[common].kind &&
-        JSON.stringify(a[common].payload) === JSON.stringify(b[common].payload)
-      ) {
+      while (common < a.length && common < b.length && same(a[common], b[common])) {
         common += 1
       }
       /** Short form of an event for the diff. */
-      const brief = (e) => ({ seq: e.seq, kind: e.kind, actor: e.actor, summary: briefOf(e) })
+      const brief = (e: PluginEvent) => ({
+        seq: e.seq,
+        kind: e.kind,
+        actor: e.actor,
+        summary: briefOf(e),
+      })
       res.setHeader('content-type', 'application/json')
       res.end(
         JSON.stringify({
-          common: common ? a[common - 1].seq : 0,
+          common: common ? (a[common - 1] as PluginEvent).seq : 0,
           a: a.slice(common).map(brief),
           b: b.slice(common).map(brief),
         }),
@@ -1474,11 +1449,11 @@ export default {
         userQueues.delete(params.id)
       }
       queueChanged(params.id)
-      sendJson(res, 200, { ok: true, text: item.payload.text })
+      sendJson(res, 200, { ok: true, text: item?.payload.text })
     })
 
     /** Drop a session's queues and stop its run (deleted or archived). */
-    const forget = (id) => {
+    const forget = (id: string) => {
       queues.delete(id)
       userQueues.delete(id)
       agent.stop(id)

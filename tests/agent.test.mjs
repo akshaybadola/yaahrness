@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { render, rebuildRequest } from '../plugins/agent-loop/render.js'
+import { render, rebuildRequest } from '../plugins/agent-loop/render.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 /** POST a user message to the agent loop. */

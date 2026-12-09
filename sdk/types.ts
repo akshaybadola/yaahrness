@@ -268,6 +268,8 @@ export interface BlobStore {
 /** A session object as `k.log.open` returns it (in process only). */
 export interface SessionHandle {
   readonly id: string
+  /** the newest `meta` title, else the header's, else "New chat" */
+  readonly title: string
   readonly header?: { actor?: string; title?: string; meta?: Record<string, any> } | null
   readonly feed?: boolean
   read(opts?: { since?: number; kinds?: string[] }): PluginEvent[]
@@ -333,7 +335,16 @@ export interface PluginApi<C = Record<string, unknown>> {
     list(): ToolInfo[]
     dispatch(
       session: string,
-      call: { id: string; name: string; args?: Record<string, unknown> },
+      call: {
+        id: string
+        name: string
+        args?: Record<string, unknown> | null | undefined
+        /** the model's arguments were not JSON: the call fails with this (logged) */
+        argsError?: string | undefined
+        argsRaw?: string | undefined
+        /** refuse the call with this reason (logged as its result) */
+        unavailable?: string | undefined
+      },
       opts?: { signal?: AbortSignal; meta?: object; actor?: string },
     ): Promise<ToolResult>
   }
@@ -347,7 +358,10 @@ export interface PluginApi<C = Record<string, unknown>> {
   policy: { add(p: Policy): void }
   context: {
     add(c: ContextBlock): void
-    collect(session: string, opts?: object): Awaitable<unknown>
+    collect(
+      session: string,
+      opts?: { tools?: boolean },
+    ): Awaitable<Array<{ id: string; plugin: string; text: string | null | undefined }>>
     list(): Array<{ id: string; plugin: string; order: number; requiresTools: boolean }>
   }
   services: {
@@ -361,10 +375,10 @@ export interface PluginApi<C = Record<string, unknown>> {
   }
   http: {
     /** route mounted at /api/<plugin id><path>; auth 'token' (default) | 'query' | 'none' */
-    route(
+    route<P extends string>(
       method: string,
-      path: string,
-      handler: HttpHandler,
+      path: P,
+      handler: HttpHandler<P>,
       opts?: 'token' | 'query' | 'none' | { auth?: 'token' | 'query' | 'none' },
     ): void
     mountRoot(
@@ -388,10 +402,22 @@ export interface PluginApi<C = Record<string, unknown>> {
   logger: Logger
 }
 
-export type HttpHandler = (
+/** Names of the `:param` segments of a route path: '/sessions/:id/files/:name' -> 'id' | 'name'. */
+export type RouteParamNames<P extends string> = P extends `${string}:${infer Name}/${infer Rest}`
+  ? Name | RouteParamNames<`/${Rest}`>
+  : P extends `${string}:${infer Name}`
+    ? Name
+    : never
+
+/** The parameters of a route, by name (each present when the route matched). */
+export type RouteParams<P extends string> = string extends P
+  ? Record<string, string>
+  : { readonly [K in RouteParamNames<P>]: string } & Record<string, string>
+
+export type HttpHandler<P extends string = string> = (
   req: IncomingMessage,
   res: ServerResponse,
-  ctx: { params: Record<string, string>; query: URLSearchParams; json(): Promise<any> },
+  ctx: { params: RouteParams<P>; query: URLSearchParams; json(): Promise<any> },
 ) => Awaitable<unknown> // the return value is ignored (`return res.end(…)` is common)
 
 export interface Plugin<C = Record<string, unknown>> {
