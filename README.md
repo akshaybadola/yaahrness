@@ -61,6 +61,7 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     docs/KERNEL_HTTP_API.md    every HTTP/SSE route
     docs/UI_CONTRACT.md        what a UI must do; the ui.renderer extension point
     docs/SANDBOX_CONTRACT.md   the sandbox service + Podman/egress design and its limits
+    docs/MULTIUSER.md          plan: a login gateway with one kernel per user (not built yet)
 
 ## Run
 

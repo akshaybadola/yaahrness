@@ -11,6 +11,11 @@ and try it.
 
 ## Next
 
+### Multi-user (phases 1–6)
+- [ ] A login gateway with one kernel per user: `docs/MULTIUSER.md` (decisions, design, phases).
+      Phase 1 next: kernel managed mode, `serve.ts --socket`, the `slots` contract and plugin,
+      sandbox-podman slots.
+
 ### Scheduler follow-ups
 - [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has
       approved (needs a way for a plugin to read pending access requests; today the job fails at run
