@@ -47,6 +47,7 @@ export function remoteK(peer: any, init: any, state: any) {
     config: init.config,
     root: init.root,
     home: init.home,
+    configPath: init.configPath ?? null,
     remote: true,
     /** Private data directory of the plugin (writable in the host). */
     get dataDir() {

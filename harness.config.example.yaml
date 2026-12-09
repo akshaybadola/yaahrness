@@ -346,7 +346,9 @@
 #       trackFiles: true
 #       # Host folders whose sub-folders users may mount read-only into a chat's sandbox, at
 #       # <mountDir>/<folder>. Pick the folders per chat in the side pane (Data & repos); nothing
-#       # outside these roots can be mounted. Example: name "datasets", path "~/data/datasets".
+#       # outside these roots can be mounted. Example: name "datasets", path "~/data/datasets". A
+#       # root may be "~": the folders holding the harness data dir or the config file are still
+#       # never mounted.
 #       mountRoots: []
 #       # Where read-only data folders appear inside the sandbox. (shell: SANDBOX_MOUNT_DIR)
 #       mountDir: /data

@@ -629,6 +629,10 @@ export class Kernel {
       config,
       root: this.root,
       home: this.home,
+      /** The config file in use (it can be switched in Settings → General). */
+      get configPath() {
+        return kernel.configPath
+      },
       /** Private data directory of the plugin (created on first use, mode 0700). */
       get dataDir() {
         fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 })

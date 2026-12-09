@@ -57,11 +57,17 @@ export function checkMount(roots: Map<string, string>, m: unknown): asserts m is
 }
 
 /**
- * Resolve a requested mount to a real host folder inside its root.
+ * Resolve a requested mount to a real host folder inside its root. `refused(host)` names why a
+ * folder may never be mounted (the harness data dir, the config file: sdk/roots.ts refusedFolder),
+ * so a root such as `~` still cannot hand out the folder holding them.
  *
- * @throws {Error} outside the root, missing, not a folder
+ * @throws {Error} outside the root, missing, not a folder, refused
  */
-export async function resolveMount(roots: Map<string, string>, m: unknown): Promise<ResolvedMount> {
+export async function resolveMount(
+  roots: Map<string, string>,
+  m: unknown,
+  refused: (host: string) => string | null = () => null,
+): Promise<ResolvedMount> {
   checkMount(roots, m)
   const rel = String(m.path ?? '').replace(/\/+$/, '')
   const base = await fs.promises.realpath(roots.get(m.root) as string)
@@ -71,6 +77,10 @@ export async function resolveMount(roots: Map<string, string>, m: unknown): Prom
   }
   if (!(await fs.promises.stat(host)).isDirectory()) {
     throw new Error(`${m.root}:${rel} is not a folder`)
+  }
+  const why = refused(host)
+  if (why) {
+    throw new Error(`${m.root}:${rel || '.'} cannot be mounted: ${why}`)
   }
   const as = mountName(m)
   return { host, as, root: m.root, path: rel }

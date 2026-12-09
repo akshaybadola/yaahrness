@@ -200,6 +200,7 @@ export class PluginHosts {
           config,
           root: this.kernel.root,
           home: this.kernel.home,
+          configPath: this.kernel.configPath ?? null,
           dataDir: this.dataDir(m.id),
           kernelVersion: k.kernelVersion,
           secrets,

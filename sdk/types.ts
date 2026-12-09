@@ -333,6 +333,11 @@ export interface PluginApi<C = Record<string, unknown>> {
   readonly config: C
   readonly root: string
   readonly home: string
+  /**
+   * the config file (holds API keys; null when the kernel runs without one). With `home`, what
+   * `refusedFolder` (sdk/roots.ts) keeps away from anything a plugin hands to a sandbox.
+   */
+  readonly configPath: string | null
   /** private data directory (created on first use, mode 0700) */
   readonly dataDir: string
   /** an environment variable; only names in `capabilities.secrets` (when declared) */

@@ -16,6 +16,7 @@ import type { RootsSetting } from '../../sdk/roots.ts'
 import { configFrom, createEngine } from './engine.ts'
 import type { EngineMount } from './engine.ts'
 import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.ts'
+import { refusedFolder } from '../../sdk/roots.ts'
 import type { MountSpec } from './mounts.ts'
 
 /** plugins.config["sandbox-podman"]: engine overrides (plugin.json settings) and the data roots. */
@@ -40,11 +41,34 @@ export default {
       const { baseDir, envFile, nft, nsenter, podman, ...shown } = cfg
       return shown
     })
+    // the harness data dir (API token, sessions, plugin data) and the config file (API keys) are
+    // never mounted, whatever the roots allow; folders that only contain them may still be browsed
+    /** Why a host folder may not be mounted (null: it may). */
+    const refused = (host: string) =>
+      refusedFolder(host, { home: k.home, configPath: k.configPath })
+    /** Why a host folder may not even be listed: inside the data dir, or the config file. */
+    const unlistable = (host: string) => {
+      const why = refused(host)
+      return why && why !== 'it contains the harness data dir' ? why : null
+    }
+    /** Warn about roots that hold the data dir or the config file (those folders stay refused). */
+    const warnRoots = (r: Map<string, string>) => {
+      for (const [name, p] of r) {
+        const why = refused(p)
+        if (why) {
+          k.logger.warn(
+            `data folder root ${name} (${p}): ${why}; that folder is never mounted, only folders inside it that do not hold the data dir or the config file`,
+          )
+        }
+      }
+    }
     let roots = parseRoots(k.config.mountRoots)
+    warnRoots(roots)
     // fields marked apply: live|sandbox in plugin.json change without a kernel restart; the engine
     // reads cfg on each run, so running containers keep old settings until restarted
     k.settings.onChange((config: Config) => {
       const nextRoots = parseRoots(config.mountRoots)
+      warnRoots(nextRoots)
       Object.assign(cfg, build(config))
       roots = nextRoots
     })
@@ -56,7 +80,7 @@ export default {
       const out: EngineMount[] = []
       for (const m of requested(session)) {
         try {
-          out.push(await resolveMount(roots, m))
+          out.push(await resolveMount(roots, m, refused))
         } catch (e) {
           k.logger.warn(
             `data folder ${m.root}:${m.path || ''} of ${session} left out: ${(e as Error).message}`,
@@ -78,7 +102,7 @@ export default {
       const mounts: Array<Record<string, unknown>> = []
       for (const m of requested(params['id'] ?? '')) {
         try {
-          const r = await resolveMount(roots, m)
+          const r = await resolveMount(roots, m, refused)
           mounts.push({ root: r.root, path: r.path, as: r.as, ok: true })
         } catch (e) {
           mounts.push({ ...m, ok: false, error: (e as Error).message })
@@ -90,7 +114,11 @@ export default {
     // GET ?path= -> sub-folders of a root, for picking a data folder: {root, path, dirs: [name]}
     k.http.route('GET', '/roots/:root', async (req, res, { params, query }) => {
       try {
-        const r = await resolveMount(roots, { root: params['root'], path: query.get('path') || '' })
+        const r = await resolveMount(
+          roots,
+          { root: params['root'], path: query.get('path') || '' },
+          unlistable,
+        )
         const ents = await fs.promises.readdir(r.host, { withFileTypes: true })
         const dirs = ents
           .filter((d) => d.isDirectory() && !d.name.startsWith('.'))

@@ -281,6 +281,9 @@ elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, 
 - [x] Kernel-only `approval` events, kernel-stamped actors and `origin`, `k.approvals.grant`.
 - [x] Egress proxy: loopback needs `host:port`; the harness's own ports are always refused.
 - [x] `PUT /config/env` allowlist; hand-edit-only settings; `assets()` containment.
+- [x] Sandbox data folders (sandbox-podman `mountRoots`) never mount the harness data dir, a folder
+      holding it, or the config file, whatever the roots allow (a root `~` used to hand the model
+      `api-token` and every API key, read-only); folders inside the data dir cannot be listed.
 - [ ] API on a Unix socket (0600, `$XDG_RUNTIME_DIR`) with a TCP shim for the browser, so other
       local users cannot even reach `/hello`.
 - [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated

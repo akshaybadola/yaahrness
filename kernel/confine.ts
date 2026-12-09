@@ -50,6 +50,7 @@ import path from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
 import { declared } from './caps.ts'
 import type { CapManifest } from './caps.ts'
+import { refusedFolder } from '../sdk/roots.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type RequireLevel = 'off' | 'process' | 'strict'
@@ -701,6 +702,7 @@ export async function interpreterMounts(
  * Why a folder may never be mounted into a plugin, or null when it may: `/` and anything that
  * contains the harness data dir or sits inside it (sessions, blobs, the API token, every plugin's
  * data), except the plugin's own data dir; and the config file (API keys) or a folder holding it.
+ * The rule lives in sdk/roots.ts (refusedFolder), which sandbox-podman applies to data folders.
  *
  * Example: refusedMount(kernel, '/')   // 'it contains the harness data dir'
  */
@@ -709,41 +711,7 @@ export function refusedMount(
   p: string,
   dataDir?: string,
 ): string | null {
-  // bwrap binds what a path points to: judge the real path as well as the written one, so a
-  // symlink to (or into) the harness data dir is refused like the folder itself
-  /** The real path of `x` (symlinks resolved), or `x` itself when it does not exist. */
-  const real = (x: string) => {
-    try {
-      return fs.realpathSync(x)
-    } catch {
-      return path.resolve(x) // missing: nothing to follow (bwrap skips missing --ro-bind-try)
-    }
-  }
-  const homes = [...new Set([path.resolve(kernel.home), real(kernel.home)])]
-  const owns = dataDir ? [...new Set([path.resolve(dataDir), real(dataDir)])] : []
-  const configs = kernel.configPath
-    ? [...new Set([path.resolve(kernel.configPath), real(kernel.configPath)])]
-    : []
-  for (const abs of new Set([path.resolve(p), real(p)])) {
-    if (owns.some((own) => abs === own || abs.startsWith(own + path.sep))) {
-      continue
-    }
-    for (const home of homes) {
-      if (abs === '/' || abs === home || home.startsWith(abs + path.sep)) {
-        return 'it contains the harness data dir'
-      }
-      if (abs.startsWith(home + path.sep)) {
-        return 'it is inside the harness data dir'
-      }
-    }
-    // the config file holds API keys and may live outside the data dir (the project root)
-    for (const file of configs) {
-      if (abs === file || file.startsWith(abs + path.sep)) {
-        return 'it contains the config file (API keys)'
-      }
-    }
-  }
-  return null
+  return refusedFolder(p, { home: kernel.home, configPath: kernel.configPath ?? null, dataDir })
 }
 
 /**

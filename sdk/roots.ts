@@ -7,6 +7,7 @@
  *   const roots = parseRoots([{ name: 'data', path: '~/data' }])   // Map { 'data' => '/home/joe/data' }
  *   insideRoot('/home/joe/data', '/home/joe/data/x')               // true
  */
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -56,3 +57,61 @@ export const unknownRoot = (roots: Map<string, string>, root: unknown): Error =>
   new Error(
     `unknown root ${JSON.stringify(root)} (configured: ${[...roots.keys()].join(', ') || 'none'})`,
   )
+
+/** Where the harness keeps what no plugin may see (refusedFolder). */
+export interface Protected {
+  /** the harness data dir (sessions, blobs, the API token, every plugin's data) */
+  home: string
+  /** the config file (API keys); it may live outside the data dir */
+  configPath: string | null
+  /** a plugin's own data dir: allowed although it is inside `home` */
+  dataDir?: string | undefined
+}
+
+/**
+ * Why a host folder may never be handed to a plugin or a sandbox, or null when it may: `/`,
+ * anything that contains the harness data dir or sits inside it (except `dataDir`), and the config
+ * file or a folder holding it. Symlinks are followed (bind mounts follow them too), so a link to
+ * the data dir is refused like the folder itself.
+ *
+ * Example:
+ *   refusedFolder('/home/joe', { home: '/home/joe/harness/harness-data', configPath: null })
+ *   // 'it contains the harness data dir'
+ */
+export function refusedFolder(p: string, where: Protected): string | null {
+  // bwrap binds what a path points to: judge the real path as well as the written one, so a
+  // symlink to (or into) the harness data dir is refused like the folder itself
+  /** The real path of `x` (symlinks resolved), or `x` itself when it does not exist. */
+  const real = (x: string) => {
+    try {
+      return fs.realpathSync(x)
+    } catch {
+      return path.resolve(x) // missing: nothing to follow (bwrap skips missing --ro-bind-try)
+    }
+  }
+  const homes = [...new Set([path.resolve(where.home), real(where.home)])]
+  const owns = where.dataDir ? [...new Set([path.resolve(where.dataDir), real(where.dataDir)])] : []
+  const configs = where.configPath
+    ? [...new Set([path.resolve(where.configPath), real(where.configPath)])]
+    : []
+  for (const abs of new Set([path.resolve(p), real(p)])) {
+    if (owns.some((own) => abs === own || abs.startsWith(own + path.sep))) {
+      continue
+    }
+    for (const home of homes) {
+      if (abs === '/' || abs === home || home.startsWith(abs + path.sep)) {
+        return 'it contains the harness data dir'
+      }
+      if (abs.startsWith(home + path.sep)) {
+        return 'it is inside the harness data dir'
+      }
+    }
+    // the config file holds API keys and may live outside the data dir (the project root)
+    for (const file of configs) {
+      if (abs === file || file.startsWith(abs + path.sep)) {
+        return 'it contains the config file (API keys)'
+      }
+    }
+  }
+  return null
+}
