@@ -217,6 +217,16 @@ export async function hello(): Promise<Hello> {
 /** Sign this browser out (clears the cookie). */
 export const logout = () => post('/api/logout', {})
 
+/** The signed-in user's name behind a multi-user gateway ('' when there is none). */
+export const gatewayUser = async (): Promise<string> => {
+  const r = await fetch('/_gw/me').catch(() => null)
+  if (!r || !r.ok || !String(r.headers.get('content-type')).includes('json')) {
+    return ''
+  }
+  const j = (await r.json().catch(() => null)) as { user?: unknown } | null
+  return typeof j?.user === 'string' ? j.user : ''
+}
+
 /** Which LLM providers are configured on the server. */
 export const llmConfig = (): Promise<LlmConfig> => fetch('/api/llm/config').then(json)
 

@@ -1517,6 +1517,32 @@ function ConfigTab({
 }
 
 /**
+ * Links to the gateway's own pages (My keys / endpoints / s2cache, Sign out): shown only when the
+ * server answers `/_gw/me`, i.e. behind a multi-user gateway.
+ */
+function GatewayAccount() {
+  const [user, setUser] = useState('')
+  useEffect(() => {
+    api.gatewayUser().then(setUser, () => undefined)
+  }, [])
+  if (!user) {
+    return null
+  }
+  return (
+    <>
+      <a className="ghost" href="/_gw/me/own" title={`Signed in as ${user}`}>
+        My keys &amp; services
+      </a>
+      <form method="post" action="/_gw/logout" style={{ display: 'inline' }}>
+        <button type="submit" className="ghost">
+          Sign out
+        </button>
+      </form>
+    </>
+  )
+}
+
+/**
  * The settings dialog: Config (sectioned variables; `llm` = this browser's LLM settings, rendered
  * by the app, shown in the Provider section) and Plugins (enable/disable and plugin settings).
  */
@@ -1594,6 +1620,7 @@ export default function ConfigEditor({
         <div className="row">
           <h2>Settings</h2>
           <span className="spacer" />
+          <GatewayAccount />
           <button type="button" className="ghost" onClick={onClose}>
             Close
           </button>
