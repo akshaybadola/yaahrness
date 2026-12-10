@@ -10,7 +10,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { boot, newSession, until, REPO, FIXTURES } from './helpers.mjs'
+import { boot, newSession, until, tmp, REPO, FIXTURES } from './helpers.mjs'
+import { discover } from '../kernel/plugins.ts'
 import { busyReport, managedProblems, managedRefusal } from '../kernel/managed.ts'
 
 /** Only the harness's own plugins run in-process (what a generated config says). */
@@ -183,4 +184,38 @@ test('busy sources: a tool in flight (kernel) and an agent turn (agent-loop busy
   } finally {
     await b.close()
   }
+})
+
+test('managed mode loads only plugins with tenancy "user"; tenancy must be user or operator', async () => {
+  const b = await managed(['notify', 'sandbox-git', 'caps-demo'])
+  try {
+    assert.equal(b.kernel.plugins.get('notify').status, 'loaded')
+    for (const id of ['sandbox-git', 'caps-demo']) {
+      const p = b.kernel.plugins.get(id)
+      assert.equal(p.status, 'failed', id)
+      assert.match(p.error, /operator plugin/, id)
+    }
+    assert.match(b.kernel.plugins.get('sandbox-git').error, /tenancy "operator"/)
+    assert.match(b.kernel.plugins.get('caps-demo').error, /tenancy "unset"/)
+  } finally {
+    await b.close()
+  }
+  // the operator's own kernel loads them as before
+  const own = await boot({ plugins: ['caps-demo'] })
+  try {
+    assert.equal(own.kernel.plugins.get('caps-demo').status, 'loaded')
+  } finally {
+    await own.close()
+  }
+  const dir = path.join(tmp('ten-'), 'odd')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'plugin.json'),
+    JSON.stringify({ id: 'odd', version: '1.0.0', tenancy: 'anyone' }),
+  )
+  const found = discover([path.dirname(dir)])
+  assert.match(
+    found.get('!odd')?.error || [...found.values()].find((m) => m.id === 'odd')?.error || '',
+    /tenancy/,
+  )
 })

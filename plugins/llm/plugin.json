@@ -1,6 +1,7 @@
 {
   "id": "llm",
   "version": "1.0.0",
+  "tenancy": "user",
   "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, Claude on Azure Foundry and Google Gemini. Endpoints and keys are in the config file (plugins.config.llm.providers); shell variables (AZURE_API_KEY, …) override them.",
   "runtime": "node",
   "entry": "index.ts",

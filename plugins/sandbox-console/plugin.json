@@ -1,6 +1,7 @@
 {
   "id": "sandbox-console",
   "version": "0.2.0",
+  "tenancy": "user",
   "description": "Interactive consoles for the user (never the agent): a terminal in a chat's sandbox when the backend offers pty, a command box when it offers exec (service-backed with cwd/env kept, or tool-backed, e.g. trainer workspaces). Audited in its own session; /sh runs bash in the chat's sandbox.",
   "runtime": "node",
   "entry": "index.ts",

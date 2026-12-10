@@ -181,6 +181,11 @@ export function discover(
         if ((m.runtime || 'node') === 'process' && !Array.isArray(m.command)) {
           throw new Error('process plugins need "command": [...]')
         }
+        if (m.tenancy !== undefined && m.tenancy !== 'user' && m.tenancy !== 'operator') {
+          throw new Error(
+            `"tenancy" must be "user" or "operator", not ${JSON.stringify(m.tenancy)}`,
+          )
+        }
         if (m.entry !== undefined && (typeof m.entry !== 'string' || !inside(sub, m.entry))) {
           throw new Error(
             `"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`,
@@ -332,6 +337,13 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
     }
     const m = entry as Manifest
     const on = enabledList ? enabledList.includes(m.id) : m.default !== false
+    if (on && kernel.managed && m.tenancy !== 'user') {
+      // the gateway refuses these in profiles; a managed kernel never loads one either
+      const why = `an operator plugin (tenancy "${m.tenancy ?? 'unset'}"): not loaded in a managed kernel`
+      log.error(`plugin "${m.id}" is ${why}`)
+      kernel.plugins.set(m.id, { manifest: m, status: 'failed', error: why, rec: newRecord() })
+      continue
+    }
     if (!on) {
       log.debug('plugin disabled', { id: m.id })
       kernel.plugins.set(m.id, { manifest: m, status: 'disabled', rec: newRecord() })

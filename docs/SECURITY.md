@@ -283,6 +283,10 @@ privileges: `plugins.grants`; `plugins.trusted` naming anything but its own `plu
 (discovery lives in its own repo), but a plugin from them never runs in-process, whatever the
 config says.
 
+Plugins: a managed kernel loads only plugins whose manifest says `"tenancy": "user"`; one marked
+`"operator"` (sandbox-git, fs-attach, messaging, notify-desktop, the trainer plugins) or unmarked
+is listed as failed instead.
+
 `GET /managed/busy` (404 unless managed) tells the gateway whether stopping the kernel would cut
 something off: tool calls in flight, and the optional `busy()` of each service (agent turns,
 scheduler jobs running, sandbox commands and open terminals). A service that throws or takes over

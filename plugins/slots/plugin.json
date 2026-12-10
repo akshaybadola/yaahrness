@@ -1,6 +1,7 @@
 {
   "id": "slots",
   "version": "0.1.0",
+  "tenancy": "user",
   "description": "Limits on concurrent things, such as running sandboxes: a sandbox backend asks for a slot before starting a container and gives it back when the container stops. No limit unless set (one user sees no change); behind the multi-user gateway it enforces a per-user limit.",
   "runtime": "node",
   "entry": "index.ts",
