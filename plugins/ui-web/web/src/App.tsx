@@ -287,12 +287,13 @@ import {
 import { BUILTINS } from './builtins.ts'
 import {
   EFFORT_OPTIONS,
-  PROVIDER_IDS,
-  PROVIDER_LABELS,
   flatten,
   mergeSettings,
   overlay,
+  providerChoices,
+  providerLabel,
   sessionSettingsOf,
+  usableProvider,
 } from './settings.ts'
 
 /** localStorage key: whether the sidebar's Feeds group is open. */
@@ -1411,6 +1412,7 @@ const ENV_HINT: Record<Provider, string> = {
   azure: 'AZURE_API_ENDPOINT, AZURE_API_KEY, AZURE_API_VERSION, AZURE_API_MODEL',
   openai: 'OPENAI_API_ENDPOINT, OPENAI_API_KEY, OPENAI_API_MODEL',
   gemini: 'GEMINI_API_KEY, GEMINI_API_MODEL (GEMINI_API_ENDPOINT optional)',
+  anthropic: 'ANTHROPIC_API_KEY, ANTHROPIC_API_MODEL (ANTHROPIC_API_ENDPOINT optional)',
 }
 
 /** Browser setting: toasts for notifications from the open chat too. */
@@ -1457,9 +1459,9 @@ function LlmBrowserSettings({
           value={p}
           onChange={(e) => onChange({ ...settings, provider: e.target.value as Provider })}
         >
-          {PROVIDER_IDS.map((id) => (
+          {providerChoices(config, p).map((id) => (
             <option key={id} value={id}>
-              {PROVIDER_LABELS[id]}
+              {providerLabel(id, config)}
             </option>
           ))}
         </select>
@@ -1495,12 +1497,22 @@ function LlmBrowserSettings({
         />
 
         <p className="hint">
-          Endpoint, key and model are server settings ({ENV_HINT[p]}), saved in the config file
-          under <code>plugins.config.llm.providers.{p}</code>; a shell variable of that name
-          overrides one. Optional: {`${p.toUpperCase()}_API_MODELS`} adds more choices to the model
-          picker below the chat box. Azure deployments named claude* automatically use Anthropic's
-          Messages API (services.ai.azure.com/anthropic). Edit them below, then restart. Chats are
-          stored on the server as append-only event logs (harness-data/sessions).
+          {ENV_HINT[p] ? (
+            <>
+              Endpoint, key and model are server settings ({ENV_HINT[p]}), saved in the config file
+              under <code>plugins.config.llm.providers.{p}</code>; a shell variable of that name
+              overrides one. Optional: {`${p.toUpperCase()}_API_MODELS`} adds more choices to the
+              model picker below the chat box. Azure deployments named claude* automatically use
+              Anthropic's Messages API (services.ai.azure.com/anthropic). Edit them below, then
+              restart.
+            </>
+          ) : (
+            <>
+              This provider is a named instance (<code>plugins.config.llm.instances.{p}</code>): its
+              endpoint, key and models are server settings.
+            </>
+          )}{' '}
+          Chats are stored on the server as append-only event logs (harness-data/sessions).
         </p>
         <ToastSetting />
 
@@ -1793,7 +1805,15 @@ export default function App() {
       .catch((e: Error) => setHelloError(e.message))
     api
       .llmConfig()
-      .then(setConfig)
+      .then((c) => {
+        setConfig(c)
+        // the default provider is Azure; when the server has not set it up, use one it has
+        const s = settingsRef.current
+        const provider = usableProvider(c, s.provider)
+        if (provider !== s.provider) {
+          setSettings({ ...s, provider })
+        }
+      })
       .catch((e: Error) => setConfigError(e.message))
     refreshSessions()
     loadExtensions()
@@ -1897,9 +1917,8 @@ export default function App() {
   settingsRef.current = settings
   const c = config?.[settings.provider]
   const models = c?.models || []
-  const model = models.includes(settings.models[settings.provider])
-    ? settings.models[settings.provider]
-    : models[0] || ''
+  const chosen = settings.models[settings.provider] ?? ''
+  const model = models.includes(chosen) ? chosen : models[0] || ''
 
   /**
    * Change settings for the active session (persisted as an `agent-loop.settings` event) and make
@@ -2401,7 +2420,7 @@ export default function App() {
   const envError =
     configError ||
     (c && !c.ok
-      ? `${PROVIDER_LABELS[settings.provider]} is not configured: ${c.missing.join(', ')} missing. Set them in Settings → Config → Provider (saved in the config file) and restart.`
+      ? `${providerLabel(settings.provider, config)} is not configured: ${c.missing.join(', ')} missing. Set them in Settings → Config → Provider (saved in the config file) and restart.`
       : '')
 
   // side pane: tabs are the registered panels of plugins on in this chat; mount each lazily,
@@ -2643,8 +2662,9 @@ export default function App() {
             )}
             <span className="model">
               {active ? ' · ' : ''}
-              {settings.provider === 'azure' ? 'Azure' : PROVIDER_LABELS[settings.provider]} ·{' '}
-              {model || 'no model'}
+              {settings.provider === 'azure'
+                ? 'Azure'
+                : providerLabel(settings.provider, config)} · {model || 'no model'}
             </span>
             <span className="spacer" />
             {active && messages.length > 0 && (

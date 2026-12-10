@@ -38,6 +38,9 @@ export interface Hello {
 /** One provider in GET /llm/config. */
 export interface LlmProviderStatus {
   ok: boolean
+  /** named instances: the name to show, and the upstream API */
+  label?: string
+  api?: string
   endpoint?: string
   model?: string
   models?: string[]

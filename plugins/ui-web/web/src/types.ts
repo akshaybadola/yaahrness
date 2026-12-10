@@ -147,7 +147,8 @@ export interface LiveState {
   retry?: RetryInfo | null | undefined
 }
 
-export type Provider = 'azure' | 'openai' | 'gemini'
+/** A provider id: azure, openai, gemini, anthropic or a named instance of the llm plugin. */
+export type Provider = string
 export type ToolsMode = 'off' | 'ask' | 'auto'
 
 /** Browser settings: a model per provider. */
