@@ -397,3 +397,22 @@ test('harness.config.example.yaml is current and every option in it is valid whe
   assert.ok(text.includes('#           key: ""'), 'provider keys are listed (empty)')
   assert.match(text, /\(shell: SANDBOX_MEMORY\)/)
 })
+
+test('secretKeys: "*.key" masks the key of every entry of a json map, and a save of the masked view keeps them', () => {
+  const m = {
+    id: 'x',
+    settings: {
+      fields: [{ key: 'instances', type: 'json', secretKeys: ['*.key'] }],
+    },
+  }
+  const cfg = {
+    instances: { a: { key: 'sk-secret-aaaa1234', api: 'openai-chat' }, b: { api: 'x' } },
+  }
+  const shown = maskSecrets(m, cfg)
+  assert.equal(shown.instances.a.key, '••••1234')
+  assert.equal(shown.instances.a.api, 'openai-chat')
+  assert.equal('key' in shown.instances.b, false)
+  assert.equal(cfg.instances.a.key, 'sk-secret-aaaa1234', 'the input is not changed')
+  const back = unmaskSecrets(m, cfg, shown)
+  assert.equal(back.instances.a.key, 'sk-secret-aaaa1234')
+})

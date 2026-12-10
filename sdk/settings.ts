@@ -38,6 +38,11 @@ export interface Field {
   envScale?: number
   /** kernel options only: the Config tab section (a plugin names one in `settings.section`) */
   section?: string
+  /**
+   * object/json fields: paths inside the value that hold secrets, masked like a `secret` field.
+   * `*` stands for any one key ("*.key" = the `key` of every entry of a map).
+   */
+  secretKeys?: string[]
   /** how a saved value takes effect; none = after a restart */
   apply?: 'live' | 'sandbox'
   [k: string]: unknown

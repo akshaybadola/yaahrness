@@ -198,7 +198,7 @@ are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` ser
 The Settings dialog (web UI → ⚙ Settings) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest: in the Config tab section named by `settings.section`, else in its Plugins card. Under every field it shows where the config file holds it (`plugins.config.<id>.<key>`) and its shell variable (`env`), or "no shell variable".
 `GET /api/config` returns them (secret-typed values masked, shell overrides in `shellValues`); `PUT /api/config/plugins/:id` validates against them before writing the config file.
 
-A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?, env?, envScale?, apply?, handEdit?}` (`group`: the box it is shown in; `handEdit`: the API refuses to write it, for settings that pick programs to run):
+A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?, env?, envScale?, apply?, handEdit?, secretKeys?}` (`group`: the box it is shown in; `handEdit`: the API refuses to write it, for settings that pick programs to run; `secretKeys`: paths inside an object/json value that hold secrets, masked like `type: "secret"`, `*` = any one key, e.g. `["*.key"]` for a map of connections):
 
 | type | value | editor |
 |---|---|---|
