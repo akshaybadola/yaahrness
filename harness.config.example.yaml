@@ -61,7 +61,7 @@
 #     # (edit by hand only)
 #     python: true
 #   # Plugins to run (default: those whose manifest does not say "default": false).
-#   enabled: ["agent-loop","approvals","code-exec","llm","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","trajectory","ui-web"]
+#   enabled: ["agent-loop","approvals","code-exec","llm","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web"]
 #   config:
 #     agent-loop:
 #       # Max tool steps per run
@@ -426,6 +426,12 @@
 #       startupDelaySeconds: 3
 #       # Removed jobs kept in jobs.json
 #       keepRemoved: 200
+#     slots:
+#       limits:
+#         # How many chats may have a running sandbox container at the same time; another chat's
+#         # sandbox is refused with the name of the chat holding it (Stop that sandbox frees it).
+#         # Empty: no limit.
+#         sandbox: null
 #     ui-web:
 #       # Serve another build of the web app (relative to the project root)
 #       dist: ""

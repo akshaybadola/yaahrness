@@ -104,7 +104,8 @@ Fragments appended to the system prompt by the agent loop (and logged as a `syst
 
 ### Services — `k.services`
 `provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:
-`llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress).
+`llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress),
+`slots` (plugins/slots: limits on concurrent things such as running sandboxes; `SlotsService` in sdk/services.ts).
 Any service may implement an optional `busy()` → `string[]` (what it is doing now, one line each:
 agent-loop's turns, the scheduler's running jobs, sandbox-podman's commands and terminals). A
 managed kernel's `GET /managed/busy` collects them so the gateway never stops it mid-work
