@@ -1,6 +1,6 @@
 {
   "id": "slots",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tenancy": "user",
   "description": "Limits on concurrent things, such as running sandboxes: a sandbox backend asks for a slot before starting a container and gives it back when the container stops. No limit unless set (one user sees no change); behind the multi-user gateway it enforces a per-user limit.",
   "runtime": "node",
@@ -30,6 +30,22 @@
         "group": "Limits and timeouts",
         "help": "How many chats may have a running sandbox container at the same time; another chat's sandbox is refused with the name of the chat holding it (Stop that sandbox frees it). Empty: no limit.",
         "apply": "live"
+      },
+      {
+        "key": "gateway.socket",
+        "type": "string",
+        "group": "Limits and timeouts",
+        "label": "Gateway socket (multi-user)",
+        "handEdit": true,
+        "help": "Set by the multi-user gateway's generated config: the gateway's internal socket. With it (and the token) the gateway keeps the limits: this user's and the machine's."
+      },
+      {
+        "key": "gateway.token",
+        "type": "secret",
+        "group": "Limits and timeouts",
+        "label": "Gateway slot token (multi-user)",
+        "handEdit": true,
+        "help": "Set by the multi-user gateway's generated config: names this user to the gateway's slots."
       }
     ]
   },

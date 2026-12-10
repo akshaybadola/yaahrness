@@ -1,7 +1,7 @@
 /**
  * slots plugin (service "slots"): no limit unless set; with `limits.sandbox: 1` a second holder is
  * refused with the first holder's label; the same holder gets its lease back; release frees the
- * slot; the limit applies live.
+ * slot; the limit applies live; gateway mode forwards to the gateway's socket.
  *
  * Example:
  *   REPO=$PWD node --test tests/slots.test.mjs
@@ -9,8 +9,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
-import { boot } from './helpers.mjs'
+import { boot, tmp } from './helpers.mjs'
 
 test('slots: no limit unless one is set', async () => {
   const b = await boot({ plugins: ['slots'] })
@@ -68,6 +69,54 @@ test('slots: the limit applies live (Settings save)', async () => {
     const refused = await slots.acquire('sandbox', 's2')
     assert.equal(refused.ok, false)
     assert.equal(refused.limit, 1)
+  } finally {
+    await b.close()
+  }
+})
+
+test('slots: gateway mode forwards to the gateway socket with the token; no answer fails', async () => {
+  const sock = path.join(tmp('slots-gw-'), 'internal.sock')
+  const calls = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (d) => (body += d))
+    req.on('end', () => {
+      calls.push({ path: req.url, token: req.headers['x-slot-token'], body: JSON.parse(body) })
+      const answers = {
+        '/slots/acquire': { ok: false, busy: [], limit: 4, scope: 'machine' },
+        '/slots/release': { ok: true },
+        '/slots/list': [],
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(answers[req.url]))
+    })
+  })
+  await new Promise((r) => server.listen(sock, r))
+  const config = {
+    plugins: { config: { slots: { gateway: { socket: sock, token: 'tok-alice' } } } },
+  }
+  const b = await boot({ plugins: ['slots'], config })
+  try {
+    const slots = b.kernel.services.get('slots').impl
+    assert.deepEqual(await slots.acquire('sandbox', 's1', { label: 'Fit' }), {
+      ok: false,
+      busy: [],
+      limit: 4,
+      scope: 'machine',
+    })
+    await slots.release('L1')
+    assert.deepEqual(await slots.list('sandbox'), [])
+    assert.deepEqual(calls, [
+      {
+        path: '/slots/acquire',
+        token: 'tok-alice',
+        body: { kind: 'sandbox', holder: 's1', label: 'Fit' },
+      },
+      { path: '/slots/release', token: 'tok-alice', body: { lease: 'L1' } },
+      { path: '/slots/list', token: 'tok-alice', body: { kind: 'sandbox' } },
+    ])
+    await new Promise((r) => server.close(r))
+    await assert.rejects(slots.acquire('sandbox', 's2'), /gateway is not reachable/)
   } finally {
     await b.close()
   }

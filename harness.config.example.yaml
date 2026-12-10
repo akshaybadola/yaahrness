@@ -436,6 +436,14 @@
 #         # sandbox is refused with the name of the chat holding it (Stop that sandbox frees it).
 #         # Empty: no limit.
 #         sandbox: null
+#       gateway:
+#         # Set by the multi-user gateway's generated config: the gateway's internal socket. With it
+#         # (and the token) the gateway keeps the limits: this user's and the machine's. (edit by
+#         # hand only)
+#         socket: ""
+#         # Set by the multi-user gateway's generated config: names this user to the gateway's
+#         # slots. (edit by hand only)
+#         token: ""
 #     ui-web:
 #       # Serve another build of the web app (relative to the project root)
 #       dist: ""
