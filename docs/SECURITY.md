@@ -260,6 +260,39 @@ It can still overwrite declared options, for example a provider endpoint so the 
 elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`,
 …; HTTP API above). Keep the config file out of version control (`.gitignore` lists it).
 
+### Managed mode (multi-user, docs/MULTIUSER.md)
+
+A kernel the login gateway runs for one user has `managed: true` in the config file the gateway
+generates (a hand-edit option: no route writes it, and none of the routes below works anyway).
+The user drives their own chats, tools, sandboxes and approvals; the operator keeps the rest:
+
+| Off (403) | Why |
+|---|---|
+| every write under `/config` (settings, plugins on/off, `POST /config/mounts/:id` folder approvals and denials, locations, restarts) | the configuration is the operator's; folder approvals would hand the user's chats host folders |
+| `GET /logs`, `POST /logs/level` | kernel logs name hosts, paths and other plugins' activity |
+| `DELETE /plugins/:id/session-grants/:session` | plugin grants are the operator's |
+
+`GET /config` stays readable (secrets masked as always) and reports `managed: true`; Settings shows
+every option read-only, with no Save.
+
+The kernel refuses to start (it names each problem) with options that would raise a plugin's
+privileges: `plugins.grants`; `plugins.trusted` naming anything but its own `plugins/`;
+`plugins.runtime: "inproc"` for a plugin outside it; `capabilities.mode` other than `enforce`;
+`capabilities.undeclared` other than `deny`; `capabilities.netAllowPrivate`;
+`plugins.hostPermissions: false`; `plugins.confine.mode: "none"`. Extra `pluginDirs` are allowed
+(discovery lives in its own repo), but a plugin from them never runs in-process, whatever the
+config says.
+
+`GET /managed/busy` (404 unless managed) tells the gateway whether stopping the kernel would cut
+something off: tool calls in flight, and the optional `busy()` of each service (agent turns,
+scheduler jobs running, sandbox commands and open terminals). A service that throws or takes over
+2 s counts as busy.
+
+Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
+the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
+bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
+hosts must move under bwrap before the gateway is exposed (open gaps).
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module

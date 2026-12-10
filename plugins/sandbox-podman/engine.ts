@@ -329,6 +329,7 @@ export interface Engine extends SandboxService {
   cleanupStale(): Promise<void>
   stop(): Promise<void>
   volumeName(session: string): string
+  busy(): string[]
 }
 
 /** A terminal as the engine keeps it (kill waits for the session to end). */
@@ -1348,7 +1349,19 @@ export function createEngine(
     await killContainer(session)
   }
 
+  /** Commands running and terminals open now, by session (managed mode's busy report). */
+  function busyNow(): string[] {
+    const out = [...busy].map((s) => `command running in ${s}`)
+    for (const [s, set] of ptys) {
+      if (set.size) {
+        out.push(`${set.size} terminal(s) open in ${s}`)
+      }
+    }
+    return out
+  }
+
   return {
+    busy: busyNow,
     capabilities,
     health,
     release,

@@ -105,6 +105,11 @@ Fragments appended to the system prompt by the agent loop (and logged as a `syst
 ### Services — `k.services`
 `provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:
 `llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress).
+Any service may implement an optional `busy()` → `string[]` (what it is doing now, one line each:
+agent-loop's turns, the scheduler's running jobs, sandbox-podman's commands and terminals). A
+managed kernel's `GET /managed/busy` collects them so the gateway never stops it mid-work
+(docs/MULTIUSER.md); one that throws or takes over 2 s counts as busy, so through a plugin host list
+`busy` in `serviceMethods` only when the plugin implements it.
 
 ### HTTP — `k.http`
 `route(method, path, handler, {auth})` mounts `/api/<id><path>`; `path` may contain `:params`. Handler: `(req, res, { params, query, json(), kernel })`.

@@ -28,6 +28,7 @@ import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.
 import { readConfig, writeConfig } from './configfile.ts'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.ts'
 import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
+import { busyReport } from './managed.ts'
 import {
   applyValues,
   checkSchema,
@@ -564,6 +565,13 @@ export function coreRoutes(k: Kernel): Route[] {
     // ---- configuration (docs/KERNEL_HTTP_API.md "Configuration"): typed plugin settings from
     // manifests, enable/disable, options by variable name, and an in-process restart.
     R('GET', '/config', (req: any, res: any) => sendJson(res, 200, configView(k)), 'token'),
+    // managed mode: may the gateway stop this kernel now? {busy, why: [what would be cut off]}
+    R('GET', '/managed/busy', async (req: any, res: any) => {
+      if (!k.managed) {
+        return fail(res, 404, 'not a managed kernel')
+      }
+      sendJson(res, 200, await busyReport(k))
+    }),
     R(
       'PUT',
       '/config/plugins/:id',
@@ -1218,10 +1226,12 @@ function configView(k: Kernel) {
     }
   })
   return {
-    writable: !!k.configPath,
-    restartable: !!k.host,
+    // managed mode: the operator's settings, shown read-only (the write routes are off)
+    managed: k.managed,
+    writable: !!k.configPath && !k.managed,
+    restartable: !!k.host && !k.managed,
     restartNeeded: !!k.host?.restartNeeded,
-    sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll,
+    sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll && !k.managed,
     configPath: k.configPath,
     locations: k.host
       ? resolveLocations(k.root, k.home)

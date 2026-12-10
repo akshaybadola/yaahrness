@@ -951,6 +951,9 @@ export default {
        */
       running: (session: string) => runs.has(session),
 
+      /** Turns running now (managed mode's busy report). */
+      busy: () => [...runs.keys()].map((s) => `turn running in "${k.log.open(s)?.title || s}"`),
+
       /**
        * Start a run in the background.
        *

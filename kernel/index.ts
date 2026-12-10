@@ -21,6 +21,7 @@ import { loadPlugins } from './plugins.ts'
 import { getPath } from './settings.ts'
 import { envString, optionsOf, withShell } from './options.ts'
 import { coreRoutes } from './routes.ts'
+import { isManaged, managedRefusal } from './managed.ts'
 import { compileRoute, newRecord } from './router.ts'
 import { Capabilities, declared } from './caps.ts'
 import { secretRefusal } from './secrets.ts'
@@ -246,6 +247,11 @@ export class Kernel {
     for (const r of coreRoutes(this) as Route[]) {
       this.routes.push(r)
     }
+  }
+
+  /** Managed mode (docs/MULTIUSER.md): set only by the config file the gateway generates. */
+  get managed(): boolean {
+    return isManaged(this.config)
   }
 
   /** Recover interrupted sessions, start event dispatch and load the plugins. */
@@ -1055,6 +1061,12 @@ export class Kernel {
           const denied = this.authenticate(req, u, auth)
           if (denied) {
             return fail(res, 403, denied)
+          }
+        }
+        if (r.plugin === 'kernel' && this.managed) {
+          const off = managedRefusal(r.method, r.pattern)
+          if (off) {
+            return fail(res, 403, off)
           }
         }
         const params: Record<string, string> = {}

@@ -191,6 +191,8 @@ export class Tools {
   policies: OwnedPolicy[] = []
   /** `${session}:${callId}` -> waiting approval */
   readonly pending = new Map<string, Pending>()
+  /** `${session}:${callId}` -> a tool running now (managed mode's busy report) */
+  readonly running = new Map<string, { session: string; name: string; since: number }>()
 
   /**
    * @param kernel  the owning kernel (used for the session store, blobs and events)
@@ -533,6 +535,8 @@ export class Tools {
     }
     // the tool's plugin may now read and write this session (kernel.sessionAccess)
     k.markInvoked(spec.owner, sessionId)
+    const runKey = `${sessionId}:${call.id}`
+    this.running.set(runKey, { session: sessionId, name: call.name, since: Date.now() })
     try {
       const out = (await spec.run(args ?? {}, ctx)) || {}
       return finish(typeof out === 'string' ? { content: out } : out)
@@ -543,6 +547,7 @@ export class Tools {
           : { isError: true, content: toolFailure(e, spec) },
       )
     } finally {
+      this.running.delete(runKey)
       if (timer) {
         clearTimeout(timer)
       }

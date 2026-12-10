@@ -463,6 +463,16 @@ export const KERNEL_FILE_OPTIONS: Field[] = [
     help: 'Let the plugin egress proxy reach private addresses (tests only).',
   },
   {
+    key: 'managed',
+    label: 'Managed mode',
+    type: 'boolean',
+    default: false,
+    handEdit: true,
+    section: 'Security',
+    group: 'Multi-user',
+    help: 'A kernel run for one user behind the login gateway (docs/MULTIUSER.md): settings, logs, folder approvals and plugin grants are read-only or off, and options that raise plugin privileges are refused. Set by the config the gateway generates.',
+  },
+  {
     key: 'plugins.hostPermissions',
     label: 'Node permission model for plugin hosts',
     type: 'boolean',

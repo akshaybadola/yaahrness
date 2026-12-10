@@ -121,6 +121,8 @@ export interface SandboxService {
   pty?(session: string, o: PtyOptions): Promise<SandboxTerm>
   /** in-process only (not in `serviceMethods`): the host folder of a bind workspace, if any */
   hostDir?(session: string): string | null
+  /** what it is doing now (open terminals, running commands); see AgentService.busy */
+  busy?(): Awaitable<string[]>
 }
 
 // ---------------------------------------------------------------- egress
@@ -285,6 +287,12 @@ export interface AgentService {
   settings(session: string, patch?: AgentSettings): Awaitable<AgentSettings>
   queued(session: string): Awaitable<number>
   stop(session: string): Awaitable<unknown>
+  /**
+   * What it is doing now, one line each (turns running). Any service may have it: a managed
+   * kernel's `GET /managed/busy` collects them, and the gateway does not stop the kernel while
+   * one is non-empty. Through a plugin host, list it in `serviceMethods` only when implemented.
+   */
+  busy?(): Awaitable<string[]>
 }
 
 // ---------------------------------------------------------------- scheduler
@@ -301,6 +309,8 @@ export interface SchedulerService {
   create(req: Record<string, unknown>): Promise<{ job: unknown; warnings: string[] }>
   list(session?: string): Awaitable<unknown[]>
   cancel(id: string): Awaitable<void>
+  /** jobs running now; see AgentService.busy */
+  busy?(): Awaitable<string[]>
 }
 
 // ---------------------------------------------------------------- the registry

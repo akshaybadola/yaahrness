@@ -1483,31 +1483,34 @@ function ConfigTab({
             )}
           </div>
         )}
-        <div className="row end gap settings-save">
-          {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
-          <button
-            type="button"
-            className="ghost"
-            disabled={!changes}
-            onClick={() => {
-              setDraft({})
-              setEdits({})
-              setErrs({})
-              setLoc({})
-              setSpDraft(undefined)
-            }}
-          >
-            Discard
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!data.writable || !changes}
-            onClick={save}
-          >
-            Save
-          </button>
-        </div>
+        {/* managed mode: the operator's settings, shown read-only (no Save) */}
+        {!data.managed && (
+          <div className="row end gap settings-save">
+            {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
+            <button
+              type="button"
+              className="ghost"
+              disabled={!changes}
+              onClick={() => {
+                setDraft({})
+                setEdits({})
+                setErrs({})
+                setLoc({})
+                setSpDraft(undefined)
+              }}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!data.writable || !changes}
+              onClick={save}
+            >
+              Save
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1596,8 +1599,15 @@ export default function ConfigEditor({
           </button>
         </div>
         {error && <div className="status bad">{error}</div>}
-        {data && !data.writable && (
-          <div className="status bad">Read-only: this server has no config file to write.</div>
+        {data?.managed ? (
+          <div className="status warnbox managed-note">
+            Managed by the operator: settings are read-only here.
+          </div>
+        ) : (
+          data &&
+          !data.writable && (
+            <div className="status bad">Read-only: this server has no config file to write.</div>
+          )
         )}
         {data?.pluginsFromEnv && (
           <div className="status bad">

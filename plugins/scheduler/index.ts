@@ -534,10 +534,23 @@ export default {
 
     // ---------------------------------------------------------------- running a job
 
+    /** Jobs whose action is running now: id -> name (managed mode's busy report). */
+    const firing = new Map<string, string>()
+
+    /** Run a job's action now, remembered as running until it ends. */
+    async function fire(j: Job, run: Run, info: Parameters<typeof fireNow>[2]) {
+      firing.set(j.id, `${j.spec} (${j.action?.type ?? 'job'})`)
+      try {
+        return await fireNow(j, run, info)
+      } finally {
+        firing.delete(j.id)
+      }
+    }
+
     /**
      * Run a job's action now.
      */
-    async function fire(
+    async function fireNow(
       j: Job,
       run: Run,
       info: {
@@ -1022,6 +1035,8 @@ export default {
         actions.set(name, { describe, run })
         return () => actions.delete(name)
       },
+      /** Jobs running now (managed mode's busy report). */
+      busy: () => [...firing.values()].map((n) => `job ${n} running`),
       /** Plugin actions that are registered: [{name, describe}]. */
       actions: () => [...actions].map(([name, a]) => ({ name, describe: a.describe })),
       /** Create a job as the user would (same checks) → Promise<{job, warnings}>. */
