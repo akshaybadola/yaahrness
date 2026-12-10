@@ -279,6 +279,15 @@ export const KERNEL_ENV: Field[] = [
     help: 'Extra Host header values accepted besides localhost (host:port each), e.g. when reached through a proxy or another name.',
   },
   {
+    key: 'HARNESS_SOCKET',
+    label: 'Unix socket',
+    shellOnly: true,
+    type: 'string',
+    section: 'Server',
+    placeholder: '/run/user/1000/harness/alice.sock',
+    help: 'Shell only (or serve.ts --socket <path>): listen on this unix socket (mode 0600) instead of TCP, for the multi-user gateway. PORT and HOST are then not used.',
+  },
+  {
     key: 'HARNESS_PLUGINS',
     label: 'Enabled plugins (shell)',
     shellOnly: true,

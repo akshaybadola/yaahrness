@@ -318,7 +318,8 @@ hosts must move under bwrap before the gateway is exposed (open gaps).
       holding it, or the config file, whatever the roots allow (a root `~` used to hand the model
       `api-token` and every API key, read-only); folders inside the data dir cannot be listed.
 - [ ] API on a Unix socket (0600, `$XDG_RUNTIME_DIR`) with a TCP shim for the browser, so other
-      local users cannot even reach `/hello`.
+      local users cannot even reach `/hello`. The socket exists (`serve.ts --socket`,
+      `HARNESS_SOCKET`; no TCP port then); the shim is the multi-user gateway (docs/MULTIUSER.md).
 - [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated
       (UI token above): today they share the page's origin and would hold it too.
 - [x] Session scoping for `log.*`, `events.emit`, `tools.dispatch`, `context.collect`,

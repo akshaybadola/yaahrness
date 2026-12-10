@@ -98,7 +98,8 @@ in-process with full kernel privileges; default `["plugins"]`, the harness's own
 `auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`, `python` (mount a Python plugin's import folders, default on); `docs/SECURITY.md`). Node plugins outside the trusted folders run in
 their own plugin host; process plugins run as their own process.
 Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `HARNESS_PLUGINS=a,b,c` (overrides
-`enabled`). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
+`enabled`), `HARNESS_SOCKET` (or `node kernel/serve.ts --socket <path>`: a 0600 unix socket instead of TCP, for the
+multi-user gateway in `docs/MULTIUSER.md`; with `managed: true` in the config a kernel serves one user behind it). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
 `SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*` (see `plugins/llm/README.md`).
 
 ## Security model
