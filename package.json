@@ -11,6 +11,7 @@
     "test": "REPO=$PWD node --test tests/*.test.mjs",
     "start": "node kernel/serve.ts",
     "login": "node scripts/login-url.mjs",
+    "gateway": "node gateway/cli.ts",
     "config:yaml": "node scripts/config-migrate.mjs",
     "sandbox:check": "bash scripts/sandbox-check.sh",
     "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs",

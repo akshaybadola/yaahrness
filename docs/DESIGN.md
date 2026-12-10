@@ -97,6 +97,21 @@ The kernel is 3,333 lines of Node in `kernel/`. It does five things and nothing 
 
 On start the kernel recovers interrupted sessions: every `tool_call` left without a result gets an `interrupted` `tool_result`.
 
+## Gateway (multi-user)
+
+`gateway/` (docs/MULTIUSER.md) sits in front of one managed kernel per user; it never runs plugins.
+
+| File | Lines | What it does |
+|---|---|---|
+| `home.ts` | 140 | The gateway folder (gateway.yaml, users.json, profiles.yaml, users/, run/), settings with defaults, 0600 atomic writes |
+| `users.ts` | 170 | Users and operator-issued keys (scrypt, per-user salt), rotate, disable, verify in one scrypt |
+| `limiter.ts` | 70 | Sign-in backoff per address and per user |
+| `sessions.ts` | 110 | Server-side sessions behind the `__Host-hgw_session` cookie |
+| `kernels.ts` | 460 | Each user's kernel: generated config, spawn on a unix socket with a clean environment, readiness, idle stop via `/api/managed/busy`, crash backoff |
+| `proxy.ts` | 160 | HTTP and SSE to a kernel's socket: token injected, browser credentials and the kernel's Set-Cookie dropped |
+| `server.ts` | 400 | `/_gw/` login, logout and me; Host, cross-site, Origin and CSRF checks; the proxy; the admin socket |
+| `cli.ts` | 240 | `npm run gateway -- init, serve, user …, profiles, kernels, kernel stop, logout, logs` |
+
 ## Plugins and dependencies
 
 A plugin is a folder with `plugin.json` and an entry point. The kernel never imports a plugin's internals. Two runtimes:
@@ -258,6 +273,7 @@ Done so far (open work, priorities and open questions are in `PLAN.md`):
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-10 | Security | The multi-user gateway core (gateway/, docs/MULTIUSER.md phase 2): users with operator-issued keys (`hgw_<name>_<secret>`, scrypt hash with a per-user salt, one scrypt per attempt even for unknown names), sign-in at `/_gw/login` with per-address and per-user backoff, server-side sessions in a `__Host-` Secure/HttpOnly/SameSite=Strict cookie (ended by logout, idle or age, key rotation, disable), the HTTP+SSE proxy to each user's managed kernel on its unix socket (token injected; browser cookies, tokens and forwarding headers dropped; kernel Set-Cookie dropped; Host, cross-site, Origin and `x-harness-request` checked first), kernels started on demand with a clean environment, idle stop through `GET /api/managed/busy`, crash restart with backoff (503 Retry-After), and `npm run gateway` (init, serve, user add/list/rotate/disable/enable/profile/remove, profiles, kernels, kernel stop, logout, logs; an admin socket for the live commands). The gateway pages use `Referrer-Policy: same-origin`: with `no-referrer` browsers send `Origin: null` on the login form. Tests: tests/gateway.test.mjs (end to end with real kernels); checked in Chrome. |
 | 2026-12-10 | Sandbox | sandbox-podman uses the `slots` service when present (multi-user phase 1): a container starts only with a slot (`acquire('sandbox', session, {label: chat title})` before `podman run`), given back on every stop (idle, release and archive, reset, destroy, Restart sandbox, kernel stop, a failed start; all go through `killContainer`). A refused start fails with `Sandbox not started: sandbox in use by chat "‹title›" (N at a time)` (409; the holder named by its current title) and logs `sandbox-podman.busy` `{scope, limit, holders}` in the chat, drawn by a `ui.renderer` card with **Stop that sandbox** (`POST /api/sandbox-podman/sessions/:id/release`, the existing release: files kept) and **Open chat**. New hand-edit setting `tenant`: containers get `chatsbx.user=<name>` (validated; `cleanupStale` stays pid-based). Engine `busy()`: commands running and terminals open. Tests: tests/sandbox-slots.test.mjs; checked in a browser (two chats, the second refused, Stop that sandbox). |
 | 2026-12-10 | Plugins | New service contract `slots` (`SlotsService` in sdk/services.ts: `acquire(kind, holder, {label})` → `{ok, lease}` or `{ok: false, busy: [{holder, label}], limit, scope}`, `release`, `list`) and the `slots` plugin (on by default): local limits per kind (`limits.sandbox`, under Settings → Sandbox, applied live), none unless set; a holder that holds a slot gets the same lease back. Multi-user phase 1 (docs/MULTIUSER.md). Tests: tests/slots.test.mjs. |
 | 2026-12-10 | Server | `serve.ts --socket <path>` (or shell-only `HARNESS_SOCKET`): the API and UI on a unix socket, mode 0600 (umask while binding, then chmod), with no TCP port, removed on SIGINT/SIGTERM: how the multi-user gateway reaches each user's kernel. A stale socket is replaced; a live one (a server answers) or a file that is not a socket stops the server instead of being taken over. Tests: tests/socket.test.mjs. |

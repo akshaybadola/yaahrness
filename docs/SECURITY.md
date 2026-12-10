@@ -288,6 +288,16 @@ something off: tool calls in flight, and the optional `busy()` of each service (
 scheduler jobs running, sandbox commands and open terminals). A service that throws or takes over
 2 s counts as busy.
 
+The gateway in front (gateway/, docs/MULTIUSER.md) is the only thing the network reaches. Users
+sign in with an operator-issued key (only its scrypt hash is stored; per-address and per-user
+backoff); the browser holds a `__Host-` Secure, HttpOnly, SameSite=Strict cookie naming a
+server-side session, never a kernel token. The gateway refuses another Host, cross-site requests
+and a foreign Origin, and asks `x-harness-request: 1` of unsafe methods; it then talks to the
+user's kernel over its 0600 unix socket with that kernel's token, dropping the browser's Cookie,
+tokens and forwarding headers, and the kernel's Set-Cookie. Kernels start with a clean
+environment, so nothing from the operator's shell (API keys) reaches them. Until phase 6 it
+listens on 127.0.0.1 without TLS.
+
 Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
 the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin

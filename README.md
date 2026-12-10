@@ -78,6 +78,16 @@ State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log —
 Deleting a chat deletes its log and workspace; archiving keeps both (the container is stopped).
 Old browser-stored chats are offered for import on first load.
 
+### Several users (gateway)
+
+For family and friends on one machine, a gateway signs users in and runs one kernel per user, in
+managed mode (docs/MULTIUSER.md; phases 1 and 2 are built, not for the internet before phase 6):
+
+```bash
+npm run gateway -- init && npm run gateway -- user add alice --profile chat   # prints alice's key
+npm run gateway -- serve                                                    # http://localhost:8443
+```
+
 ## Configuration
 One file holds everything: `harness.config.yaml` (mode 0600: it holds API keys; the server tightens it at start).
 `harness.config.example.yaml` lists every option with its help, default and shell variable; copy what you need.

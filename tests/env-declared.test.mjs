@@ -52,7 +52,9 @@ function used() {
     /\$\{([A-Z][A-Z0-9_]{2,}):-/g, // shell ${NAME:-default}
   ]
   const found = new Map()
-  for (const f of sources(['kernel', 'plugins', 'bin', 'scripts'].map((d) => path.join(REPO, d)))) {
+  for (const f of sources(
+    ['kernel', 'plugins', 'bin', 'scripts', 'gateway'].map((d) => path.join(REPO, d)),
+  )) {
     const text = fs.readFileSync(f, 'utf8')
     for (const re of res) {
       for (const m of text.matchAll(re)) {

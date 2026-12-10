@@ -22,6 +22,6 @@
     "useUnknownInCatchVariables": true,
     "skipLibCheck": true
   },
-  "include": ["sdk/**/*.ts", "kernel/**/*.ts", "plugins/**/*.ts", "examples/plugins/**/*.ts", "tests/fixtures/**/*.ts", "vite.config.ts"],
+  "include": ["sdk/**/*.ts", "kernel/**/*.ts", "plugins/**/*.ts", "examples/plugins/**/*.ts", "tests/fixtures/**/*.ts", "vite.config.ts", "gateway/**/*.ts"],
   "exclude": ["node_modules", "plugins/ui-web/web/**", "plugins/*/ui/**", "examples/plugins/*/ui/**", "sdk/ui.ts"]
 }
