@@ -390,6 +390,10 @@
 #       readOnly: true
 #       # tmpfs mount (podman --tmpfs syntax); empty disables it. (shell: SANDBOX_TMPFS)
 #       tmpfs: /tmp:rw,size=256m
+#       # Set by the multi-user gateway's generated config: containers get the label
+#       # chatsbx.user=<name> (lower-case letters, digits, - and _), so the operator can list one
+#       # user's containers. Empty: no label. e.g. alice. (edit by hand only)
+#       tenant: ""
 #       # One argument per row, e.g. --device=/dev/fuse e.g. --security-opt=no-new-privileges.
 #       # (shell: SANDBOX_RUN_ARGS; edit by hand only)
 #       runArgs: []

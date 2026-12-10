@@ -22,6 +22,8 @@ sandbox.restartAll?()             // kill every running container, keep files; t
 sandbox.fork(from, to)            // copy a session's files (on session fork)
 sandbox.spawn?(session, argv, {env?, cwd?})     // long-lived process with pipes (optional)
                                   → { stdin, stdout, stderr, kill(), exited: Promise<code> }
+sandbox.busy?()                   → ['command running in s1', …]   // what would be cut off now (optional;
+                                  // a managed kernel's GET /managed/busy)
 ```
 ```js
 sandbox.pty?(session, {argv, cols, rows, env?, cwd?})   // interactive terminal (only with console: 'pty')
@@ -64,6 +66,8 @@ a VM, or a restricted file/command API fit the same contract. A restricted API o
 anything that can run python/node can shell out.
 
 ## `sandbox-podman` specifics
+- With the `slots` service (plugins/slots) a container starts only with a slot (`acquire('sandbox', session)`), given back whenever it stops; a refused start
+  fails with status 409 and a message naming the chat holding the slot. `tenant` (multi-user generated config) adds `--label=chatsbx.user=<name>`.
 - One rootless container per session, `podman run -d --rm --entrypoint= --label=chatsbx.owner=<kernel pid> … tini -- sleep infinity`, commands via `podman exec`.
   Files are written and read with `podman exec -i … sh -c 'cat > "$1"'` and `podman exec … cat` (with a `realpath` check that the file is inside the workdir);
   changed files are listed with `find -printf` (GNU find; without it `files` is `[]`, `SANDBOX_TRACK_FILES=0` turns it off).

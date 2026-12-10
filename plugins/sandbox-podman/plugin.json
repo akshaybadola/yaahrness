@@ -35,7 +35,8 @@
     }
   },
   "optional": {
-    "egress": "^1.0.0"
+    "egress": "^1.0.0",
+    "slots": "^1.0.0"
   },
   "settings": {
     "section": "Sandbox",
@@ -383,6 +384,16 @@
         "label": "tmpfs"
       },
       {
+        "key": "tenant",
+        "group": "Podman",
+        "handEdit": true,
+        "type": "string",
+        "label": "User label (multi-user)",
+        "apply": "sandbox",
+        "help": "Set by the multi-user gateway's generated config: containers get the label chatsbx.user=<name> (lower-case letters, digits, - and _), so the operator can list one user's containers. Empty: no label.",
+        "placeholder": "alice"
+      },
+      {
         "key": "runArgs",
         "group": "Podman",
         "handEdit": true,
@@ -462,6 +473,9 @@
     "events": {
       "user": [
         "sandbox-podman.mounts"
+      ],
+      "append": [
+        "sandbox-podman.busy"
       ]
     },
     "sessions": [
@@ -471,6 +485,10 @@
     "http": {
       "routes": true
     },
-    "context": true
+    "context": true,
+    "contribute": [
+      "ui.renderer"
+    ],
+    "assets": true
   }
 }

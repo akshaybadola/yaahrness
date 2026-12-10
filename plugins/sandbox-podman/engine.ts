@@ -38,6 +38,7 @@ import type {
   SandboxService,
   SandboxTerm,
   SpawnOptions,
+  SlotsService,
 } from '../../sdk/services.ts'
 import { applyFirewall, proxyAddrFromHosts } from './firewall.ts'
 
@@ -73,6 +74,40 @@ const SKIP_DIRS = ['node_modules', '__pycache__', '.cache', '.npm', '.git', '.lo
 const SESSION_RE = /^[A-Za-z0-9_-]{1,64}$/
 /** Container label holding the pid of the kernel that created it. */
 const OWNER_LABEL = 'chatsbx.owner'
+/** The multi-user gateway's name for this kernel's user, on every container (docs/MULTIUSER.md). */
+const USER_LABEL = 'chatsbx.user'
+/** A user name safe for a podman label value. */
+const USER_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** Thrown when no sandbox slot is free (status 409; the message names who holds them). */
+export class SandboxBusyError extends Error {
+  readonly status = 409
+  readonly code = 'SANDBOX_BUSY'
+  readonly refusal: SlotRefusal
+  /** The refusal from the slots service, turned into a message for the tool result. */
+  constructor(refusal: SlotRefusal) {
+    super(busyMessage(refusal))
+    this.refusal = refusal
+  }
+}
+
+/** What `slots.acquire` answers when no slot is free. */
+export type SlotRefusal = Extract<Awaited<ReturnType<SlotsService['acquire']>>, { ok: false }>
+
+/**
+ * The tool result text for a refused sandbox start: who holds the slots (in this user's kernel)
+ * or that the machine is full.
+ */
+export function busyMessage(r: SlotRefusal): string {
+  if (r.scope === 'machine') {
+    return `Sandbox not started: the machine's ${r.limit} sandboxes are all in use. Try again later.`
+  }
+  const who = r.busy.map((b) => `chat "${b.label || b.holder}"`).join(', ')
+  return (
+    `Sandbox not started: sandbox in use by ${who} (${r.limit} at a time). ` +
+    'Stop that sandbox (the button in this chat), or wait until it is idle.'
+  )
+}
 /** Script run inside the container to read one file under the workdir (exit 3 = escape, 4 = missing, 5 = too big). */
 const READ_SH =
   'w=$(realpath -e -- "$2") || exit 4; p=$(realpath -e -- "$1") || exit 4; ' +
@@ -202,6 +237,8 @@ export interface EngineConfig {
   mountDir: string
   mountLabel: string
   pty: boolean
+  /** the multi-user gateway's name for this user: containers get the label chatsbx.user */
+  tenant: string
 }
 
 /**
@@ -247,6 +284,7 @@ export function configFrom(
     mountDir: env.SANDBOX_MOUNT_DIR || '/data', // where read-only data folders appear
     mountLabel: env.SANDBOX_MOUNT_LABEL || 'disable', // SELinux with data mounts: disable | keep
     pty: (env.SANDBOX_PTY ?? '1') !== '0', // terminals through node-pty when it is installed
+    tenant: '', // config only (the gateway's generated config): label chatsbx.user=<name>
     ...rest,
   } as EngineConfig
   if (maxDirMB !== undefined) {
@@ -306,6 +344,12 @@ export interface EngineDeps {
   log?: { debug?(msg: string, f?: object): void; info?(msg: string, f?: object): void } | undefined
   mountsFor?: ((session: string) => Promise<EngineMount[]> | EngineMount[]) | undefined
   loadPty?: () => Promise<unknown>
+  /** limits on running sandboxes (plugins/slots); none: no limit */
+  slots?: SlotsService | null | undefined
+  /** the label of a session's slot (its chat title) */
+  slotLabel?: ((session: string) => string | undefined) | undefined
+  /** a start was refused for want of a slot (sandbox-podman logs it into the chat) */
+  onBusy?: ((session: string, refusal: SlotRefusal) => void) | undefined
 }
 
 /** What a podman run returned: stdout (text and bytes), stderr. */
@@ -359,7 +403,7 @@ function envArgs(env: Record<string, unknown> | undefined): string[] {
  */
 export function createEngine(
   cfg: EngineConfig,
-  { egress, log, mountsFor, loadPty = defaultLoadPty }: EngineDeps = {},
+  { egress, log, mountsFor, loadPty = defaultLoadPty, slots, slotLabel, onBusy }: EngineDeps = {},
 ): Engine {
   const debug = log?.debug || (() => {})
   // node-pty is an optional dependency (npm run pty:install, never vendored): without it the
@@ -490,6 +534,67 @@ export function createEngine(
   const exclusive = new Map<string, Promise<unknown>>() // per-session lock (exec, file I/O)
   const busy = new Set<string>()
   const ptys = new Map<string, Set<EngineTerm>>() // session -> open terminals (an open terminal is not idle)
+  const leases = new Map<string, string>() // session -> its slot (while its container runs)
+
+  /**
+   * Take a sandbox slot for the session before its container starts (no slots service: no
+   * limit). The same session gets its own slot back.
+   *
+   * @throws {SandboxBusyError} when none is free
+   */
+  async function takeSlot(session: string) {
+    if (!slots) {
+      return
+    }
+    let label: string | undefined
+    try {
+      label = slotLabel?.(session)
+    } catch {
+      label = undefined // ignore: the label is only for the busy message
+    }
+    const got = await slots.acquire('sandbox', session, { label: label || session })
+    if (got.ok) {
+      leases.set(session, got.lease)
+      return
+    }
+    // holders in this kernel are chats: name them by their title now (renamed since they started)
+    const r: SlotRefusal =
+      got.scope === 'user'
+        ? {
+            ...got,
+            busy: got.busy.map((b) => ({ ...b, label: titleNow(b.holder) || b.label || b.holder })),
+          }
+        : got
+    try {
+      onBusy?.(session, r)
+    } catch (e) {
+      log?.info?.(`sandbox busy notice failed: ${(e as Error).message}`)
+    }
+    throw new SandboxBusyError(r)
+  }
+
+  /** A session's title now, from the plugin (undefined when unknown). */
+  function titleNow(session: string): string | undefined {
+    try {
+      return slotLabel?.(session)
+    } catch {
+      return undefined // ignore: the stored label is used
+    }
+  }
+
+  /** Give the session's slot back (its container stopped, or never started). */
+  async function giveSlot(session: string) {
+    const lease = leases.get(session)
+    if (!lease || !slots) {
+      return
+    }
+    leases.delete(session)
+    try {
+      await slots.release(lease)
+    } catch (e) {
+      log?.info?.(`releasing the sandbox slot of ${session} failed: ${(e as Error).message}`)
+    }
+  }
 
   /**
    * Run `fn` holding the session's lock (exec and file operations do not interleave).
@@ -703,55 +808,75 @@ export function createEngine(
         log?.info?.(`restarting the sandbox of ${session}: data folders changed`)
         await killContainer(session)
       }
-      const network = await networkFor()
-      const args = [
-        'run',
-        '-d',
-        '--rm',
-        `--name=${name}`,
-        '--pull=never',
-        `--network=${network.net}`,
-        `--label=${OWNER_LABEL}=${process.pid}`, // lets cleanupStale tell our containers from another kernel's
-        '--entrypoint=', // ignore the image's ENTRYPOINT (CUDA/ML images wrap or break our command)
-        ...(cfg.readOnly ? ['--read-only'] : []),
-        ...(cfg.tmpfs ? [`--tmpfs=${cfg.tmpfs}`] : []),
-        '--cap-drop=ALL',
-        '--security-opt=no-new-privileges',
-        `--pids-limit=${cfg.pids}`,
-        `--memory=${cfg.memory}`,
-        `--memory-swap=${cfg.memory}`,
-        `--cpus=${cfg.cpus}`,
-        '--ulimit=fsize=1073741824',
-        '--ulimit=nofile=1024',
-        ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
-        ...(cfg.user ? [`--user=${cfg.user}`] : []),
-        ...(cfg.init === 'podman' ? ['--init'] : []),
-        ...(await workspaceArgs(session)),
-        ...mounts.map((m) => `--volume=${m.host}:${cfg.mountDir}/${m.as}:ro`),
-        ...(mounts.length && cfg.mountLabel === 'disable' ? ['--security-opt=label=disable'] : []),
-        `--workdir=${cfg.workdir}`,
-        ...(cfg.envFile ? [`--env-file=${cfg.envFile}`] : []),
-        ...envArgs(cfg.env),
-        ...network.env,
-        ...cfg.runArgs,
-        cfg.image,
-        ...(cfg.init === 'tini' ? ['tini', '--'] : []),
-        'sleep',
-        'infinity',
-      ]
-      const r = await podmanOnce(args, 60_000)
-      if (r.code !== 0) {
-        throw new Error(`Could not start the sandbox container: ${r.out.trim().split('\n').pop()}`)
+      await takeSlot(session)
+      try {
+        return await startContainer(session, name, mounts, key)
+      } catch (e) {
+        await giveSlot(session)
+        throw e
       }
-      await verifyRunning(name)
-      if (network.proxy) {
-        await lockdown(name, network.proxy)
-      }
-      mountKeys.set(session, key)
-      return { started: true }
     })().finally(() => starting.delete(session))
     starting.set(session, p)
     return p
+  }
+
+  /**
+   * `podman run` the session's container (a slot is held), then check it and lock its network.
+   */
+  async function startContainer(
+    session: string,
+    name: string,
+    mounts: EngineMount[],
+    key: string,
+  ): Promise<{ started: boolean }> {
+    const network = await networkFor()
+    const user = cfg.tenant && USER_RE.test(cfg.tenant) ? cfg.tenant : ''
+    const args = [
+      'run',
+      '-d',
+      '--rm',
+      `--name=${name}`,
+      '--pull=never',
+      `--network=${network.net}`,
+      `--label=${OWNER_LABEL}=${process.pid}`, // lets cleanupStale tell our containers from another kernel's
+      ...(user ? [`--label=${USER_LABEL}=${user}`] : []), // the operator lists one user's containers
+      '--entrypoint=', // ignore the image's ENTRYPOINT (CUDA/ML images wrap or break our command)
+      ...(cfg.readOnly ? ['--read-only'] : []),
+      ...(cfg.tmpfs ? [`--tmpfs=${cfg.tmpfs}`] : []),
+      '--cap-drop=ALL',
+      '--security-opt=no-new-privileges',
+      `--pids-limit=${cfg.pids}`,
+      `--memory=${cfg.memory}`,
+      `--memory-swap=${cfg.memory}`,
+      `--cpus=${cfg.cpus}`,
+      '--ulimit=fsize=1073741824',
+      '--ulimit=nofile=1024',
+      ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
+      ...(cfg.user ? [`--user=${cfg.user}`] : []),
+      ...(cfg.init === 'podman' ? ['--init'] : []),
+      ...(await workspaceArgs(session)),
+      ...mounts.map((m) => `--volume=${m.host}:${cfg.mountDir}/${m.as}:ro`),
+      ...(mounts.length && cfg.mountLabel === 'disable' ? ['--security-opt=label=disable'] : []),
+      `--workdir=${cfg.workdir}`,
+      ...(cfg.envFile ? [`--env-file=${cfg.envFile}`] : []),
+      ...envArgs(cfg.env),
+      ...network.env,
+      ...cfg.runArgs,
+      cfg.image,
+      ...(cfg.init === 'tini' ? ['tini', '--'] : []),
+      'sleep',
+      'infinity',
+    ]
+    const r = await podmanOnce(args, 60_000)
+    if (r.code !== 0) {
+      throw new Error(`Could not start the sandbox container: ${r.out.trim().split('\n').pop()}`)
+    }
+    await verifyRunning(name)
+    if (network.proxy) {
+      await lockdown(name, network.proxy)
+    }
+    mountKeys.set(session, key)
+    return { started: true }
   }
 
   /**
@@ -762,6 +887,7 @@ export function createEngine(
     mountKeys.delete(session)
     await podmanOnce(['kill', '--signal=KILL', name], 10_000)
     await podmanOnce(['rm', '-f', name], 10_000)
+    await giveSlot(session) // every stop comes through here: idle, release, destroy, restart, stop
   }
 
   /**
