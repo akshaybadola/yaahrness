@@ -15,7 +15,9 @@ and try it.
 - [ ] A login gateway with one kernel per user: `docs/MULTIUSER.md` (decisions, design, phases).
       Phases 1–3 built (managed mode, the socket, slots, the gateway core, generated configs with
       tenancy, slot caps, egress ports, systemd-run limits). Phase 4 next: shares for s2cache and
-      llama.cpp.
+      llama.cpp. Phase 5 adds named llm providers, My keys, and bring-your-own endpoints
+      (OpenAI-compatible URLs and a user's own s2cache, reached only through gateway endpoint
+      shares that accept public `https` addresses).
 
 ### Scheduler follow-ups
 - [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has
