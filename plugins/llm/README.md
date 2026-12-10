@@ -6,10 +6,10 @@ Chat-completion provider access (Azure OpenAI, OpenAI, Claude on Azure, Google G
 |---|---|---|
 | provides (service) | `llm` | `stream({provider, model, effort, temperature, messages, tools, signal, onRetry?})` → async iterator of `{content, reasoning}` deltas, then one final `{toolCalls:[{id,name,arguments}], thinkingBlocks, usage}`. `messages`/`tools` are OpenAI-style; assistant messages may carry `thinking_blocks`. Throws on upstream errors; aborting `signal` cancels the request. `status()` → provider readiness |
 | uses (service) | – | |
-| route | `GET /api/llm/config` | auth none. `{azure:{ok,missing,endpoint,model,models}, openai:{…}, gemini:{…}}`; never returns keys |
+| route | `GET /api/llm/config` | auth none. `{azure:{ok,missing,endpoint,model,models}, openai:{…}, gemini:{…}, anthropic:{…}, <instance id>:{…, label, api}}`; never returns keys |
 | tools / policies / context | – | |
 | events | – | subscribes to and logs nothing; the agent loop writes the `assistant` events |
-| config (shell variable) | `AZURE_API_ENDPOINT AZURE_API_KEY AZURE_API_VERSION AZURE_API_MODEL AZURE_API_MODELS` `OPENAI_API_ENDPOINT OPENAI_API_KEY OPENAI_API_MODEL OPENAI_API_MODELS` `AZURE_ANTHROPIC_MODELS AZURE_ANTHROPIC_ENDPOINT AZURE_ANTHROPIC_MAX_TOKENS` `GEMINI_API_KEY GEMINI_API_MODEL GEMINI_API_MODELS GEMINI_API_ENDPOINT GEMINI_INCLUDE_THOUGHTS GEMINI_MAX_OUTPUT_TOKENS` | in the config file at `plugins.config.llm.providers`: `azure` `{endpoint, key, version, model, models, style, responsesModels, reasoningSummary, maxOutputTokens, anthropic: {endpoint, models, maxTokens, version, thinkingDisplay, cache, cacheTtl}}`, `openai` (same, no `version`/`anthropic`), `gemini` `{key, model, models, endpoint, includeThoughts, maxOutputTokens}`; each variable named here overrides its value from the shell (`AZURE_API_KEY` → `providers.azure.key`); they are `settings.fields` with `env`, all shown under Settings → Config → Provider (with the timeouts and retries below in group Advanced). Read through `k.env(name)` (`configure()` in provider.ts). `HTTPS_PROXY` stays a process variable (`settings.env`; `env:` in the config file, or the shell) |
+| config (shell variable) | `AZURE_API_ENDPOINT AZURE_API_KEY AZURE_API_VERSION AZURE_API_MODEL AZURE_API_MODELS` `OPENAI_API_ENDPOINT OPENAI_API_KEY OPENAI_API_MODEL OPENAI_API_MODELS` `AZURE_ANTHROPIC_MODELS AZURE_ANTHROPIC_ENDPOINT AZURE_ANTHROPIC_MAX_TOKENS` `GEMINI_API_KEY GEMINI_API_MODEL GEMINI_API_MODELS GEMINI_API_ENDPOINT GEMINI_INCLUDE_THOUGHTS GEMINI_MAX_OUTPUT_TOKENS` `ANTHROPIC_API_KEY ANTHROPIC_API_MODEL ANTHROPIC_API_MODELS ANTHROPIC_API_ENDPOINT ANTHROPIC_MAX_TOKENS ANTHROPIC_VERSION ANTHROPIC_THINKING_DISPLAY ANTHROPIC_CACHE ANTHROPIC_CACHE_TTL` | in the config file at `plugins.config.llm.providers`: `azure` `{endpoint, key, version, model, models, style, responsesModels, reasoningSummary, maxOutputTokens, anthropic: {endpoint, models, maxTokens, version, thinkingDisplay, cache, cacheTtl}}`, `openai` (same, no `version`/`anthropic`), `gemini` `{key, model, models, endpoint, includeThoughts, maxOutputTokens}`, `anthropic` `{key, model, models, endpoint, maxTokens, version, thinkingDisplay, cache, cacheTtl}` (native Messages API, `x-api-key`; endpoint default `https://api.anthropic.com`); named providers in `plugins.config.llm.instances` (below); each variable named here overrides its value from the shell (`AZURE_API_KEY` → `providers.azure.key`); they are `settings.fields` with `env`, all shown under Settings → Config → Provider (with the timeouts and retries below in group Advanced). Read through `k.env(name)` (`configure()` in provider.ts). `HTTPS_PROXY` stays a process variable (`settings.env`; `env:` in the config file, or the shell) |
 | files | – | |
 
 Behind the multi-user gateway (docs/MULTIUSER.md) a profile with `shares: [llama]` has the gateway write
@@ -29,6 +29,23 @@ for await (const d of llm.stream({ provider: "azure", messages: [{ role: "user",
 ```
 GET /api/llm/config  ->  {"azure":{"ok":true,"model":"gpt-x","models":["gpt-x"]}, "openai":{"ok":false,"missing":["OPENAI_API_KEY"]}}
 ```
+
+## Named providers and native Anthropic
+
+`providers.openai` is one slot, so a shared llama.cpp and your own OpenAI key cannot both use it. `plugins.config.llm.instances` adds any number of providers by id (`^[a-z][a-z0-9-]{0,30}$`, not `azure`, `openai`, `gemini`, `anthropic`); they appear in `GET /api/llm/config` and the model picker next to the built-in ones:
+
+```yaml
+plugins:
+  config:
+    llm:
+      instances:
+        vllm:   { api: openai-chat, endpoint: "https://llm.example.org/v1", key: "…", models: [qwen3, llama3], label: "My vLLM" }
+        claude: { api: anthropic-messages, endpoint: "https://api.anthropic.com", key: "…", models: [claude-sonnet-5-5], maxTokens: 8000 }
+```
+
+`api` is `openai-chat` (key optional), `openai-responses`, `anthropic-messages` or `gemini-generate`; `models[0]` is the default. Optional per instance: `label`, `maxOutputTokens`, `reasoningSummary` (Responses), `maxTokens`, `version`, `cache`, `cacheTtl`, `thinkingDisplay` (Messages), `includeThoughts` (Gemini). An entry with a problem is left out and named in the log. `instances.*.key` is masked in Settings (`secretKeys`). For llama.cpp, an `openai-chat` instance reads `n_ctx` from `/props` like the built-in `openai`. The multi-user gateway writes instances for its shares and users' own endpoints (docs/MULTIUSER.md).
+
+The built-in `anthropic` provider is the same Messages code that serves Claude on Azure, with `https://api.anthropic.com` and the `x-api-key` header.
 
 ## Network: timeouts, retries, logging
 Requests go through undici with these settings (plugin config; Settings → Config → Provider, group Advanced):

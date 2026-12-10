@@ -8,7 +8,7 @@ Core plugins (`plugins/`):
 
 | plugin | what it does |
 |---|---|
-| `llm` | model providers (Azure OpenAI, OpenAI, Azure Anthropic); every call logged as `llm_call` |
+| `llm` | model providers (Azure OpenAI, OpenAI, Anthropic, Gemini, named OpenAI-compatible endpoints); every call logged as `llm_call` |
 | `agent-loop` | the agent: system prompt from plugin context blocks, tool loop, queued/steering messages, send-now, per-session settings and **per-session plugin switches** |
 | `approvals` | asks before `ACT` tools (Ask / Auto / Always allow), always before `APPROVE` tools |
 | `sandbox-podman` | the `sandbox` service: rootless Podman, one container per chat, persistent workspace, read-only **data folders** per chat |
@@ -94,7 +94,7 @@ npm run gateway -- serve                                                    # ht
 One file holds everything: `harness.config.yaml` (mode 0600: it holds API keys; the server tightens it at start).
 `harness.config.example.yaml` lists every option with its help, default and shell variable; copy what you need.
 `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>` (each plugin's settings; llm's
-endpoints and keys are `plugins.config.llm.providers.<azure|openai|gemini>`), `server` (`port`, `host`,
+endpoints and keys are `plugins.config.llm.providers.<azure|openai|gemini|anthropic>`; more under `plugins.config.llm.instances`), `server` (`port`, `host`,
 `allowedHosts`), `log`, and `env:` (variables exported to the kernel's environment, e.g. a process plugin's cloud
 credentials). A shell variable overrides the option it names (`SANDBOX_MEMORY=8g npm start`); an empty one counts as
 unset. Coming from an older harness: `npm run config:migrate` (`-- --dry-run` first) moves `harness-data/harness.env`,
@@ -112,7 +112,7 @@ their own plugin host; process plugins run as their own process.
 Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `HARNESS_PLUGINS=a,b,c` (overrides
 `enabled`), `HARNESS_SOCKET` (or `node kernel/serve.ts --socket <path>`: a 0600 unix socket instead of TCP, for the
 multi-user gateway in `docs/MULTIUSER.md`; with `managed: true` in the config a kernel serves one user behind it). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
-`SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*` (see `plugins/llm/README.md`).
+`SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*`/`ANTHROPIC_*` (see `plugins/llm/README.md`).
 
 ## Security model
 - **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.

@@ -202,6 +202,34 @@
 #           # Cap on output tokens per response. Empty: the API default. (shell:
 #           # GEMINI_MAX_OUTPUT_TOKENS)
 #           maxOutputTokens: null
+#         anthropic:
+#           # Anthropic API key (x-api-key). (shell: ANTHROPIC_API_KEY)
+#           key: ""
+#           # Default Claude model, e.g. claude-sonnet-5-5. e.g. claude-sonnet-5-5. (shell:
+#           # ANTHROPIC_API_MODEL)
+#           model: ""
+#           # Other models offered in the model picker (comma-separated). (shell:
+#           # ANTHROPIC_API_MODELS)
+#           models: []
+#           # Default: https://api.anthropic.com. e.g. https://api.anthropic.com. (shell:
+#           # ANTHROPIC_API_ENDPOINT)
+#           endpoint: ""
+#           # max_tokens per response (default 16000). (shell: ANTHROPIC_MAX_TOKENS)
+#           maxTokens: 16000
+#           # anthropic-version header. (shell: ANTHROPIC_VERSION)
+#           version: 2023-06-01
+#           # Thinking shown as summaries (default) or omitted. One of: summarized, omitted. (shell:
+#           # ANTHROPIC_THINKING_DISPLAY)
+#           thinkingDisplay: summarized
+#           # Prompt caching: on (default) or off. One of: on, off. (shell: ANTHROPIC_CACHE)
+#           cache: on
+#           # Cache lifetime: 5m (API default) or 1h. One of: 5m, 1h. (shell: ANTHROPIC_CACHE_TTL)
+#           cacheTtl: 5m
+#       # Extra providers by id: {"vllm": {"api": "openai-chat", "endpoint": "https://host/v1",
+#       # "key": "…", "models": ["m"], "label": "My vLLM"}}. api: openai-chat, openai-responses,
+#       # anthropic-messages or gemini-generate. The multi-user gateway writes this for shares and
+#       # users' own endpoints.
+#       instances: null
 #       # Tokens per model, e.g. {"gpt-4.1": 1047576, "*": 128000}. Shown as context used/available
 #       # under the chat.
 #       contextWindows: null
