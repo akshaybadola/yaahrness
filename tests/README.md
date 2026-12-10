@@ -7,6 +7,8 @@ Unzip over the project root (so `tests/` sits next to `kernel/` and `plugins/`),
     pip install playwright && playwright install chromium
     bash tests/e2e/run-ui.sh  # browser end-to-end with mock LLM
 
+The multi-user gateway (docs/MULTIUSER.md): `gateway.test.mjs` (users, sessions, profiles, generated configs, slots, end to end with real kernels), `meters.test.mjs`, `shares.test.mjs` (the llama.cpp and s2cache shares against fake upstreams) and `gateway-shares.test.mjs` (settings, generated config, `gateway profiles`, a real kernel reaching the share). Run them one file at a time, with a timeout: `REPO=$PWD timeout 120 node --test tests/shares.test.mjs`.
+
 `tests/bin/podman` is a stub that runs commands on the host WITHOUT isolation; it exercises the plumbing, not the container boundary.
 `tests/fixtures/plugins/*` are test-only plugins (scripted llm, deliberately broken plugins, env dump).
 `tests/options-coverage.test.mjs` checks that every option (kernel and plugins) is in `harness.config.example.yaml`, shown exactly once by `GET /config` with its shell variable, that no shell variable is declared twice and that the docs name no undeclared variable; `tests/env-declared.test.mjs` that the code reads no undeclared one (internal names: `tests/env-internal.mjs`).

@@ -12,6 +12,10 @@ Chat-completion provider access (Azure OpenAI, OpenAI, Claude on Azure, Google G
 | config (shell variable) | `AZURE_API_ENDPOINT AZURE_API_KEY AZURE_API_VERSION AZURE_API_MODEL AZURE_API_MODELS` `OPENAI_API_ENDPOINT OPENAI_API_KEY OPENAI_API_MODEL OPENAI_API_MODELS` `AZURE_ANTHROPIC_MODELS AZURE_ANTHROPIC_ENDPOINT AZURE_ANTHROPIC_MAX_TOKENS` `GEMINI_API_KEY GEMINI_API_MODEL GEMINI_API_MODELS GEMINI_API_ENDPOINT GEMINI_INCLUDE_THOUGHTS GEMINI_MAX_OUTPUT_TOKENS` | in the config file at `plugins.config.llm.providers`: `azure` `{endpoint, key, version, model, models, style, responsesModels, reasoningSummary, maxOutputTokens, anthropic: {endpoint, models, maxTokens, version, thinkingDisplay, cache, cacheTtl}}`, `openai` (same, no `version`/`anthropic`), `gemini` `{key, model, models, endpoint, includeThoughts, maxOutputTokens}`; each variable named here overrides its value from the shell (`AZURE_API_KEY` → `providers.azure.key`); they are `settings.fields` with `env`, all shown under Settings → Config → Provider (with the timeouts and retries below in group Advanced). Read through `k.env(name)` (`configure()` in provider.ts). `HTTPS_PROXY` stays a process variable (`settings.env`; `env:` in the config file, or the shell) |
 | files | – | |
 
+Behind the multi-user gateway (docs/MULTIUSER.md) a profile with `shares: [llama]` has the gateway write
+`providers.openai.endpoint` (its loopback share) and `providers.openai.key` (a per-run token) for every user; the
+profile's `config:` cannot set those two. The operator's own llama.cpp key never reaches the kernel.
+
 Replace it by writing another plugin that `provides: ["llm"]` with the same `stream` contract (a test plugin does exactly that: `tests/fixtures/plugins/fake-llm`).
 
 ## Example
