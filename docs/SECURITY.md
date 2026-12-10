@@ -302,6 +302,16 @@ tokens and forwarding headers, and the kernel's Set-Cookie. Kernels start with a
 environment, so nothing from the operator's shell (API keys) reaches them. Until phase 6 it
 listens on 127.0.0.1 without TLS.
 
+The config each kernel runs with is generated from the user's profile at every start: only
+`tenancy: "user"` plugins from the harness's `plugins/` or operator-allowlisted folders (those run
+out of process), and no profile can set the paths that decide trust (`managed`, `plugins.trusted`,
+`plugins.runtime`, `capabilities.*`, …). Sandboxes are limited per user and for the machine by
+the gateway's slots, reached over a 0600 socket (`run/internal.sock`) with a token that names the
+user and dies with the kernel run; a refusal for a full machine names nobody. Each user's
+sandbox-egress proxy has its own port and allowlist. Profile `limits` put a kernel and its plugin
+processes under `systemd-run --user --scope` memory, CPU and task limits (not the containers,
+which have their own); without a working user systemd, `systemd: auto` runs them unlimited.
+
 Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
 the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin

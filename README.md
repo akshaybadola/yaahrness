@@ -81,7 +81,8 @@ Old browser-stored chats are offered for import on first load.
 ### Several users (gateway)
 
 For family and friends on one machine, a gateway signs users in and runs one kernel per user, in
-managed mode (docs/MULTIUSER.md; phases 1 and 2 are built, not for the internet before phase 6):
+managed mode with a config generated from their profile: plugins, sandboxes, limits, option
+values (docs/MULTIUSER.md; phases 1 to 3 are built, not for the internet before phase 6):
 
 ```bash
 npm run gateway -- init && npm run gateway -- user add alice --profile chat   # prints alice's key

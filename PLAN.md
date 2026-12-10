@@ -13,8 +13,9 @@ and try it.
 
 ### Multi-user (phases 1–6)
 - [ ] A login gateway with one kernel per user: `docs/MULTIUSER.md` (decisions, design, phases).
-      Phase 1 next: kernel managed mode, `serve.ts --socket`, the `slots` contract and plugin,
-      sandbox-podman slots.
+      Phases 1–3 built (managed mode, the socket, slots, the gateway core, generated configs with
+      tenancy, slot caps, egress ports, systemd-run limits). Phase 4 next: shares for s2cache and
+      llama.cpp.
 
 ### Scheduler follow-ups
 - [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has

@@ -103,14 +103,17 @@ On start the kernel recovers interrupted sessions: every `tool_call` left withou
 
 | File | Lines | What it does |
 |---|---|---|
-| `home.ts` | 140 | The gateway folder (gateway.yaml, users.json, profiles.yaml, users/, run/), settings with defaults, 0600 atomic writes |
-| `users.ts` | 170 | Users and operator-issued keys (scrypt, per-user salt), rotate, disable, verify in one scrypt |
+| `home.ts` | 195 | The gateway folder (gateway.yaml, users.json, profiles.yaml, users/, run/), settings with defaults (machine sandboxes, egress ports, systemd, extraPlugins), 0600 atomic writes |
+| `users.ts` | 200 | Users and operator-issued keys (scrypt, per-user salt), rotate, disable, verify in one scrypt; each user's stable egress port |
 | `limiter.ts` | 70 | Sign-in backoff per address and per user |
 | `sessions.ts` | 110 | Server-side sessions behind the `__Host-hgw_session` cookie |
-| `kernels.ts` | 460 | Each user's kernel: generated config, spawn on a unix socket with a clean environment, readiness, idle stop via `/api/managed/busy`, crash backoff |
+| `profiles.ts` | 370 | Profiles (plugins, sandboxes, limits, config, shares), the plugin catalog (own + `extraPlugins`, tenancy "user"), the generated config, `systemd-run` argv |
+| `slots.ts` | 100 | Sandbox slots per user and for the machine; freed per user |
+| `internal.ts` | 90 | The internal socket kernels call (`POST /slots/*` with a slot token) |
+| `kernels.ts` | 500 | Each user's kernel: generated config, spawn on a unix socket with a clean environment (under systemd-run with limits), slot tokens per run, readiness, idle stop via `/api/managed/busy`, crash backoff |
 | `proxy.ts` | 160 | HTTP and SSE to a kernel's socket: token injected, browser credentials and the kernel's Set-Cookie dropped |
-| `server.ts` | 400 | `/_gw/` login, logout and me; Host, cross-site, Origin and CSRF checks; the proxy; the admin socket |
-| `cli.ts` | 240 | `npm run gateway -- init, serve, user …, profiles, kernels, kernel stop, logout, logs` |
+| `server.ts` | 420 | `/_gw/` login, logout and me; Host, cross-site, Origin and CSRF checks; the proxy; the admin and internal sockets |
+| `cli.ts` | 250 | `npm run gateway -- init, serve, user …, profiles, kernels, kernel stop, logout, logs` |
 
 ## Plugins and dependencies
 
@@ -273,6 +276,7 @@ Done so far (open work, priorities and open questions are in `PLAN.md`):
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-10 | Multi-user | Phase 3: profiles become generated configs (gateway/profiles.ts). A profile has `plugins`, `sandboxes` (0 drops the sandbox plugins; 1+ adds `slots` in gateway mode), `limits` (memory, cpus, tasks: the kernel runs under `systemd-run --user --scope`; gateway.yaml `systemd: auto|off|required`), `config` (flat option paths, checked against kernel options and loaded plugins' fields; the generator's own paths refused) and `shares` (accepted, phase 4). Plugins come from the harness's `plugins/` or gateway.yaml `extraPlugins` and must say tenancy "user". The gateway keeps sandbox slots per user (the profile) and for the machine (gateway.yaml `sandboxes`, default 4) on `run/internal.sock` (gateway/slots.ts, internal.ts) with a slot token per kernel run, freed when the kernel exits; each user gets a stable sandbox-egress port from `egressPorts` (users.json `egressPort`). `gateway profiles` checks every profile. Tests: tests/gateway.test.mjs (profiles, generator, slots, egress ports, end to end with a stand-in systemd-run). |
 | 2026-12-10 | Plugins | slots 0.2.0: gateway mode. With `gateway.socket` and `gateway.token` (hand-edit, the gateway's generated config) every call goes to the gateway as `POST /slots/<op>` over its internal unix socket with header `x-slot-token`; the gateway keeps the user's limit and the machine's cap. No answer: the call fails (no sandbox starts). Tests: tests/slots.test.mjs. |
 | 2026-12-10 | Security | Manifest field `tenancy: "user" \| "operator"` (multi-user phase 3). Every harness plugin declares it (sandbox-git is operator; the rest user; the examples user); any other value fails discovery. A managed kernel does not load an enabled plugin unless it is `user` (unset counts as operator): it is listed as failed with the reason. Tests: tests/managed.test.mjs. |
 | 2026-12-10 | Security | The multi-user gateway core (gateway/, docs/MULTIUSER.md phase 2): users with operator-issued keys (`hgw_<name>_<secret>`, scrypt hash with a per-user salt, one scrypt per attempt even for unknown names), sign-in at `/_gw/login` with per-address and per-user backoff, server-side sessions in a `__Host-` Secure/HttpOnly/SameSite=Strict cookie (ended by logout, idle or age, key rotation, disable), the HTTP+SSE proxy to each user's managed kernel on its unix socket (token injected; browser cookies, tokens and forwarding headers dropped; kernel Set-Cookie dropped; Host, cross-site, Origin and `x-harness-request` checked first), kernels started on demand with a clean environment, idle stop through `GET /api/managed/busy`, crash restart with backoff (503 Retry-After), and `npm run gateway` (init, serve, user add/list/rotate/disable/enable/profile/remove, profiles, kernels, kernel stop, logout, logs; an admin socket for the live commands). The gateway pages use `Referrer-Policy: same-origin`: with `no-referrer` browsers send `Origin: null` on the login form. Tests: tests/gateway.test.mjs (end to end with real kernels); checked in Chrome. |
