@@ -103,17 +103,20 @@ On start the kernel recovers interrupted sessions: every `tool_call` left withou
 
 | File | Lines | What it does |
 |---|---|---|
-| `home.ts` | 195 | The gateway folder (gateway.yaml, users.json, profiles.yaml, users/, run/), settings with defaults (machine sandboxes, egress ports, systemd, extraPlugins), 0600 atomic writes |
+| `home.ts` | 226 | The gateway folder (gateway.yaml, users.json, profiles.yaml, users/, run/), settings with defaults (machine sandboxes, egress ports, systemd, extraPlugins), 0600 atomic writes |
 | `users.ts` | 200 | Users and operator-issued keys (scrypt, per-user salt), rotate, disable, verify in one scrypt; each user's stable egress port |
 | `limiter.ts` | 70 | Sign-in backoff per address and per user |
 | `sessions.ts` | 110 | Server-side sessions behind the `__Host-hgw_session` cookie |
-| `profiles.ts` | 370 | Profiles (plugins, sandboxes, limits, config, shares), the plugin catalog (own + `extraPlugins`, tenancy "user"), the generated config, `systemd-run` argv |
+| `profiles.ts` | 420 | Profiles (plugins, sandboxes, limits, config, shares), the plugin catalog (own + `extraPlugins`, tenancy "user"), the generated config, `systemd-run` argv |
 | `slots.ts` | 100 | Sandbox slots per user and for the machine; freed per user |
 | `internal.ts` | 90 | The internal socket kernels call (`POST /slots/*` with a slot token) |
+| `sharecfg.ts` | 215 | gateway.yaml `shares:` (llama.cpp, s2cache): upstream, loopback port, operator credential, limits, the s2cache route list |
+| `shares.ts` | 650 | The shares: a loopback server per share, per-run tokens, route allowlist and plain-path rules, the operator's credential added, chat body rewrite and token cap, quotas and concurrency |
+| `meters.ts` | 190 | Usage counters per share, user and name in hourly buckets per UTC day, persisted 0600, pruned after 35 days |
 | `kernels.ts` | 500 | Each user's kernel: generated config, spawn on a unix socket with a clean environment (under systemd-run with limits), slot tokens per run, readiness, idle stop via `/api/managed/busy`, crash backoff |
 | `proxy.ts` | 160 | HTTP and SSE to a kernel's socket: token injected, browser credentials and the kernel's Set-Cookie dropped |
 | `server.ts` | 420 | `/_gw/` login, logout and me; Host, cross-site, Origin and CSRF checks; the proxy; the admin and internal sockets |
-| `cli.ts` | 250 | `npm run gateway -- init, serve, user …, profiles, kernels, kernel stop, logout, logs` |
+| `cli.ts` | 270 | `npm run gateway -- init, serve, user …, profiles, kernels, kernel stop, logout, logs, meters` |
 
 ## Plugins and dependencies
 
@@ -276,6 +279,7 @@ Done so far (open work, priorities and open questions are in `PLAN.md`):
 
 | Date | Area | Change |
 | --- | --- | --- |
+| 2026-12-10 | Multi-user | Phase 4: shares (gateway/sharecfg.ts, shares.ts, meters.ts). gateway.yaml `shares:` sets up the llama.cpp and s2cache services the operator runs once: upstream, a loopback port (9980, 9990), the operator's key or token (added upstream, never given to a kernel) and limits. A profile's `shares: [llama, s2cache]` makes the generator write `providers.openai.endpoint`/`key` (llm) and `s2.url`/`s2.token` (discovery) with a per-run token that names the user and ends with the kernel run; those options are refused in that profile's `config:`. Requests pass Host, token, a route allowlist with plain-path rules and the quotas, then go upstream with the user's credentials and cookies dropped. llama: chat and models only; `max_tokens` capped, `stream_options.include_usage` set, `n` 1, `n_predict`/`ignore_eos`/slot fields dropped; daily requests and tokens (from `usage`, else estimated) per user and in all, concurrency per user and in all. s2cache: the ten routes discovery uses; the routes that can spend the S2 key counted per user and in all by hour and day; concurrency. Meters persist per UTC day under `meters/` (`gateway meters`). `gateway profiles` names a share that is not set up or a discovery manifest that does not list the share's port. Tests: tests/shares.test.mjs, meters.test.mjs, gateway-shares.test.mjs (a real kernel reaching the share, token masked in Settings, ended on stop). |
 | 2026-12-10 | Multi-user | Phase 3: profiles become generated configs (gateway/profiles.ts). A profile has `plugins`, `sandboxes` (0 drops the sandbox plugins; 1+ adds `slots` in gateway mode), `limits` (memory, cpus, tasks: the kernel runs under `systemd-run --user --scope`; gateway.yaml `systemd: auto|off|required`), `config` (flat option paths, checked against kernel options and loaded plugins' fields; the generator's own paths refused) and `shares` (accepted, phase 4). Plugins come from the harness's `plugins/` or gateway.yaml `extraPlugins` and must say tenancy "user". The gateway keeps sandbox slots per user (the profile) and for the machine (gateway.yaml `sandboxes`, default 4) on `run/internal.sock` (gateway/slots.ts, internal.ts) with a slot token per kernel run, freed when the kernel exits; each user gets a stable sandbox-egress port from `egressPorts` (users.json `egressPort`). `gateway profiles` checks every profile. Tests: tests/gateway.test.mjs (profiles, generator, slots, egress ports, end to end with a stand-in systemd-run). |
 | 2026-12-10 | Plugins | slots 0.2.0: gateway mode. With `gateway.socket` and `gateway.token` (hand-edit, the gateway's generated config) every call goes to the gateway as `POST /slots/<op>` over its internal unix socket with header `x-slot-token`; the gateway keeps the user's limit and the machine's cap. No answer: the call fails (no sandbox starts). Tests: tests/slots.test.mjs. |
 | 2026-12-10 | Security | Manifest field `tenancy: "user" \| "operator"` (multi-user phase 3). Every harness plugin declares it (sandbox-git is operator; the rest user; the examples user); any other value fails discovery. A managed kernel does not load an enabled plugin unless it is `user` (unset counts as operator): it is listed as failed with the reason. Tests: tests/managed.test.mjs. |

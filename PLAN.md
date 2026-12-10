@@ -13,9 +13,9 @@ and try it.
 
 ### Multi-user (phases 1–6)
 - [ ] A login gateway with one kernel per user: `docs/MULTIUSER.md` (decisions, design, phases).
-      Phases 1–3 built (managed mode, the socket, slots, the gateway core, generated configs with
-      tenancy, slot caps, egress ports, systemd-run limits). Phase 4 next: shares for s2cache and
-      llama.cpp. Phase 5 adds named llm providers, My keys, and bring-your-own endpoints
+      Phases 1–4 built (managed mode, the socket, slots, the gateway core, generated configs with
+      tenancy, slot caps, egress ports, systemd-run limits, shares of llama.cpp and s2cache with
+      tokens, allowlists, quotas and persisted meters). Phase 5 next: it adds named llm providers, My keys, and bring-your-own endpoints
       (OpenAI-compatible URLs and a user's own s2cache, reached only through gateway endpoint
       shares that accept public `https` addresses).
 

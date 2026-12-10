@@ -312,6 +312,16 @@ sandbox-egress proxy has its own port and allowlist. Profile `limits` put a kern
 processes under `systemd-run --user --scope` memory, CPU and task limits (not the containers,
 which have their own); without a working user systemd, `systemd: auto` runs them unlimited.
 
+Shared services (llama.cpp, s2cache) are reached only through the gateway's shares: loopback
+ports that take a per-run token naming the user (ended with the kernel run, kept only as a hash),
+check Host, a route allowlist and plain paths, and add the operator's own key or token on the way
+upstream, so no kernel config holds it. llama chat bodies are rewritten (token cap, one choice,
+llama.cpp's own length and slot fields dropped) and quotas, concurrency and the S2 meters are
+counted per user and in all; refusals for a shared allowance name nobody. A kernel's code could
+still connect to those services directly on loopback (same uid): only operator-allowlisted
+plugins run in a kernel and sandboxes only get their egress proxy, but a key or unix socket on
+the services themselves would close it.
+
 Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
 the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
