@@ -322,6 +322,26 @@ still connect to those services directly on loopback (same uid): only operator-a
 plugins run in a kernel and sandboxes only get their egress proxy, but a key or unix socket on
 the services themselves would close it.
 
+Users' own keys, endpoints and s2cache (phase 5) are the one place the gateway connects to an
+address a user typed, so the rules are in one module (gateway/outbound.ts) and apply to every call:
+`https` only, no credentials in the URL, port 443 or an operator-listed one; the name is resolved
+once and **every** address must be public (IPv4 special-use ranges refused, IPv6 only global unicast
+`2000::/3` without its special ranges, so mapped, NAT64, 6to4, unique-local and link-local forms
+are out); the TLS connection goes to the checked address with the name kept for SNI and the
+certificate, which must verify or match a SHA-256 fingerprint the user pinned (only when the operator
+turned `allowPinned` on; checked before any request byte is sent); no redirects; connect, header,
+idle and total timeouts; request and reply size caps; request and reply headers by allowlist (no
+cookies); the credential is added by the gateway, replaced in error text by `***` and never logged or
+returned. A kernel never connects to such an address and never holds the credential: its generated
+config points at the loopback endpoint share with a per-run token (kept as a hash, ended with the
+run), which allows only the few routes of each API, caps calls and concurrency per user and in all,
+and ignores any path outside `/<id>/<route>`. The credentials live in `users/<name>/own.yaml`
+(0600, atomic writes), never in `profiles.yaml` or the kernel's config; the My keys pages need the
+session, the gateway's own Origin on a POST and a CSRF token, and never show a saved secret (a
+blank field keeps it). What remains: the operator can read `own.yaml` (same uid as everything
+else), and a user can use their quota of calls against any public host, so the daily cap and the
+per-user concurrency are the abuse limit.
+
 Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
 the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin

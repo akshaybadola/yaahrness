@@ -61,7 +61,7 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     docs/KERNEL_HTTP_API.md    every HTTP/SSE route
     docs/UI_CONTRACT.md        what a UI must do; the ui.renderer extension point
     docs/SANDBOX_CONTRACT.md   the sandbox service + Podman/egress design and its limits
-    docs/MULTIUSER.md          plan: a login gateway with one kernel per user (not built yet)
+    docs/MULTIUSER.md          a login gateway with one kernel per user (phases 1-5 built)
 
 ## Run
 
@@ -82,8 +82,9 @@ Old browser-stored chats are offered for import on first load.
 
 For family and friends on one machine, a gateway signs users in and runs one kernel per user, in
 managed mode with a config generated from their profile: plugins, sandboxes, limits, option
-values, and shares of your llama.cpp and s2cache with quotas (docs/MULTIUSER.md; phases 1 to 4
-are built, not for the internet before phase 6):
+values, and shares of your llama.cpp and s2cache with quotas; users may keep their own provider
+keys, endpoints and s2cache on the gateway's My keys pages, which it calls for them (docs/MULTIUSER.md;
+phases 1 to 5 are built, not for the internet before phase 6):
 
 ```bash
 npm run gateway -- init && npm run gateway -- user add alice --profile chat   # prints alice's key
