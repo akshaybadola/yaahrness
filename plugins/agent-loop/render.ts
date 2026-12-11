@@ -171,19 +171,20 @@ const USER_MESSAGE_CHARS = 3000
 /**
  * What the user wrote in the summarized part of a log (every `user` event up to `upto` except the
  * pinned ones, which are shown whole), copied from the log in code, never by the model. One
- * message of text, or null when there is nothing to show. A long message is cut with a marker. Over
+ * message of text (with how many messages it holds and how many were left out), or null when there
+ * is nothing to show. A long message is cut with a marker. Over
  * `maxTokens` the oldest messages are kept up to a quarter of it and the newest fill the rest,
  * with a line saying how many were left out in between: early instructions matter most.
  *
- * Example: userMessagesOf(events, 9, [], 6000)
- *   // '[What the user wrote …]\n\n#2: never touch x\n\n#5 (added while you were working): also z'
+ * Example: userBlockOf(events, 9, [], 6000)
+ *   // {text: '[What the user wrote …]\n\n#2: never touch x', count: 1, leftOut: 0}
  */
-export function userMessagesOf(
+export function userBlockOf(
   events: readonly Ev[],
   upto: number,
   pin: readonly number[],
   maxTokens = USER_BLOCK_TOKENS,
-): string | null {
+): { text: string; count: number; leftOut: number } | null {
   const lines: { seq: number; text: string; size: number }[] = []
   for (const e of events) {
     if (e.kind !== 'user' || e.seq > upto || pin.includes(e.seq)) {
@@ -210,6 +211,7 @@ export function userMessagesOf(
     return null
   }
   let shown = lines.map((l) => l.text)
+  let leftOut = 0
   if (lines.reduce((n, l) => n + l.size, 0) > maxTokens) {
     // the oldest messages up to a quarter of the budget, the newest fill the rest
     let used = 0
@@ -233,6 +235,7 @@ export function userMessagesOf(
       j -= 1
     }
     const gone = j - i
+    leftOut = gone
     const note = `[${gone} message${gone === 1 ? '' : 's'} left out here: #${lines[i]?.seq}–#${lines[j - 1]?.seq}; the log has them]`
     shown = [
       ...lines.slice(0, i).map((l) => l.text),
@@ -240,11 +243,28 @@ export function userMessagesOf(
       ...lines.slice(j).map((l) => l.text),
     ]
   }
-  return (
-    '[What the user wrote in the part of the conversation your notes cover, copied from the log ' +
-    "word for word. These are the user's own messages.]\n\n" +
-    shown.join('\n\n')
-  )
+  return {
+    text:
+      '[What the user wrote in the part of the conversation your notes cover, copied from the log ' +
+      "word for word. These are the user's own messages.]\n\n" +
+      shown.join('\n\n'),
+    count: lines.length,
+    leftOut,
+  }
+}
+
+/**
+ * The text of userBlockOf (see there), or null when there is nothing to show.
+ *
+ * Example: userMessagesOf(events, 9, [])  // '[What the user wrote …]\n\n#2: never touch x'
+ */
+export function userMessagesOf(
+  events: readonly Ev[],
+  upto: number,
+  pin: readonly number[],
+  maxTokens = USER_BLOCK_TOKENS,
+): string | null {
+  return userBlockOf(events, upto, pin, maxTokens)?.text ?? null
 }
 
 /**
