@@ -17,6 +17,7 @@ export const INTERNAL = new Set([
   'HARNESS_PLUGIN_ID', // kernel → process plugins
   'HARNESS_CAPS_DUMP', // capability test tooling
   'HARNESS_ENV_FILE', // where the old env file was: read by npm run config:migrate only
+  'CHROME', // the Chrome that scripts/me-browser-check.mjs drives (a dev script, not the harness)
   // sandbox-egress → its proxy child process
   'EGRESS_ALLOW_FILE',
   'EGRESS_HOST',
