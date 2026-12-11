@@ -146,7 +146,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
 | `blobs` | `k.log.blobs` (in-process too), and out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
-| `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
+| `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; its children run inside the host's bwrap sandbox, not under Node's permission model; `npm run bundle` lints for it) |
 
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
 `capabilities`; lists are united). Grants are shown in the report.
@@ -174,7 +174,7 @@ refuses in-process plugins from anywhere else (SECURITY.md).
 | mode | for | isolation |
 |---|---|---|
 | `inproc` | Node plugins in trusted folders (default there) or listed | none: full kernel privileges; capability checks are accountability, not security |
-| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers unless a member declares `exec`), HTTP via the egress proxy |
+| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group under bwrap (its members' folders only, no network unless a member declares `net`, no nested user namespaces; `plugins.confine`), env limited to declared secrets, Node `--permission` inside (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers unless a member declares `exec`), HTTP via the egress proxy |
 | `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy; under bwrap when it works (`plugins.confine`, SECURITY.md): only its folders, data dir and declared `fs`/`mounts`, no network unless it declares `net`. Unconfined it reads anything the kernel's user can |
 
 Plugins in one host group share a process (and can reach each other): group only plugins that trust each other.

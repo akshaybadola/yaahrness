@@ -107,7 +107,7 @@ unset. Coming from an older harness: `npm run config:migrate` (`-- --dry-run` fi
 ```
 Where plugins run (read-only in Settings → Plugins; edit the file): `plugins.trusted` (folders whose plugins run
 in-process with full kernel privileges; default `["plugins"]`, the harness's own), `plugins.runtime.<id>`
-(`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins: `mode`
+(`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins and plugin hosts: `mode`
 `auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`, `python` (mount a Python plugin's import folders, default on); `docs/SECURITY.md`). Node plugins outside the trusted folders run in
 their own plugin host; process plugins run as their own process.
 Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `HARNESS_PLUGINS=a,b,c` (overrides
@@ -121,7 +121,7 @@ multi-user gateway in `docs/MULTIUSER.md`; with `managed: true` in the config a 
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
 - **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a token for every route, reads included. The token stays in `<home>/api-token` (0600) and is never served: the browser signs in once through the one-time link printed at start (`npm run login` prints a new one) and keeps an HttpOnly cookie. Settings that pick programs (`PATH`, `LD_*`, `*_PROXY`, `SANDBOX_RUN_ARGS`, sandbox-podman `runArgs`, …) are edited in the config file only. Files from the sandbox are served with a CSP sandbox.
-- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
+- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (under bwrap, with Node's permission model inside), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
 
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)

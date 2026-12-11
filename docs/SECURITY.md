@@ -67,7 +67,8 @@ load (`capabilities.undeclared: "deny"`, default).
 | Runtime | Filesystem | Network | Environment | `confinement` | Ways around it |
 | --- | --- | --- | --- | --- | --- |
 | `inproc` | everything the kernel's user can read and write | unrestricted | the kernel's (all secrets) | `none` | none needed: capability checks only record `k` calls (accountability, not security) |
-| `host:<group>` | Node `--permission`: read its folder, `node_modules`, data dir, declared `fs.read`; write data dir and `fs.write` | egress proxy by convention (no namespace) | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. Plugins in one group share a process |
+| `host:<group>`, bwrap | as `process`, bwrap, for the members' folders (read: their folders, `node_modules`, the kernel's host code, declared `fs.read`; write: data dirs and `fs.write`), with Node `--permission` as an inner layer; `$HOME` = the first member's data dir | none (own network namespace), unless a member declares `net`: then the host network, with the egress proxy by convention | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `bwrap` (with `permissions: "node"`) | with `net`, ignoring `HTTPS_PROXY` reaches the network directly; kernel exploits; no seccomp filter or resource limits yet. A member's child processes (`exec`) are inside the same sandbox. Plugins in one group share a process |
+| `host:<group>`, unconfined | Node `--permission` only (`plugins.confine.mode: "none"`, or `auto` where bwrap does not work: a warning and `confinement.why`) | egress proxy by convention (no namespace) | as above | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. `plugins.confine.require` refuses this |
 | `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace), unless it declares `net`: then the host network, with the egress proxy by convention | declared secrets only | `bwrap` | with `net`, ignoring the proxy reaches the network directly; kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
 | `process`, unconfined | everything the kernel's user can read and write | egress proxy by convention | declared secrets only | `none` (with `why`) | everything: only the environment is limited |
 
@@ -154,12 +155,12 @@ host **and port** literally (`"net": ["127.0.0.1:8001"]`). A bare `"127.0.0.1"` 
 reaches public addresses only. A `net` entry with a port (`"api.example.com:443"`) admits that
 port only. The ports the harness API listens on (registered by `npm start` / the Vite server,
 plus every port a request arrived on) and the proxy's own port are refused on every local address,
-whatever is declared. Plugin hosts and plugins with `net` can still open sockets to loopback
+whatever is declared. Plugins with `net` (and a host with a member that declares it) can still open sockets to loopback
 directly (no network namespace); without the token that gets them only `/hello` and `/login`.
 
-#### bwrap confinement (process plugins)
+#### bwrap confinement (process plugins and plugin hosts)
 
-`kernel/confine.js`. Kernel config `plugins.confine`:
+`kernel/confine.ts`; plugin hosts use it from `kernel/hosts.ts`. Kernel config `plugins.confine`:
 
 ```json
 "confine": { "mode": "auto", "plugins": { "my-plugin": "none" }, "ro": ["/opt/conda"], "bwrap": "/usr/bin/bwrap", "python": true }
@@ -169,6 +170,22 @@ directly (no network namespace); without the token that gets them only `/hello` 
   and `confinement.why`; `bwrap` fails closed (a process plugin that cannot be confined does not
   start); `none` never confines. `plugins.<id>` overrides it per plugin.
 - A manifest with `"confine": "required"` never runs unconfined, whatever the config says.
+- **Plugin hosts** follow the same `mode`; a group's setting is its strictest member's (any member
+  with `bwrap` or `"confine": "required"` makes the group require it; `none` only when every member
+  says so). A host that runs under bwrap is started as `bwrap … node --permission … host/main.ts`
+  with the IPC channel passed through; it shares the host network only if a member declares
+  `net`. `GET /hello` shows the group's `confinement` (`mode`, `permissions`, `net`, `userns`, `ro`, `rw`).
+- **What the sandbox hides.** `/etc` is bound in parts only (loader cache, certificates and TLS
+  policy, resolver, `hosts`, `nsswitch.conf`, users and groups, time zone, `alternatives`,
+  `os-release`), not as a whole: no `ssh`, `sudoers`, `shadow` or other software's configuration.
+  `/tmp` and `/run` are private, the host name is `plugin`. Anything else is added with `ro`.
+- **Nested user namespaces are refused** (`--unshare-user --disable-userns`, bwrap 0.8 or newer).
+  The probe checks that a process inside cannot `unshare -U`. If bwrap cannot do that, the weaker
+  sandbox runs with a warning and `confinement.userns: false`; `plugins.confine.require: "strict"`
+  refuses to start any plugin or host then.
+- **Not done, on purpose.** `--clearenv`: secrets would have to travel as `--setenv` arguments,
+  readable in `/proc/<pid>/cmdline`; the environment is the minimal one the kernel builds
+  (`kernel/sandboxenv.ts`). `--as-pid-1`: bwrap's own init stays, so orphaned children are reaped.
 - Before the first confined spawn the kernel probes bwrap: a canary file in the harness data dir
   must be invisible inside a sandbox built like a plugin's. A failing probe counts as "bwrap does
   not work". (Distros that block unprivileged user namespaces, such as Ubuntu 24.04 with its
@@ -353,7 +370,7 @@ per-user concurrency are the abuse limit.
 Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
 the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
-hosts must move under bwrap before the gateway is exposed (open gaps).
+hosts now run under bwrap like process plugins (the other open gaps remain).
 
 ## Open gaps
 
@@ -366,7 +383,10 @@ hosts must move under bwrap before the gateway is exposed (open gaps).
 - [ ] seccomp filter and cgroup limits for confined plugins (`systemd-run --user --scope` around
       bwrap).
 - [ ] Confinement backends for macOS (Seatbelt) and Windows.
-- [ ] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary).
+- [x] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary); selective
+      `/etc`, no nested user namespaces, strict refuses without them.
+- [ ] D-Bus for hosts (notify-desktop popups) through a filtering proxy (`xdg-dbus-proxy`), never the
+      session bus itself: it reaches systemd's `StartTransientUnit`.
 - [x] `capabilities.undeclared: "deny"` by default (a plugin without a declaration fails to load);
       trusted folders match exactly, not nested; `plugins.confine.require` (process, strict).
 - [x] Untrusted fence: the tag carries a hash of the body, so the body cannot close it.

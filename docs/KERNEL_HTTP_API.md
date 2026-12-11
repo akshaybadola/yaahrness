@@ -15,7 +15,7 @@ Browsers sign in with the one-time link the server prints at start (`npm start`,
 ## Core routes
 | route | auth | purpose |
 |---|---|---|
-| `GET /hello` | none | not signed in: `{kernel, authenticated: false, login}` only. Signed in: `{ kernel, authenticated: true, security: {confineRequire, undeclared, capabilitiesMode}, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?, pending?, mounts?, interpreter?}` (SECURITY.md, PLUGIN_PROTOCOL.md) |
+| `GET /hello` | none | not signed in: `{kernel, authenticated: false, login}` only. Signed in: `{ kernel, authenticated: true, security: {confineRequire, undeclared, capabilitiesMode}, plugins:[{id,status,error,provides,requires,mode,confinement,contributions}], tools, services }`; `confinement`: `{mode: "bwrap"\|"node-permission"\|"none", why?, ro?, rw?, net?, userns?, permissions?, pending?, mounts?, interpreter?}` (`userns: false`: bwrap could not forbid nested user namespaces; `permissions`: a plugin host under bwrap also runs with Node `--permission`) (SECURITY.md, PLUGIN_PROTOCOL.md) |
 | `GET /login?code=` | none | one-time login code (`<expiry>.<nonce>.<hmac>`, signed with the token) → 303 to `/` with the sign-in cookie (`HttpOnly; SameSite=Strict; Path=/api`); 403 page when expired, reused or forged |
 | `POST /logout` | token | clears this browser's cookie |
 | `GET /plugins/:id/capabilities` | token | `{id, mode, declared, used, denied, unused, policy, grants, sessionGrants}` (docs/PLUGIN_CONTRACT.md, Capabilities) |

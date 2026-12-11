@@ -123,7 +123,8 @@ wrapper, tool-backed provider, `/sh`, audit kinds). Left:
       confined plugin (today plugins with `net` share the host network).
 - [ ] seccomp filter and cgroup limits for confined plugins (`systemd-run --user --scope` around
       bwrap).
-- [ ] Plugin hosts under bwrap (Node `--permission` alone is not a boundary).
+- [x] Plugin hosts under bwrap (Node `--permission` alone is not a boundary).
+- [ ] D-Bus for plugin hosts through `xdg-dbus-proxy` (notify-desktop popups).
 - [ ] Confinement backends for macOS (Seatbelt, `sandbox-exec`) and Windows (WSL2 or AppContainer).
 - [ ] Optional authentication for reads and `/hello` when the kernel is not on a single-user
       machine.
