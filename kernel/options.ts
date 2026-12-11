@@ -534,8 +534,11 @@ export function expandPaths(root: unknown, base: string, rel: string): string[] 
 /**
  * Keys (inside the plugin's config) of its secret-typed fields and env entries, plus the
  * `secretKeys` of object/json fields expanded against `config`.
+ *
+ * Example:
+ *   secretKeys(llmManifest, { instances: { v: { key: 'sk-x' } } })   // [..., 'instances.v.key']
  */
-function secretKeys(m: OptionManifest, config: Record<string, any>): string[] {
+export function secretKeys(m: OptionManifest, config: Record<string, any>): string[] {
   const fields = normalizeSettings(m).settings?.fields || []
   const own = fields.filter((f) => f.type === 'secret').map((f) => f.key)
   const nested = fields.flatMap((f) =>
