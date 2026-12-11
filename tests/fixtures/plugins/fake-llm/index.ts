@@ -18,6 +18,8 @@ interface Step {
   wait?: number
   /** throw this message instead of answering */
   throw?: string
+  /** the usage to report (default: {total_tokens: 1}) */
+  usage?: Record<string, unknown>
 }
 
 /** The test's handle: steps to answer with (or functions of the request) and what was asked. */
@@ -54,7 +56,7 @@ const plugin: Plugin = {
         yield {
           toolCalls: step.toolCalls || [],
           thinkingBlocks: step.thinkingBlocks || [],
-          usage: { total_tokens: 1 },
+          usage: step.usage || { total_tokens: 1 },
         }
       },
     })

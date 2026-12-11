@@ -61,6 +61,8 @@ interface SumConf {
   pinTokens: number
   /** replaces the default instruction; {from}, {upto} and {tokens} are filled in */
   prompt?: string
+  /** how `triggerTokens` is checked: the estimate, or the provider's count of the last request */
+  trigger?: 'estimate' | 'usage'
 }
 
 /** What the model is asked to write when it summarizes (placeholders: see SumConf.prompt). */
@@ -665,7 +667,11 @@ export default {
       const events = k.log.readAll(session)
       const msgs = render(events, { blobs: k.log.blobs })
       const before = estTokens(msgs)
-      if (!force && msgs.length <= conf.triggerMessages && before <= conf.triggerTokens) {
+      if (
+        !force &&
+        msgs.length <= conf.triggerMessages &&
+        contextTokens(events, before, conf) <= conf.triggerTokens
+      ) {
         return { skipped: 'below trigger' }
       }
       const cover = summaryCover(events)
@@ -755,6 +761,39 @@ export default {
         ...(ends.length > 1 ? { chunks: ends.length } : {}),
         ...(merged ? { merged } : {}),
       }
+    }
+
+    /**
+     * The context size `triggerTokens` is compared with: the estimate (`est`) or, with
+     * `summarize.trigger: "usage"`, the provider's count for the last request plus its reply plus
+     * an estimate for what came after. The count is used only when nothing that changes the
+     * request (a summary, the hide mark, the system prompt, the tools) was logged since.
+     */
+    function contextTokens(events: readonly PluginEvent[], est: number, conf: SumConf): number {
+      if (conf.trigger !== 'usage') {
+        return est
+      }
+      const changes = new Set([
+        'summary',
+        'agent-loop.mask',
+        'agent-loop.plugins',
+        'agent-loop.tools',
+        'system',
+        'tools',
+      ])
+      const changed = events.findLast((e) => changes.has(e.kind))?.seq ?? -1
+      const last = events.findLast((e) => e.kind === 'assistant' && e.payload?.usage?.prompt_tokens)
+      if (!last || last.seq < changed) {
+        return est
+      }
+      let after = 0
+      for (const e of events) {
+        if (e.seq > last.seq && ['tool_result', 'user', 'inject', 'assistant'].includes(e.kind)) {
+          after += estTokens(e.payload?.content ?? e.payload?.text ?? e.payload?.data)
+        }
+      }
+      const u = last.payload.usage
+      return Number(u.prompt_tokens) + Number(u.completion_tokens || 0) + after
     }
 
     /**

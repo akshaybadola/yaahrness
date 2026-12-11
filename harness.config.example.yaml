@@ -83,8 +83,9 @@
 #       # notes), notesTokens (12000, older notes are merged past this), inputTokens (80000, more is
 #       # written as several notes), pinTokens (20000, the request a cut goes through is shown again
 #       # word for word if at most this big), prompt (replaces the instruction; {from}, {upto},
-#       # {tokens})}. Manual compact works when disabled. Cuts at a user message or between tool
-#       # rounds; each summary covers only the events since the previous one.
+#       # {tokens}), trigger ("estimate" or "usage": check triggerTokens against the provider's
+#       # count of the last request)}. Manual compact works when disabled. Cuts at a user message or
+#       # between tool rounds; each summary covers only the events since the previous one.
 #       summarize: {}
 #       # {enabled (true), triggerChars (120000), keepChars (40000)}. When visible tool output
 #       # passes triggerChars, older results become a one-line stub (read_result shows them again);

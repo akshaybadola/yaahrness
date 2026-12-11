@@ -304,6 +304,32 @@ test('a log with an old summary keeps working; the next summary stacks on it', a
   }
 })
 
+test('trigger "usage" compacts on the provider count; the estimate alone does not', async () => {
+  for (const trigger of ['usage', 'estimate']) {
+    const b = await bootWith({
+      summarize: { enabled: true, trigger, triggerTokens: 1000, triggerMessages: 100000 },
+    })
+    try {
+      const s = newSession(b)
+      globalThis.__llm.script.length = 0
+      globalThis.__llm.script.push({
+        content: 'a1',
+        usage: { prompt_tokens: 5000, completion_tokens: 10 },
+      })
+      await send(b, s, 'one')
+      await finished(b, s)
+      assert.equal(events(b, s, 'summary').length, 0, 'nothing known before the first reply')
+      globalThis.__llm.script.push({ content: 'NOTES' }, { content: 'a2' })
+      await send(b, s, 'two')
+      await finished(b, s)
+      assert.equal(events(b, s, 'summary').length, trigger === 'usage' ? 1 : 0, trigger)
+      assertRebuildable(b, s)
+    } finally {
+      await b.close()
+    }
+  }
+})
+
 test('old tool results are hidden in batches; read_result shows them; rebuildable', async () => {
   const b = await bootWith({ hideToolResults: { triggerChars: 5000, keepChars: 2500 } })
   try {
