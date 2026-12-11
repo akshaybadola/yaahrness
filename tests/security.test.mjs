@@ -16,6 +16,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { boot, newSession, events } from './helpers.mjs'
+import { execFileSync } from 'node:child_process'
 import { createAuth, loadToken, signLoginCode, TOKEN_FILE } from '../kernel/auth.ts'
 import { createHost } from '../kernel/host.ts'
 import { containedDir } from '../kernel/util.ts'
@@ -429,6 +430,20 @@ test('trust: a nested plugin dir loads its plugins in their own hosts', async ()
 
 // ---------------------------------------------------------------------------- confine.require
 
+/** Does bwrap work here, with the ban on nested user namespaces strict needs? */
+const bwrapWorks = (() => {
+  try {
+    execFileSync(
+      'bwrap',
+      ['--ro-bind', '/', '/', '--unshare-all', '--unshare-user', '--disable-userns', 'true'],
+      { stdio: 'ignore' },
+    )
+    return process.platform === 'linux'
+  } catch {
+    return false
+  }
+})()
+
 /** A kernel stand-in for the require checks. */
 const fakeKernel = (plugins = {}, caps = {}) => ({
   root: '/repo',
@@ -472,7 +487,7 @@ test('confine.require: kernel-wide violations per level; unknown levels are refu
   assert.throws(() => requireLevel(fakeKernel({ confine: { require: 'stric' } })), /"stric"/)
 })
 
-test('confine.require strict: per-plugin violations (external in-process, exec in a host)', () => {
+test('confine.require strict: per-plugin violations (external in-process); exec hosts run in bwrap', () => {
   const k = fakeKernel({ confine: { require: 'strict' } })
   const own = { id: 'llm', dir: '/repo/plugins/llm', mode: 'inproc' }
   assert.equal(pluginViolation(k, own), null)
@@ -485,7 +500,7 @@ test('confine.require strict: per-plugin violations (external in-process, exec i
     /not one of the harness's own/,
   )
   const exec = { id: 'nd', dir: '/x/nd', mode: 'host:nd', capabilities: { exec: true } }
-  assert.match(pluginViolation(k, exec), /capabilities.exec in a plugin host/)
+  assert.equal(pluginViolation(k, exec), null, 'its child processes are inside the host sandbox')
   assert.equal(pluginViolation(k, { ...exec, capabilities: {} }), null)
   assert.equal(pluginViolation(fakeKernel({ confine: { require: 'process' } }), exec), null)
 })
@@ -521,8 +536,14 @@ test('confine.require strict: offending plugins fail, the rest load; /hello repo
     const p = (id) => b.kernel.plugins.get(id)
     assert.equal(p('host-demo').status, 'failed')
     assert.match(p('host-demo').error, /not one of the harness's own plugins/)
-    assert.equal(p('exec-host').status, 'failed')
-    assert.match(p('exec-host').error, /capabilities.exec in a plugin host/)
+    // the host starts under bwrap (exec or not); without a working bwrap strict refuses it
+    if (bwrapWorks) {
+      assert.equal(p('exec-host').status, 'loaded', p('exec-host').error)
+      assert.equal(b.kernel.hosts.confinementOf('exec-host').mode, 'bwrap')
+    } else {
+      assert.equal(p('exec-host').status, 'failed')
+      assert.match(p('exec-host').error, /cannot confine/)
+    }
     assert.equal(p('notify').status, 'loaded', p('notify').error)
     const hello = (await b.api('GET', '/hello')).json
     assert.deepEqual(hello.security, {

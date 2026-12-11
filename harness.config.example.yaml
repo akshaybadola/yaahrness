@@ -45,12 +45,12 @@
 #   blobs:
 #     # Largest streamed blob a plugin may upload (bytes).
 #     maxBytes: 536870912
-#   # Start plugin hosts with Node --permission (false is refused by confine.require strict). (edit
-#   # by hand only)
+#   # Start plugin hosts with Node --permission, inside the bwrap sandbox as an inner layer (false
+#   # is refused by confine.require strict). (edit by hand only)
 #   hostPermissions: true
 #   confine:
-#     # Process plugins under bubblewrap: auto (when it works, else a warning), bwrap (required),
-#     # none. One of: auto, bwrap, none. (edit by hand only)
+#     # Process plugins and plugin hosts under bubblewrap: auto (when it works, else a warning),
+#     # bwrap (required), none. One of: auto, bwrap, none. (edit by hand only)
 #     mode: auto
 #     # Refuse to start with weaker confinement than this (docs/SECURITY.md). One of: off, process,
 #     # strict. (edit by hand only)

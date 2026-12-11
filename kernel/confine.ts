@@ -8,6 +8,9 @@
  * Plugins that declare no `capabilities.net` also get no network (own network namespace); those
  * that do keep the host network so they can reach the egress proxy on 127.0.0.1 (see SECURITY.md).
  *
+ * Plugin hosts (kernel/hosts.ts) use the same sandbox around the whole host process, decided by
+ * hostConfinement(): the strictest setting among the group's members wins.
+ *
  * Kernel config `plugins.confine`:
  *   {"mode": "auto"|"bwrap"|"none", "plugins": {"<id>": "bwrap"|"none"}, "ro": ["/opt/conda"],
  *    "bwrap": "/usr/bin/bwrap"}
@@ -20,12 +23,12 @@
  * A manifest with `"confine": "required"` never starts unconfined, whatever the config says.
  *
  * `plugins.confine.require` ("off" | "process" | "strict"; default "off") refuses unconfined set-ups:
- *   process  every process plugin runs under bwrap ("auto" acts as "bwrap"; "none", global or per
- *            plugin, is refused)
- *   strict   process, and only the harness's own plugins (<root>/plugins) run in-process, no plugin
- *            host has `capabilities.exec`, `plugins.trusted` is exactly the harness's plugins folder,
- *            `capabilities.undeclared` is "deny", `capabilities.mode` "enforce", and
- *            `plugins.hostPermissions` is not false
+ *   process  every process plugin and plugin host runs under bwrap ("auto" acts as "bwrap"; "none",
+ *            global or per plugin, is refused)
+ *   strict   process, and only the harness's own plugins (<root>/plugins) run in-process, bwrap
+ *            can forbid nested user namespaces (--disable-userns), `plugins.trusted` is exactly
+ *            the harness's plugins folder, `capabilities.undeclared` is "deny",
+ *            `capabilities.mode` "enforce", and `plugins.hostPermissions` is not false
  * Kernel-wide violations stop the start (requireViolations, from loadPlugins before any setup);
  * a plugin that breaks the rule fails to load (pluginViolation), the others start.
  * A manifest can mount folders named in its own config (`"mounts": {"ro": ["config:roots"]}`):
@@ -226,7 +229,9 @@ export function requireViolations(kernel: ConfineKernel): string[] {
 
 /**
  * Why one plugin may not load under `plugins.confine.require: "strict"` (null: it may). Process
- * plugins are checked when they start (confinement()).
+ * plugins and plugin hosts are checked when they start (confinement(), hostConfinement()): they
+ * must run under bwrap, a host's child processes (`capabilities.exec`) included, and bwrap must be
+ * able to forbid nested user namespaces.
  */
 export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): string | null {
   if (requireLevel(kernel) !== 'strict') {
@@ -235,9 +240,6 @@ export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): stri
   const at = '(plugins.confine.require: "strict")'
   if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
     return `runs in-process but is not one of the harness's own plugins (${ownPluginDir(kernel)}) ${at}`
-  }
-  if (m.mode?.startsWith('host:') && declared(m, 'exec') === true) {
-    return `has capabilities.exec in a plugin host: its child processes escape Node's permission model ${at}`
   }
   return null
 }
