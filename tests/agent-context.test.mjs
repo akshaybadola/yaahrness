@@ -140,7 +140,10 @@ test('each compaction summarizes only the new events; earlier notes are referenc
     assert.equal(sums[1].payload.from, sums[0].payload.upto)
     const second = notes[1].messages
     assert.match(second[0].content, /## Events #0–#\d+\nNOTES-1/)
-    assert.ok(!JSON.stringify(second.slice(1)).includes('question 0'), 'old events not re-sent')
+    // the user's earlier words come as one block copied from the log; the events are not re-sent
+    assert.match(second[1].content, /^\[What the user wrote/)
+    assert.match(second[1].content, /question 0/)
+    assert.ok(!JSON.stringify(second.slice(2)).includes('question 0'), 'old events not re-sent')
     assert.ok(!JSON.stringify(second).includes('summary of the earlier conversation'))
     assert.match(second.at(-1).content, /^Write notes on conversation events #\d+–#\d+/)
     assertRebuildable(b, s)
