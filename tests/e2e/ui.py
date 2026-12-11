@@ -192,6 +192,11 @@ def stop_long_run(chat):
         "(e=>e&&e.innerText.includes('started'))(document.querySelector('.tool.running .tool-out'))"
     )
     before = count_processes("[m]ain.py")
+    check(
+        "Copy stays on finished answers while a tool runs, Regenerate waits",
+        page.locator('.msg.assistant button:has-text("Copy")').count() >= 1
+        and page.locator('button:has-text("Regenerate")').count() == 0,
+    )
     page.click('button:has-text("Stop")')
     page.wait_for_selector(".tool.cancelled", timeout=10000)
     page.wait_for_timeout(1500)
