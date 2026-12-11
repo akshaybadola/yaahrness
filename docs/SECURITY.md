@@ -311,7 +311,9 @@ scheduler jobs running, sandbox commands and open terminals). A service that thr
 
 The gateway in front (gateway/, docs/MULTIUSER.md) is the only thing the network reaches. Users
 sign in with an operator-issued key (only its scrypt hash is stored; per-address and per-user
-backoff); the browser holds a `__Host-` Secure, HttpOnly, SameSite=Strict cookie naming a
+backoff, kept across restarts in `lockouts.json`, 0600; a locked name refuses the right key too and
+answers alike for names that exist and names that do not, so the operator unlocks with
+`gateway user unlock`); the browser holds a `__Host-` Secure, HttpOnly, SameSite=Strict cookie naming a
 server-side session, never a kernel token. The gateway refuses another Host, cross-site requests
 and a foreign Origin, and asks `x-harness-request: 1` of unsafe methods; it then talks to the
 user's kernel over its 0600 unix socket with that kernel's token, dropping the browser's Cookie,
