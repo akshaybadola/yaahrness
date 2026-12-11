@@ -611,10 +611,10 @@ const Message = memo(function Message({
                 )}
               </div>
             )}
-            {!running && !m.draft && m.content && (
+            {!m.draft && m.content && (
               <div className="actions">
                 <button onClick={() => navigator.clipboard.writeText(m.content)}>Copy</button>
-                {isLast && (
+                {isLast && !running && (
                   <button
                     onClick={onRegenerate}
                     title="Forks the chat just before this answer and asks again"
