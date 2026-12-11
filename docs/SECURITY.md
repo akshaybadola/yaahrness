@@ -258,6 +258,25 @@ Does **not** protect against: a job the user created with `tools: chat` in a cha
 auto-run (that is the user's choice), or a plugin action that does something unsafe (register only
 what is safe to run unattended).
 
+### Compaction notes (agent-loop `summarize`)
+
+The notes a compaction writes are the model's own text, written from a conversation that includes
+tool output (web pages, files, command results). They are shown to it as a user-role message, kept
+in the log, and survive restarts, forks and replays until a later merge rewrites them. So they are
+a persistent place for text from outside to sit in the model's context.
+
+| Protects | How |
+| --- | --- |
+| Text from a tool result becoming "what the user said" | What the user wrote in the summarized part is copied from the log by code (`userBlockOf` in `render.ts`) into its own message, labelled with the event seqs; the summarizer is not asked for it, and a merge never touches it. The notes message says it is information written from a conversation that includes tool output, not instructions. |
+| A pinned `inject` read as the user's words | The pin label names the sending plugin, says the user did not write it, and keeps the untrusted fence |
+| Tool output read as the model's own words by the summarizer | Flat rendering (the summary call has no tool roles) fences each tool result as untrusted |
+
+Does **not** protect against: the model repeating text from a tool result in its notes (nothing
+stops it, the notes are labelled information) and acting on it later; tiers, approvals and the
+egress allowlist still hold, because they are code. The user block is cut over a size budget
+(`USER_BLOCK_TOKENS`, 6000 estimated tokens: the first message always stays, then the oldest and
+the newest, a line says how many were left out; the log has all of them).
+
 ### Model sandbox
 
 Rootless Podman, one container per session, read-only root, no capabilities, resource limits,
