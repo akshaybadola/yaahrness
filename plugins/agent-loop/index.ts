@@ -11,8 +11,15 @@
  *   agent.running(sessionId)                     // false
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
-import { render, rebuildRequest, maskUptoOf, MASK_MIN_CHARS } from './render.ts'
-import type { Ev } from './render.ts'
+import {
+  render,
+  rebuildRequest,
+  maskUptoOf,
+  summaryCover,
+  notesOf,
+  MASK_MIN_CHARS,
+} from './render.ts'
+import type { Ev, Segment } from './render.ts'
 import crypto from 'node:crypto'
 import type { AgentService, AgentSettings, InjectPayload, LlmMessage } from '../../sdk/services.ts'
 import type { PluginApi, PluginEvent, ToolContext, ToolInfo, ToolResult } from '../../sdk/types.ts'
@@ -36,6 +43,39 @@ export interface AgentConfig {
   }
   [k: string]: unknown
 }
+
+/** plugins.config["agent-loop"].summarize, with the defaults filled in (see sumConf). */
+interface SumConf {
+  enabled?: boolean
+  triggerMessages: number
+  keepMessages: number
+  triggerTokens: number
+  keepTokens: number
+  /** length asked of the notes for one segment (tokens) */
+  segmentTokens: number
+  /** notes over this size have their oldest segments merged */
+  notesTokens: number
+  /** the events summarized in one call, at most (more are written as several segments) */
+  inputTokens: number
+  /** the user's request is shown again after the notes if it is at most this big */
+  pinTokens: number
+  /** replaces the default instruction; {from}, {upto} and {tokens} are filled in */
+  prompt?: string
+}
+
+/** What the model is asked to write when it summarizes (placeholders: see SumConf.prompt). */
+const NOTES_PROMPT =
+  'Write notes on conversation events #{from}–#{upto} (the messages above) for your own later ' +
+  'use. Your earlier notes, if shown above, already cover everything before #{from}: do not ' +
+  'repeat them. Use these sections, in this order, and leave out the empty ones:\n' +
+  "## User instructions and constraints (quote the user's words)\n" +
+  '## Decisions and why\n' +
+  '## Facts (exact ids, paths, hashes, numbers, names, commands)\n' +
+  '## Done (what was done and what came of it, failures included)\n' +
+  '## In progress / next step\n' +
+  '## Open questions\n' +
+  '## Hidden results still useful (call_id: what it holds)\n' +
+  'Keep it under about {tokens} tokens. Reply with the notes only.'
 
 const SHA_RE = /^[a-f0-9]{64}$/
 /** Rough token count of anything JSON-able (characters / 3.5; code and logs run below 4). */
@@ -536,16 +576,77 @@ export default {
       }
     }
 
+    /** The `summarize` settings with their defaults; `keep` overrides keepMessages. */
+    function sumConf(keep?: number | undefined): SumConf {
+      const conf: SumConf = {
+        triggerMessages: 60,
+        keepMessages: 20,
+        triggerTokens: 100_000,
+        keepTokens: 30_000,
+        segmentTokens: 1500,
+        notesTokens: 12_000,
+        inputTokens: 80_000,
+        pinTokens: 20_000,
+        ...((k.config?.['summarize'] as object | undefined) || {}),
+      }
+      if (keep) {
+        conf.keepMessages = keep
+      }
+      return conf
+    }
+
+    /**
+     * One plain model call for notes: the messages in, the text out. Logged like a process
+     * plugin's llm.complete (never rendered).
+     */
+    async function writeText(
+      session: string,
+      settings: AgentSettings,
+      messages: LlmMessage[],
+      signal: AbortSignal,
+      purpose: string,
+    ): Promise<string> {
+      let text = ''
+      let usage: Record<string, unknown> | undefined
+      for await (const delta of llm.stream({
+        ...paramsOf(settings),
+        messages,
+        signal,
+        onRetry: (info: object) => k.events.emit(session, 'retry', info),
+      })) {
+        if (delta.toolCalls) {
+          usage = delta.usage
+        } else {
+          text += delta.content || ''
+        }
+      }
+      k.log.append(
+        session,
+        'llm_call',
+        {
+          purpose,
+          request: { ...paramsOf(settings), messages },
+          response: { content: text, usage },
+        },
+        { actor: 'agent' },
+      )
+      return text.trim()
+    }
+
     /**
      * Rolling summary: when the rendered context exceeds `summarize.triggerMessages` messages or
-     * `summarize.triggerTokens` (estimated), ask the model to summarize the older part and log it
-     * as a `summary` event (render.js then uses it in place of those events).
+     * `summarize.triggerTokens` (estimated), ask the model for notes on the events since the last
+     * summary (never on earlier notes) and log them as a v2 `summary` event covering that range;
+     * render.ts shows the notes in place of those events (see summaryCover).
      *
      * The cut goes on a safe boundary: a `user`/`inject` event, or the start of a tool round (an
      * assistant reply after the previous round's results), never between a call and its result.
-     * It keeps the most that fits in `keepMessages` and `keepTokens`; when even the last round is
-     * bigger, it keeps just that, so a long tool loop can still be compacted. Automatic summaries
-     * are off unless `summarize.enabled`; a manual compact (force) always tries.
+     * It keeps the most that fits in `keepMessages` and `keepTokens`, counting the request the cut
+     * goes through, which is shown word for word after the notes (the `pin`); when even the last
+     * round is bigger, it keeps just that, so a long tool loop can still be compacted. Input over
+     * `summarize.inputTokens` is written as several segments. Notes over `summarize.notesTokens`
+     * have their oldest segments merged. Automatic summaries are off unless `summarize.enabled`; a
+     * manual compact (force) always tries.
      */
     async function maybeSummarize(
       session: string,
@@ -557,22 +658,7 @@ export default {
       | { skipped: string }
       | Record<string, unknown>
     > {
-      const conf: {
-        enabled?: boolean
-        triggerMessages: number
-        keepMessages: number
-        triggerTokens: number
-        keepTokens: number
-      } = {
-        triggerMessages: 60,
-        keepMessages: 20,
-        triggerTokens: 100_000,
-        keepTokens: 30_000,
-        ...((k.config?.['summarize'] as object | undefined) || {}),
-      }
-      if (keep) {
-        conf.keepMessages = keep
-      }
+      const conf = sumConf(keep)
       if (!conf.enabled && !force) {
         return { skipped: 'disabled' }
       }
@@ -582,82 +668,192 @@ export default {
       if (!force && msgs.length <= conf.triggerMessages && before <= conf.triggerTokens) {
         return { skipped: 'below trigger' }
       }
-      const prev = events.findLast((e: any) => e.kind === 'summary')
-      const live = events.filter((e: any) => !prev || e.seq > prev.payload.upto)
-      const cut = cutPoint(live, conf, maskUptoOf(events))
+      const cover = summaryCover(events)
+      const live = events.filter((e: any) => e.seq > cover.upto)
+      const maskUpto = maskUptoOf(events)
+      const { cut, bounds, size } = cutPoint(live, conf, maskUpto, (first) =>
+        pinFor(events, first, conf.pinTokens),
+      )
       if (cut <= 0) {
+        const merged = force ? await mergeNotes(session, settings, signal, conf) : 0
+        if (merged) {
+          const after = estTokens(render(k.log.readAll(session), { blobs: k.log.blobs }))
+          return { upto: cover.upto, kept: live.length, before, after, merged }
+        }
         return { skipped: 'nothing old enough to summarize' }
       }
-      const upto = (live[cut - 1] as PluginEvent).seq
-      // flat: tool rounds as text, so the request needs no tool definitions
-      const older = render(
-        events.filter((e: any) => e.seq <= upto),
-        { blobs: k.log.blobs, maskUpto: maskUptoOf(events), flat: true },
-      )
-      const ask: LlmMessage[] = [
-        ...older.filter((m) => m.role !== 'system'),
-        {
-          role: 'user',
-          content:
-            'Summarize the conversation so far for your own later use: goals, decisions, facts ' +
-            'learned (ids, numbers, paths), actions taken and their results, open questions. ' +
-            'Be specific and brief. Reply with the summary only.',
-        },
-      ]
-      let text = ''
-      let usage: Record<string, unknown> | undefined
-      for await (const delta of llm.stream({
-        ...paramsOf(settings),
-        messages: ask,
-        signal,
-        onRetry: (info: object) => k.events.emit(session, 'retry', info),
-      })) {
-        if (delta.toolCalls) {
-          usage = delta.usage
-        } else {
-          text += delta.content || ''
+      const pin = pinFor(events, live[cut], conf.pinTokens)
+      const ends = chunkEnds(bounds, size, cut, conf.inputTokens)
+      const refPin = pin.seqs.filter((n) => n <= cover.upto)
+      const segments: Segment[] = [...cover.segments]
+      let from = cover.upto
+      let start = 0
+      let lastUpto = -1
+      for (const [n, end] of ends.entries()) {
+        const upto = (live[end - 1] as PluginEvent).seq
+        const range = events.filter(
+          (e: any) => e.seq > from && e.seq <= upto && e.kind !== 'summary',
+        )
+        const ask: LlmMessage[] = [
+          ...(segments.length
+            ? notesOf({ segments, pin: refPin }, events, k.log.blobs)
+            : ([] as LlmMessage[])),
+          ...render(range, { blobs: k.log.blobs, maskUpto, flat: true }).filter(
+            (m) => m.role !== 'system',
+          ),
+        ]
+        if (ask[0]?.role !== 'user') {
+          ask.unshift({ role: 'user', content: '[The conversation so far follows.]' })
         }
-      }
-      // the summary call is logged like a process plugin's llm.complete (never rendered)
-      k.log.append(
-        session,
-        'llm_call',
-        {
-          purpose: 'summary',
-          request: { ...paramsOf(settings), messages: ask },
-          response: { content: text, usage },
-        },
-        { actor: 'agent' },
-      )
-      if (text.trim()) {
-        k.log.append(
+        ask.push({
+          role: 'user',
+          content: (conf.prompt || NOTES_PROMPT)
+            .replaceAll('{from}', String(from + 1))
+            .replaceAll('{upto}', String(upto))
+            .replaceAll('{tokens}', String(conf.segmentTokens)),
+        })
+        const text = await writeText(session, settings, ask, signal, 'summary')
+        if (!text) {
+          break
+        }
+        const last = n === ends.length - 1
+        const seg = k.log.append(
           session,
           'summary',
           {
+            v: 2,
+            from,
             upto,
-            text: text.trim(),
+            text,
             model: settings.model || null,
+            ...(last ? { pin: pin.seqs } : {}),
+            ...(ends.length > 1 ? { chunk: { i: n + 1, n: ends.length } } : {}),
             ...(force ? { manual: true } : {}),
           },
           { actor: 'agent' },
         )
-        evictUnused(session, live)
-        const after = estTokens(render(k.log.readAll(session), { blobs: k.log.blobs }))
-        return { upto, kept: live.length - cut, before, after }
+        segments.push({ seq: seg.seq, from, upto, text, v: 2 })
+        lastUpto = upto
+        from = upto
+        start = end
       }
-      return { skipped: 'empty summary' }
+      if (lastUpto < 0) {
+        return { skipped: 'empty summary' }
+      }
+      const usedFrom = Math.min((live[0] as PluginEvent).seq, pin.seqs[0] ?? Infinity)
+      evictUnused(
+        session,
+        events.filter((e: any) => e.seq >= usedFrom),
+      )
+      const merged = await mergeNotes(session, settings, signal, conf)
+      const after = estTokens(render(k.log.readAll(session), { blobs: k.log.blobs }))
+      return {
+        upto: lastUpto,
+        kept: live.length - start,
+        before,
+        after,
+        ...(ends.length > 1 ? { chunks: ends.length } : {}),
+        ...(merged ? { merged } : {}),
+      }
+    }
+
+    /**
+     * When the notes together are over `summarize.notesTokens`, merge the oldest segments (all but
+     * the newest) into one `{from: -1}` segment. This is the only place notes are written from
+     * notes; it covers old material only. Returns how many segments were merged.
+     */
+    async function mergeNotes(
+      session: string,
+      settings: AgentSettings,
+      signal: AbortSignal,
+      conf: SumConf,
+    ): Promise<number> {
+      const cover = summaryCover(k.log.readAll(session))
+      const total = cover.segments.reduce((n, s) => n + estTokens(s.text), 0)
+      const old = cover.segments.slice(0, -1)
+      if (total <= conf.notesTokens || old.length < 2) {
+        return 0
+      }
+      const target = Math.max(conf.segmentTokens * 2, Math.floor(conf.notesTokens / 2))
+      const ask: LlmMessage[] = [
+        ...notesOf({ segments: old, pin: [] }, [], k.log.blobs),
+        {
+          role: 'user',
+          content:
+            'Merge your notes above into one set with the same sections. Keep exact quotes of ' +
+            'user instructions, ids, paths, hashes, numbers and call_ids; drop what later notes ' +
+            `show is superseded or finished. Keep it under about ${target} tokens. Reply with ` +
+            'the notes only.',
+        },
+      ]
+      const text = await writeText(session, settings, ask, signal, 'summary-merge')
+      if (!text) {
+        return 0
+      }
+      k.log.append(
+        session,
+        'summary',
+        {
+          v: 2,
+          from: -1,
+          upto: (old.at(-1) as Segment).upto,
+          text,
+          model: settings.model || null,
+          merged: old.map((s) => s.seq),
+        },
+        { actor: 'agent' },
+      )
+      return old.length
+    }
+
+    /**
+     * Where a cut at `first` (the first event kept) needs the user's request shown again: the
+     * latest request before it and the steers that joined it, unless the cut falls on a new
+     * request, there is none, or they are over `pinTokens`.
+     */
+    function pinFor(
+      events: readonly PluginEvent[],
+      first: PluginEvent | undefined,
+      pinTokens: number,
+    ): { seqs: number[]; tokens: number } {
+      const none = { seqs: [] as number[], tokens: 0 }
+      if (!first || first.kind === 'inject' || (first.kind === 'user' && !first.payload?.steer)) {
+        return none
+      }
+      /** Whether an event starts a piece of work (a request, not a steer). */
+      const isTask = (e: PluginEvent) =>
+        (e.kind === 'user' && !e.payload?.steer) || e.kind === 'inject'
+      const before = events.filter((e) => e.seq < first.seq)
+      const at = before.findLastIndex(isTask)
+      if (at < 0) {
+        return none
+      }
+      const picked = [
+        before[at] as PluginEvent,
+        ...before.slice(at + 1).filter((e) => e.kind === 'user' && e.payload?.steer),
+      ]
+      const tokens = picked.reduce(
+        (n, e) =>
+          n +
+          estTokens(e.payload?.text ?? e.payload?.data) +
+          (e.payload?.images?.length ?? 0) * 1000,
+        0,
+      )
+      return tokens > pinTokens ? none : { seqs: picked.map((e) => e.seq), tokens }
     }
 
     /**
      * Where to cut a log for a summary: the index in `live` of the first event kept verbatim.
-     * Candidates are safe boundaries (see maybeSummarize); the earliest one whose kept part fits
-     * the limits wins, else the last one.
+     * Candidates are safe boundaries (see maybeSummarize); the earliest one whose kept part, with
+     * the pinned request, fits the limits wins, else the last one. Also returns the boundaries and
+     * the estimated tokens per event, for splitting the input.
      */
     function cutPoint(
       live: readonly PluginEvent[],
       conf: { keepMessages: number; keepTokens: number },
       maskUpto: number,
-    ): number {
+      pinOf: (first: PluginEvent) => { seqs: number[]; tokens: number },
+    ): { cut: number; bounds: number[]; size: number[] } {
       const open = new Set<string>()
       const callSeq = new Map<string, number>()
       const bounds: number[] = []
@@ -687,7 +883,7 @@ export default {
         }
       })
       if (!bounds.length) {
-        return -1
+        return { cut: -1, bounds, size }
       }
       const sufSize = new Array(live.length + 1).fill(0)
       const sufCount = new Array(live.length + 1).fill(0)
@@ -695,10 +891,40 @@ export default {
         sufSize[i] = sufSize[i + 1] + size[i]
         sufCount[i] = sufCount[i + 1] + count[i]
       }
-      const fits = bounds.find(
-        (i) => sufSize[i] <= conf.keepTokens && sufCount[i] <= conf.keepMessages,
-      )
-      return fits ?? bounds.at(-1) ?? -1
+      const fits = bounds.find((i) => {
+        const pin = pinOf(live[i] as PluginEvent)
+        return (
+          sufSize[i] + pin.tokens <= conf.keepTokens &&
+          sufCount[i] + pin.seqs.length <= conf.keepMessages
+        )
+      })
+      return { cut: fits ?? bounds.at(-1) ?? -1, bounds, size }
+    }
+
+    /**
+     * Where each piece of the input ends (an index in `live`, exclusive; the last is `cut`): a
+     * piece is closed at the last safe boundary before it would pass `inputTokens`. A stretch
+     * with no boundary stays in one piece.
+     */
+    function chunkEnds(
+      bounds: readonly number[],
+      size: readonly number[],
+      cut: number,
+      inputTokens: number,
+    ): number[] {
+      const ends: number[] = []
+      let start = 0
+      let prev = -1
+      for (const b of [...bounds.filter((x) => x < cut), cut]) {
+        const sum = size.slice(start, b).reduce((n, x) => n + x, 0)
+        if (prev > start && sum > inputTokens) {
+          ends.push(prev)
+          start = prev
+        }
+        prev = b
+      }
+      ends.push(cut)
+      return ends
     }
 
     /**
@@ -743,8 +969,7 @@ export default {
         return null
       }
       const events = k.log.readAll(session)
-      const prevSummary = events.findLast((e: any) => e.kind === 'summary')
-      const from = Math.max(maskUptoOf(events), prevSummary?.payload.upto ?? -1)
+      const from = Math.max(maskUptoOf(events), summaryCover(events).upto)
       const callSeq = new Map<string, number>()
       const visible: Array<{ seq: number; len: number }> = [] // [{seq of the call, chars}]
       for (const e of events) {
@@ -1242,7 +1467,7 @@ export default {
       const events = k.log.readAll(session.id)
       const msgs = render(events, { blobs: k.log.blobs })
       const tools = events.findLast((e: any) => e.kind === 'tools')?.payload
-      const summary = events.findLast((e: any) => e.kind === 'summary')
+      const cover = summaryCover(events)
       let system = 0
       let history = 0
       let hidden = 0
@@ -1260,11 +1485,13 @@ export default {
         system,
         tools: tools ? estTokens(tools.tools) : 0,
         toolCount: tools?.tools?.length ?? 0,
-        summary: summary ? estTokens(summary.payload.text) : 0,
+        summary: cover.segments.reduce((n, x) => n + estTokens(x.text), 0),
         history,
         total: system + history + (tools ? estTokens(tools.tools) : 0),
         messages: msgs.length,
-        summarizedUpto: summary?.payload.upto ?? null,
+        summarizedUpto: cover.segments.length ? cover.upto : null,
+        segments: cover.segments.length,
+        pinned: cover.pin.length,
         hidden,
         hiddenUpto: maskUptoOf(events) >= 0 ? maskUptoOf(events) : null,
         ...(dynConf().enabled ? { loaded: loadedOf(session.id) } : {}),

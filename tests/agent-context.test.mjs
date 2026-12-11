@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { boot, newSession, events, until } from './helpers.mjs'
-import { rebuildRequest } from '../plugins/agent-loop/render.ts'
+import { rebuildRequest, summaryCover } from '../plugins/agent-loop/render.ts'
 
 const P = ['fake-llm', 'agent-loop', 'approvals']
 
@@ -73,13 +73,231 @@ test('compact cuts inside one long tool loop; summary request has no tool roles'
     await send(b, s, 'continue')
     await finished(b, s)
     const sent = globalThis.__llm.requests.at(-1)
-    assert.match(sent.messages[0].content, /summary of the earlier conversation/)
+    assert.match(sent.messages[0].content, /your own summary, not a new message from the user/)
     assert.ok(sent.messages.filter((m) => m.role === 'tool').length < 12)
     // every tool message still answers a call in the same request
     const ids = new Set(sent.messages.flatMap((m) => (m.tool_calls || []).map((c) => c.id)))
     for (const m of sent.messages.filter((x) => x.role === 'tool')) {
       assert.ok(ids.has(m.tool_call_id), `orphan result ${m.tool_call_id}`)
     }
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
+/** Answer every request: notes for a summary call, 'MERGED-NOTES' for a merge, else an echo. */
+function respond(notes, merges, noteText = (n) => `NOTES-${n}`) {
+  const fn = (req) => {
+    const last = req.messages.at(-1).content
+    if (/^Write notes on/.test(last)) {
+      notes.push(req)
+      return { content: noteText(notes.length) }
+    }
+    if (/^Merge your notes/.test(last)) {
+      merges.push(req)
+      return { content: 'MERGED-NOTES' }
+    }
+    return { content: `answer to ${last}` }
+  }
+  globalThis.__llm.script.length = 0
+  globalThis.__llm.requests.length = 0
+  for (let i = 0; i < 300; i += 1) {
+    globalThis.__llm.script.push(fn)
+  }
+}
+
+/** A session with one request and `rounds` tool rounds (results of about 860 tokens). */
+async function toolLoop(b, s, text, rounds) {
+  b.kernel.tools.register({ name: 'big', tier: 'READ', run: () => 'x'.repeat(3000) }, 'tester')
+  globalThis.__llm.script.length = 0
+  globalThis.__llm.requests.length = 0
+  for (let i = 0; i < rounds; i += 1) {
+    globalThis.__llm.script.push(tc(`c${i}`, 'big'))
+  }
+  globalThis.__llm.script.push({ content: 'all done' })
+  await send(b, s, text)
+  await finished(b, s)
+}
+
+test('each compaction summarizes only the new events; earlier notes are reference only', async () => {
+  const b = await bootWith({
+    hideToolResults: { enabled: false },
+    summarize: { enabled: true, triggerMessages: 6, keepMessages: 3 },
+  })
+  try {
+    const s = newSession(b)
+    const notes = []
+    respond(notes, [])
+    for (let i = 0; i < 8; i += 1) {
+      await send(b, s, `question ${i}`)
+      await finished(b, s)
+    }
+    const sums = events(b, s, 'summary')
+    assert.ok(sums.length >= 2, `${sums.length} summaries`)
+    assert.equal(sums[0].payload.v, 2)
+    assert.equal(sums[0].payload.from, -1)
+    assert.equal(sums[1].payload.from, sums[0].payload.upto)
+    const second = notes[1].messages
+    assert.match(second[0].content, /## Events #0–#\d+\nNOTES-1/)
+    assert.ok(!JSON.stringify(second.slice(1)).includes('question 0'), 'old events not re-sent')
+    assert.ok(!JSON.stringify(second).includes('summary of the earlier conversation'))
+    assert.match(second.at(-1).content, /^Write notes on conversation events #\d+–#\d+/)
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
+test('a cut inside a tool loop shows the request again word for word (pin)', async () => {
+  const b = await bootWith({ hideToolResults: { enabled: false } })
+  try {
+    const s = newSession(b)
+    await toolLoop(b, s, 'NEVER touch x. Fix y.', 12)
+    globalThis.__llm.script.push({ content: 'NOTES' })
+    const r = await b.api('POST', `/agent-loop/sessions/${s}/compact`, { keep: 6 })
+    assert.equal(r.status, 200)
+    const sum = events(b, s, 'summary').at(-1).payload
+    assert.deepEqual(sum.pin, [events(b, s, 'user')[0].seq])
+    globalThis.__llm.script.push({ content: 'next' })
+    await send(b, s, 'continue')
+    await finished(b, s)
+    const sent = globalThis.__llm.requests.at(-1)
+    const pinned = sent.messages.find((m) => String(m.content).includes('NEVER touch x. Fix y.'))
+    assert.match(pinned.content, /^\[The request you are working on \(#\d+\)/)
+    assert.ok(pinned.content.endsWith('NEVER touch x. Fix y.'))
+    const ctx = (await b.api('GET', `/agent-loop/sessions/${s}/context`)).json
+    assert.equal(ctx.segments, 1)
+    assert.equal(ctx.pinned, 1)
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
+test('a cut on a new request pins nothing', async () => {
+  const b = await bootWith({
+    hideToolResults: { enabled: false },
+    summarize: { enabled: true, triggerMessages: 6, keepMessages: 3 },
+  })
+  try {
+    const s = newSession(b)
+    respond([], [])
+    for (let i = 0; i < 4; i += 1) {
+      await send(b, s, `question ${i}`)
+      await finished(b, s)
+    }
+    const sums = events(b, s, 'summary')
+    assert.ok(sums.length >= 1)
+    assert.deepEqual(sums[0].payload.pin, [])
+  } finally {
+    await b.close()
+  }
+})
+
+test('input over inputTokens is written as several contiguous segments', async () => {
+  const b = await bootWith({
+    hideToolResults: { enabled: false },
+    summarize: { inputTokens: 1500 },
+  })
+  try {
+    const s = newSession(b)
+    await toolLoop(b, s, 'big job', 12)
+    const asks = []
+    globalThis.__llm.script.length = 0
+    for (let i = 0; i < 20; i += 1) {
+      globalThis.__llm.script.push((req) => {
+        asks.push(req)
+        return { content: `PART-${asks.length}` }
+      })
+    }
+    const r = await b.api('POST', `/agent-loop/sessions/${s}/compact`, { keep: 2 })
+    assert.equal(r.status, 200)
+    assert.ok(r.json.chunks > 1, JSON.stringify(r.json))
+    const sums = events(b, s, 'summary').map((e) => e.payload)
+    assert.equal(sums.length, r.json.chunks)
+    assert.equal(sums[0].from, -1)
+    sums.forEach((x, i) => {
+      assert.deepEqual(x.chunk, { i: i + 1, n: sums.length })
+      assert.equal('pin' in x, i === sums.length - 1)
+      if (i) {
+        assert.equal(x.from, sums[i - 1].upto)
+      }
+    })
+    assert.match(asks[1].messages[0].content, /PART-1/)
+    assert.equal(summaryCover(events(b, s)).segments.length, sums.length)
+    globalThis.__llm.script.push({ content: 'next' })
+    await send(b, s, 'continue')
+    await finished(b, s)
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
+test('notes over notesTokens: the oldest segments are merged, the newest stays', async () => {
+  const b = await bootWith({
+    hideToolResults: { enabled: false },
+    summarize: {
+      enabled: true,
+      triggerMessages: 6,
+      keepMessages: 3,
+      notesTokens: 60,
+      segmentTokens: 100,
+    },
+  })
+  try {
+    const s = newSession(b)
+    const notes = []
+    const merges = []
+    respond(notes, merges, (n) => `NOTES-${n} ` + 'z'.repeat(200))
+    for (let i = 0; i < 10; i += 1) {
+      await send(b, s, `question ${i}`)
+      await finished(b, s)
+    }
+    assert.ok(merges.length >= 1, 'merged')
+    assert.match(merges[0].messages[0].content, /NOTES-1 z+/)
+    const merged = events(b, s, 'summary').find((e) => e.payload.merged)
+    assert.ok(merged.payload.merged.length >= 2)
+    assert.equal(merged.payload.from, -1)
+    const cover = summaryCover(events(b, s))
+    assert.equal(cover.segments[0].text, 'MERGED-NOTES')
+    cover.segments.slice(1).forEach((x, i) => {
+      assert.equal(x.from, cover.segments[i].upto)
+    })
+    assert.match(globalThis.__llm.requests.at(-1).messages[0].content, /MERGED-NOTES/)
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
+test('a log with an old summary keeps working; the next summary stacks on it', async () => {
+  const b = await bootWith({ hideToolResults: { enabled: false } })
+  try {
+    const s = newSession(b)
+    const notes = []
+    respond(notes, [])
+    await send(b, s, 'first')
+    await finished(b, s)
+    const upto = events(b, s, 'assistant')[0].seq
+    b.kernel.store
+      .open(s)
+      .append('summary', { upto, text: 'OLD NOTES', model: null }, { actor: 'agent' })
+    await send(b, s, 'second')
+    await finished(b, s)
+    assert.match(globalThis.__llm.requests.at(-1).messages[0].content, /^\[summary of the earlier/)
+    assertRebuildable(b, s)
+    await send(b, s, 'third')
+    await finished(b, s)
+    const r = await b.api('POST', `/agent-loop/sessions/${s}/compact`, { keep: 2 })
+    assert.equal(r.status, 200)
+    assert.equal(events(b, s, 'summary').at(-1).payload.from, upto)
+    assert.match(notes[0].messages[0].content, /## Events #0–#\d+\nOLD NOTES/)
+    await send(b, s, 'fourth')
+    await finished(b, s)
+    const first = globalThis.__llm.requests.at(-1).messages[0].content
+    assert.match(first, /OLD NOTES[\s\S]*NOTES-1/)
     assertRebuildable(b, s)
   } finally {
     await b.close()

@@ -146,8 +146,8 @@ function labelled(m: LlmMessage, label: string): LlmMessage {
  * The messages that stand for the summarized part of a log: the notes, then the pinned user
  * messages word for word.
  */
-function notesOf(
-  cover: Cover,
+export function notesOf(
+  cover: Pick<Cover, 'segments' | 'pin'>,
   events: readonly Ev[],
   blobs: Pick<BlobStore, 'getDataUrl'> | undefined,
 ): LlmMessage[] {
@@ -163,7 +163,7 @@ function notesOf(
     },
   ]
   for (const seq of cover.pin) {
-    const ev = events.find((e) => e.seq === seq && e.kind === 'user')
+    const ev = events.find((e) => e.seq === seq && (e.kind === 'user' || e.kind === 'inject'))
     if (!ev) {
       continue
     }
