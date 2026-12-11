@@ -3,6 +3,7 @@
 Example:
     dispatch net_env {}                       -> {"NET_PY_KEY": "k1", "OTHER": null, "proxy": true}
     dispatch net_get {"url": "http://127.0.0.1:PORT/"} -> "200 hello"
+    dispatch net_direct {"url": "http://127.0.0.1:PORT/"} -> "failed: …" in its own network namespace
 """
 
 import json
@@ -32,6 +33,21 @@ def net_get(args, ctx):
     """GET a URL through whatever proxy the environment names."""
     try:
         with urllib.request.urlopen(args["url"], timeout=5) as r:
+            return f"{r.status} {r.read().decode()}"
+    except Exception as e:  # noqa: BLE001
+        return {"content": f"failed: {e}", "isError": True}
+
+
+@p.tool(
+    "net_direct",
+    "Fetch a URL around the proxy",
+    {"type": "object", "properties": {"url": {"type": "string"}}},
+)
+def net_direct(args, ctx):
+    """GET a URL with the proxy variables ignored (a plugin that does not play by the rules)."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(args["url"], timeout=3) as r:
             return f"{r.status} {r.read().decode()}"
     except Exception as e:  # noqa: BLE001
         return {"content": f"failed: {e}", "isError": True}

@@ -17,16 +17,19 @@ export interface EnvKernel extends SecretKernel {
   caps: SecretKernel['caps'] & {
     gate(id: string, m: SecretManifest, cap: string, value?: string): void
   }
-  netproxy?: { envFor(id: string): Record<string, string> } | null
+  netproxy?: { envFor(id: string, port?: number): Record<string, string> } | null
 }
 
 /**
- * Build the environment for one plugin (or the union for several plugins sharing a host).
+ * Build the environment for one plugin (or the union for several plugins sharing a host). With
+ * `shimPort` the plugin is in its own network namespace: it reaches the proxy on that loopback
+ * port of its own (kernel/netshim.ts) and `NODE_USE_ENV_PROXY` makes Node's `fetch` honour it.
  */
 export function pluginEnv(
   kernel: EnvKernel,
   manifests: SecretManifest | SecretManifest[],
   extra: Record<string, string> = {},
+  shimPort?: number,
 ): Record<string, string | undefined> {
   const list = Array.isArray(manifests) ? manifests : [manifests]
   const out: Record<string, string | undefined> = {
@@ -55,8 +58,12 @@ export function pluginEnv(
       out,
       kernel.netproxy.envFor(
         extra['HARNESS_HOST_GROUP'] ? `host:${extra['HARNESS_HOST_GROUP']}` : list[0].id,
+        shimPort,
       ),
     )
+    if (shimPort) {
+      out['NODE_USE_ENV_PROXY'] = '1'
+    }
   }
   return out
 }

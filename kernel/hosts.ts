@@ -26,6 +26,7 @@ import {
   refusedMount,
   hostConfinement,
   bwrapCommand,
+  netMode,
   bwrapBin,
   commandRoots,
 } from './confine.ts'
@@ -36,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { Peer, lines } from './rpc.ts'
 import type { ChildProcess } from 'node:child_process'
 import { kernelMethods } from './remote.ts'
-import { declared } from './caps.ts'
+import { SHIM_PORT, SHIM_SOCKET } from './netshim.ts'
 import { readableSecrets } from './secrets.ts'
 import { pluginEnv } from './sandboxenv.ts'
 
@@ -145,7 +146,18 @@ export class PluginHosts {
             ? ['--allow-child-process', '--allow-worker']
             : []),
         ]
-    const env = pluginEnv(kernel, manifests, { HARNESS_HOST_GROUP: group })
+    // confined and declaring net: its own network namespace, the egress proxy only (netMode)
+    const netKind = conf.mode === 'bwrap' ? netMode(kernel, manifests) : 'host'
+    const viaProxy = netKind === 'proxy'
+    const env = pluginEnv(
+      kernel,
+      manifests,
+      {
+        HARNESS_HOST_GROUP: group,
+        ...(viaProxy ? { HARNESS_NET_SOCKET: SHIM_SOCKET } : {}),
+      },
+      viaProxy ? SHIM_PORT : undefined,
+    )
     kernel.log.debug(`starting plugin host "${group}"`, {
       members: manifests.map((m: any) => m.id).join(','),
       permissions: noPermissions ? 'off' : 'on',
@@ -157,10 +169,6 @@ export class PluginHosts {
     kernel.log.debug(`plugin host "${group}" node flags`, { execArgv })
     const first = manifests[0]
     const data = first ? this.dataDir(first.id) : kernel.home
-    const net = manifests.some((m: any) => {
-      const d = declared(m, 'net')
-      return Array.isArray(d) && d.length > 0
-    })
     let child: ChildProcess
     let confinement: Record<string, unknown>
     if (conf.mode === 'bwrap') {
@@ -170,7 +178,8 @@ export class PluginHosts {
         cwd: data,
         ro: [...reads, ...commandRoots(process.execPath, data)].filter((p) => !writes.has(p)),
         rw: [...writes],
-        net,
+        net: netKind === 'host',
+        proxy: viaProxy ? { socket: kernel.netproxy.socket } : undefined,
         userns: conf.userns !== false,
         home: data,
         bin: bwrapBin(kernel),
@@ -190,7 +199,8 @@ export class PluginHosts {
       confinement = {
         mode: 'bwrap',
         permissions: noPermissions ? 'off' : 'node',
-        net,
+        net: netKind === 'host',
+        network: netKind,
         userns: conf.userns !== false,
         ro: [...reads],
         rw: [...writes],

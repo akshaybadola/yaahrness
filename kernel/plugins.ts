@@ -186,6 +186,9 @@ export function discover(
             `"tenancy" must be "user" or "operator", not ${JSON.stringify(m.tenancy)}`,
           )
         }
+        if (m.network !== undefined && m.network !== 'host') {
+          throw new Error(`"network" must be "host" when given, not ${JSON.stringify(m.network)}`)
+        }
         if (m.entry !== undefined && (typeof m.entry !== 'string' || !inside(sub, m.entry))) {
           throw new Error(
             `"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`,

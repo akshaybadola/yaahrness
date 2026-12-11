@@ -5,8 +5,10 @@
  * interpreter lives in), its own folder and the Python SDK read-only, its data dir read-write, the folders it
  * declares in `capabilities.fs.read` / `fs.write`, a private /tmp, and nothing else: $HOME, the
  * harness data dir (sessions, blobs, the API token) and other plugins' folders do not exist inside.
- * Plugins that declare no `capabilities.net` also get no network (own network namespace); those
- * that do keep the host network so they can reach the egress proxy on 127.0.0.1 (see SECURITY.md).
+ * Every confined plugin and host has its own network namespace. One that declares `capabilities.net`
+ * reaches the kernel's egress proxy through a Unix socket bound into the sandbox and a loopback
+ * forwarder inside it (kernel/netshim.ts), and nothing else: see netMode(). Only a plugin whose
+ * manifest says `"network": "host"` keeps the host network (see SECURITY.md).
  *
  * Plugin hosts (kernel/hosts.ts) use the same sandbox around the whole host process, decided by
  * hostConfinement(): the strictest setting among the group's members wins.
@@ -54,6 +56,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { declared } from './caps.ts'
 import type { CapManifest } from './caps.ts'
 import { refusedFolder } from '../sdk/roots.ts'
+import { SHIM_PORT, SHIM_SOCKET } from './netshim.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type RequireLevel = 'off' | 'process' | 'strict'
@@ -106,6 +109,7 @@ export interface ConfineKernel {
   caps: { undeclared: string; mode: string }
   confineProbe?: Promise<ProbeResult>
   interpreterProbes?: Map<string, Promise<RunResult>>
+  netproxy?: { socket: string } | null
 }
 
 /** What probe() found: bwrap works (`ok`) and whether it can also forbid nested user namespaces. */
@@ -241,6 +245,9 @@ export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): stri
   if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
     return `runs in-process but is not one of the harness's own plugins (${ownPluginDir(kernel)}) ${at}`
   }
+  if (m.network === 'host' && !isOwnPlugin(kernel, m)) {
+    return `needs the host network ("network": "host") but is not one of the harness's own plugins ${at}`
+  }
   return null
 }
 
@@ -285,6 +292,28 @@ export function commandRoots(cmd: string, cwd: string): string[] {
   return [...out]
 }
 
+/** How a confined plugin or host reaches the network: not at all, only the egress proxy, or the host's. */
+export type NetMode = 'none' | 'proxy' | 'host'
+
+/**
+ * The network a confined plugin (or a host and its members) gets. A plugin without
+ * `capabilities.net` has none; one that declares it goes through the egress proxy; one whose
+ * manifest says `"network": "host"` keeps the host's network (it listens or connects on its own),
+ * and so does any plugin when the kernel has no proxy socket.
+ *
+ * Example:
+ *   netMode(kernel, [manifest])   // 'proxy'
+ */
+export function netMode(kernel: Pick<ConfineKernel, 'netproxy'>, list: ConfineManifest[]): NetMode {
+  if (!list.some((m) => ((d) => Array.isArray(d) && d.length > 0)(declared(m, 'net')))) {
+    return list.some((m) => m.network === 'host') ? 'host' : 'none'
+  }
+  if (list.some((m) => m.network === 'host') || !kernel.netproxy?.socket) {
+    return 'host'
+  }
+  return 'proxy'
+}
+
 /**
  * The bwrap command line for one confined process.
  *
@@ -294,6 +323,11 @@ export function commandRoots(cmd: string, cwd: string): string[] {
  * kernel exploits). `confinement()` reports whether this machine supports it. The environment
  * is whatever the caller passes to spawn (kernel/sandboxenv.ts); it is not cleared here because
  * secrets must not travel as `--setenv` arguments (visible in /proc/<pid>/cmdline).
+ *
+ * `net` shares the host network. `proxy` instead gives the sandbox its own (empty) network and
+ * binds the proxy's Unix socket at /run/netproxy.sock; a process plugin's command is wrapped in
+ * `node netshim.ts`, which listens on 127.0.0.1:3128 inside and forwards to it (a host starts the
+ * forwarder itself, `shim` left out).
  *
  * Example:
  *   bwrapCommand({ cmd: 'python3', args: ['p.py'], cwd: dir, ro: [dir], rw: [data], userns: false })
@@ -305,6 +339,7 @@ export function bwrapCommand({
   ro = [],
   rw = [],
   net = false,
+  proxy,
   userns = true,
   home,
   bin = 'bwrap',
@@ -315,6 +350,7 @@ export function bwrapCommand({
   ro?: string[]
   rw?: string[]
   net?: boolean
+  proxy?: { socket: string; shim?: { node: string; script: string } } | undefined
   userns?: boolean
   home?: string | undefined
   bin?: string
@@ -335,17 +371,37 @@ export function bwrapCommand({
   if (net) {
     a.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve')
   }
-  for (const p of uniq(ro)) {
+  const shim = proxy?.shim
+  const more = shim ? [path.dirname(shim.script), ...commandRoots(shim.node, cwd)] : []
+  for (const p of uniq([...ro, ...more])) {
     a.push('--ro-bind', p, p)
   }
   for (const p of uniq(rw)) {
     a.push('--bind', p, p)
   }
+  if (proxy) {
+    a.push('--bind', proxy.socket, SHIM_SOCKET)
+  }
   const h = home || rw[0]
   if (h) {
     a.push('--setenv', 'HOME', h)
   }
-  a.push('--chdir', cwd, '--', cmd, ...args)
+  if (proxy && shim) {
+    a.push(
+      '--chdir',
+      cwd,
+      '--',
+      shim.node,
+      shim.script,
+      SHIM_SOCKET,
+      String(SHIM_PORT),
+      '--',
+      cmd,
+      ...args,
+    )
+  } else {
+    a.push('--chdir', cwd, '--', cmd, ...args)
+  }
   return { cmd: bin, args: a }
 }
 

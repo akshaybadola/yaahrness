@@ -1,0 +1,11 @@
+{
+  "id": "host-net",
+  "version": "1.0.0",
+  "entry": "index.ts",
+  "description": "Test fixture: a Node plugin that declares capabilities.net and reports what its plugin host can reach: through the egress proxy (fetch) and directly (a raw TCP connect).",
+  "default": false,
+  "capabilities": {
+    "net": ["127.0.0.1"],
+    "tools": { "register": ["hnet_*"] }
+  }
+}
