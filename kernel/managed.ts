@@ -47,7 +47,7 @@ const harnessPlugin = (root: string, id: string) =>
  * harness's own folder in-process, grants a plugin more than its manifest, or weakens capability
  * checks and confinement. Extra plugin folders are allowed; their plugins run out of process.
  */
-export function managedProblems(kernel: Pick<Kernel, 'config' | 'root'>): string[] {
+export function managedProblems(kernel: Pick<Kernel, 'config' | 'root' | 'home'>): string[] {
   const cfg = kernel.config || {}
   const plugins = cfg['plugins'] || {}
   const caps = cfg['capabilities'] || {}
@@ -88,6 +88,16 @@ export function managedProblems(kernel: Pick<Kernel, 'config' | 'root'>): string
   }
   if (plugins.confine?.mode === 'none') {
     out.push('plugins.confine.mode "none" is refused')
+  }
+  const sandbox = plugins.config?.['sandbox-podman']
+  if (sandbox?.workspace === 'bind') {
+    // bind workspaces are host folders: only inside this user's own data folder
+    const base = sandbox.baseDir ? path.resolve(kernel.home, String(sandbox.baseDir)) : ''
+    if (!base || !(base === kernel.home || base.startsWith(kernel.home + path.sep))) {
+      out.push(
+        `plugins.config.sandbox-podman: workspace "bind" needs baseDir inside the user's data folder (${kernel.home})`,
+      )
+    }
   }
   return out
 }

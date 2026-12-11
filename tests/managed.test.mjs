@@ -94,6 +94,28 @@ test('managed mode refuses options that raise plugin privileges', async () => {
       re,
     )
   }
+  // sandbox files of workspace "bind" live in the user's own data folder only
+  const home = '/gw/users/alice/data'
+  const bind = (sandboxPodman) => ({
+    root: REPO,
+    home,
+    config: { plugins: { ...OWN, config: { 'sandbox-podman': sandboxPodman } } },
+  })
+  for (const baseDir of [undefined, '/srv/shared', '../other', '/gw/users/alice/data2/x', '/']) {
+    assert.match(
+      managedProblems(bind({ workspace: 'bind', baseDir })).join(),
+      /workspace "bind" needs baseDir inside the user's data folder/,
+      String(baseDir),
+    )
+  }
+  for (const ok of [
+    { workspace: 'bind', baseDir: `${home}/sandbox` },
+    { workspace: 'volume' },
+    {},
+  ]) {
+    assert.deepEqual(managedProblems(bind(ok)), [], JSON.stringify(ok))
+  }
+  assert.deepEqual(managedProblems(bind({ workspace: 'bind', baseDir: 'sandbox' })), [])
   // the harness's own plugins may be pinned in-process; nothing else is refused
   assert.deepEqual(
     managedProblems({ root: REPO, config: { plugins: { ...OWN, runtime: { notify: 'inproc' } } } }),
