@@ -48,8 +48,9 @@ Also planned, not yet built:
 - [x] A kernel stop removes the user's sandbox containers: one `podman rm -f` with a deadline under
       the stop grace, and a gateway-side sweep by label when the kernel exits (before slots are freed
       and before a backup hold returns).
-- [ ] `plugin.json` `"network": "host"`: such a plugin cannot be `tenancy: "user"` (refused in a
-      profile; fine on a single-user harness); the egress proxy over a bound Unix socket with
+- [x] `plugin.json` `"network": "host"`: such a plugin cannot be `tenancy: "user"` (refused in a
+      profile unless it is one of the harness's own plugins, as sandbox-egress is; fine on a
+      single-user harness); the egress proxy over a bound Unix socket with
       `--unshare-net` for every other confined plugin and host (finding K).
 - [ ] If a plugin cannot work through proxy variables: a transparent proxy in the plugin's own network
       namespace (pasta, nft redirect, the TLS SNI checked against the allowlist), like the sandbox's.
@@ -154,8 +155,8 @@ wrapper, tool-backed provider, `/sh`, audit kinds). Left:
       its own plugin's folder requests.
 - [ ] Runtime folder requests: `fs.request` with an approval card, or a kernel file broker
       (approved and logged per access, no mount, no restart).
-- [ ] Egress proxy over a Unix socket bound into the sandbox, then `--unshare-net` for every
-      confined plugin (today plugins with `net` share the host network).
+- [x] Egress proxy over a Unix socket bound into the sandbox, own network namespace for every
+      confined plugin and host (finding K).
 - [ ] seccomp filter and cgroup limits for confined plugins (`systemd-run --user --scope` around
       bwrap).
 - [x] Plugin hosts under bwrap (Node `--permission` alone is not a boundary).

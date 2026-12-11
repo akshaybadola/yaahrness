@@ -67,9 +67,9 @@ load (`capabilities.undeclared: "deny"`, default).
 | Runtime | Filesystem | Network | Environment | `confinement` | Ways around it |
 | --- | --- | --- | --- | --- | --- |
 | `inproc` | everything the kernel's user can read and write | unrestricted | the kernel's (all secrets) | `none` | none needed: capability checks only record `k` calls (accountability, not security) |
-| `host:<group>`, bwrap | as `process`, bwrap, for the members' folders (read: their folders, `node_modules`, the kernel's host code, declared `fs.read`; write: data dirs and `fs.write`), with Node `--permission` as an inner layer; `$HOME` = the first member's data dir | none (own network namespace), unless a member declares `net`: then the host network, with the egress proxy by convention | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `bwrap` (with `permissions: "node"`) | with `net`, ignoring `HTTPS_PROXY` reaches the network directly; kernel exploits; no seccomp filter or resource limits yet. A member's child processes (`exec`) are inside the same sandbox. Plugins in one group share a process |
+| `host:<group>`, bwrap | as `process`, bwrap, for the members' folders (read: their folders, `node_modules`, the kernel's host code, declared `fs.read`; write: data dirs and `fs.write`), with Node `--permission` as an inner layer; `$HOME` = the first member's data dir | none (own network namespace); a member that declares `net` gets the egress proxy only, over a Unix socket bound into the sandbox and a loopback forwarder in the host (`confinement.network: "proxy"`), unless a member's manifest says `"network": "host"` (then the host network) | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `bwrap` (with `permissions: "node"`) | the proxy's allowlist is the only way out; kernel exploits; no seccomp filter or resource limits yet. A member's child processes (`exec`) are inside the same sandbox. Plugins in one group share a process |
 | `host:<group>`, unconfined | Node `--permission` only (`plugins.confine.mode: "none"`, or `auto` where bwrap does not work: a warning and `confinement.why`) | egress proxy by convention (no namespace) | as above | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. `plugins.confine.require` refuses this |
-| `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace), unless it declares `net`: then the host network, with the egress proxy by convention | declared secrets only | `bwrap` | with `net`, ignoring the proxy reaches the network directly; kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
+| `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace); with `net` the egress proxy only, through a Unix socket bound at `/run/netproxy.sock` and a forwarder on the sandbox's own `127.0.0.1:3128` (kernel/netshim.ts), unless the manifest says `"network": "host"` | declared secrets only | `bwrap` | the proxy's allowlist is the only way out (a plugin that ignores `HTTPS_PROXY` finds no network); kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
 | `process`, unconfined | everything the kernel's user can read and write | egress proxy by convention | declared secrets only | `none` (with `why`) | everything: only the environment is limited |
 
 #### What a plugin may write and claim (findings C and D)
@@ -173,8 +173,22 @@ directly (no network namespace); without the token that gets them only `/hello` 
 - **Plugin hosts** follow the same `mode`; a group's setting is its strictest member's (any member
   with `bwrap` or `"confine": "required"` makes the group require it; `none` only when every member
   says so). A host that runs under bwrap is started as `bwrap … node --permission … host/main.ts`
-  with the IPC channel passed through; it shares the host network only if a member declares
-  `net`. `GET /hello` shows the group's `confinement` (`mode`, `permissions`, `net`, `userns`, `ro`, `rw`).
+  with the IPC channel passed through. Its network is its own; a member that declares `net` reaches
+  the egress proxy only (see below). `GET /hello` shows the group's `confinement` (`mode`, `permissions`,
+  `net`, `network`, `userns`, `ro`, `rw`).
+- **Network.** `netMode()` decides per plugin or host: `none` (no `net`), `proxy` (declares `net`) or
+  `host` (manifest `"network": "host"`, or the kernel has no proxy socket). In `proxy` mode the sandbox
+  has an empty network namespace: no resolver, no loopback to the kernel, no abstract sockets of the
+  host (finding K). The kernel's proxy also listens on a Unix socket in a private 0700 folder;
+  bwrap binds it at `/run/netproxy.sock`. A process plugin's command is wrapped in
+  `node kernel/netshim.ts`, which listens on the sandbox's `127.0.0.1:3128` and forwards to the
+  socket (stdio and exit status pass through); a host starts the same forwarder itself. The proxy
+  variables name that port; `NODE_USE_ENV_PROXY=1` makes Node's `fetch` honour them (Node 22.21 or newer;
+  older Node's `fetch` finds no route and fails closed; `undici` agents and Python clients work). Plugins
+  are judged as before, by the credentials in the proxy variables. `"network": "host"` is for a plugin
+  that listens or connects on its own (sandbox-egress, whose proxy serves the podman containers); the
+  multi-user gateway refuses it in a profile unless the plugin is one of the harness's own, and
+  `plugins.confine.require: "strict"` refuses it likewise.
 - **What the sandbox hides.** `/etc` is bound in parts only (loader cache, certificates and TLS
   policy, resolver, `hosts`, `nsswitch.conf`, users and groups, time zone, `alternatives`,
   `os-release`), not as a whole: no `ssh`, `sudoers`, `shadow` or other software's configuration.
@@ -424,8 +438,9 @@ before a backup hold returns. `workspace: bind` folders are generated under the 
       can approve its own plugin's folder requests.
 - [ ] Runtime folder requests (`fs.request` with an approval card, or a kernel file broker) instead
       of approve-then-restart.
-- [ ] Network for confined plugins with `net`: proxy over a Unix socket bound into the sandbox, then
-      `--unshare-net` for every plugin.
+- [x] Network for confined plugins with `net`: proxy over a Unix socket bound into the sandbox, own
+      network namespace for every confined plugin and host (finding K). Open: a transparent proxy for a
+      plugin that cannot use proxy variables (pasta, nft redirect, SNI check).
 - [ ] seccomp filter and cgroup limits for confined plugins (`systemd-run --user --scope` around
       bwrap).
 - [ ] Confinement backends for macOS (Seatbelt) and Windows.
