@@ -413,6 +413,11 @@ write to; debug allows each and prints a banner at start, stop and every kernel 
 operator puts in a profile's `config:` reaches every kernel of that profile in clear text and is
 not metered; the gateway warns about it everywhere it starts a kernel (docs/MULTIUSER_ADMIN.md, 9).
 
+Sandbox containers: rootless containers outlive a stopped kernel, so the gateway removes every
+container labelled with the user's name when their kernel exits (before their slots are freed) and
+before a backup hold returns. `workspace: bind` folders are generated under the user's own
+`data/sandbox`; a managed kernel refuses a `baseDir` outside its data folder.
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module

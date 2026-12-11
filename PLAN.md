@@ -34,8 +34,8 @@ Possible tightenings for `mode: prod` (today prod only means "where the data liv
       and volume `size=` from a profile `diskMax`; the gateway assigns the project id at `user add`.
 - [ ] A sealed run: refuse `publicOrigin` over http, `trustedProxies` empty behind a proxy,
       `hstsSeconds` 0, `plugins.trusted` other than the harness's own `plugins/`.
-- [ ] `workspace: bind` for sandboxes: the generated config sets `SANDBOX_DIR` under the user's
-      `data/`, and an explicit one outside it is refused.
+- [x] `workspace: bind` for sandboxes: the generated config sets `baseDir` under the user's
+      `data/sandbox`, a profile may not set it, managed mode refuses one outside `data/`.
 - [ ] Prod refuses a gateway folder on a filesystem shared with `/home` when `/home` is its own mount
       (same device, not just a bind mount).
 - [ ] A strip on the sign-in and `/me` pages: "this server runs in debug mode".
@@ -45,7 +45,7 @@ Also planned, not yet built:
 - [ ] Each user's kernel under bwrap (own folder only, `--tmpfs` over `users/`, rootless podman needs
       the user namespace so no `--disable-userns` there; expect breakage to sort out). With it:
       sandbox-podman refuses containers whose `chatsbx.user` label is not its own tenant.
-- [ ] A kernel stop removes the user's sandbox containers: one `podman rm -f` with a deadline under
+- [x] A kernel stop removes the user's sandbox containers: one `podman rm -f` with a deadline under
       the stop grace, and a gateway-side sweep by label when the kernel exits (before slots are freed
       and before a backup hold returns).
 - [ ] `plugin.json` `"network": "host"`: such a plugin cannot be `tenancy: "user"` (refused in a
