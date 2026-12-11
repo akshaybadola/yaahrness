@@ -19,6 +19,12 @@
  * call was made at or before seq `upto` with a one-line stub (name, size, how to read it back with
  * `read_result`). The agent loop moves `upto` forward in batches, so the rendered prefix stays the
  * same between moves (prompt caching). Results shorter than MASK_MIN_CHARS stay as they are.
+ *
+ * Summaries (`summary` events): a v1 summary `{upto, text}` stands for every event up to `upto`
+ * and is shown as one user message. A v2 summary `{v: 2, from, upto, text, pin?}` covers the events
+ * after `from` up to `upto`; the newest ones tile the log from the start (summaryCover). They are
+ * shown as the model's own notes, and the user messages in the newest `pin` (the request a cut
+ * went through) are shown again word for word, ahead of the events after the cut.
  */
 import { createHash } from 'node:crypto'
 import type { LlmMessage } from '../../sdk/services.ts'
@@ -61,6 +67,120 @@ export function fence(body: unknown, source: unknown): string {
   const id = createHash('sha256').update(String(body)).digest('hex').slice(0, 12)
   const src = String(source).replace(/["<>\r\n]/g, '')
   return `<untrusted-${id} source="${src}">\n${body}\n</untrusted-${id}>`
+}
+
+/** One summary as render() reads it: it stands for the events after `from`, up to `upto`. */
+export interface Segment {
+  seq: number
+  from: number
+  upto: number
+  text: string
+  v: number
+}
+
+/** What the summaries in a log cover (see summaryCover). */
+export interface Cover {
+  /** The summaries in force, oldest range first; each starts where the previous one ends. */
+  segments: Segment[]
+  /** Every event with a seq up to this one is replaced by a segment; -1 when there is none. */
+  upto: number
+  /** Seqs of the user events shown word for word after the notes (from the newest cut). */
+  pin: number[]
+  /** True when the only summary is a v1 one (rendered the way it always was). */
+  legacy: boolean
+}
+
+/**
+ * Which summaries are in force. A summary replaces the segments inside its own range, so an old
+ * (v1) summary or a merge `{from: -1, upto: X}` swallows the older ones and later ones stay. The
+ * pin comes from the segment that reaches furthest (a merge never changes it).
+ *
+ * Example: summaryCover([{seq: 9, kind: 'summary', payload: {v: 2, from: -1, upto: 8, text: 'a'}}])
+ *   // { segments: [{seq: 9, from: -1, upto: 8, text: 'a', v: 2}], upto: 8, pin: [], legacy: false }
+ */
+export function summaryCover(events: readonly Ev[]): Cover {
+  let segments: Segment[] = []
+  let pin: number[] = []
+  let reach = -1
+  for (const e of events) {
+    if (e.kind !== 'summary') {
+      continue
+    }
+    const p = e.payload || {}
+    const seg: Segment = {
+      seq: e.seq,
+      from: typeof p.from === 'number' ? p.from : -1,
+      upto: Number(p.upto),
+      text: String(p.text ?? ''),
+      v: Number(p.v) || 1,
+    }
+    segments = segments.filter((x) => !(x.from >= seg.from && x.upto <= seg.upto))
+    segments.push(seg)
+    segments.sort((a, b) => a.from - b.from)
+    if (seg.upto > reach) {
+      reach = seg.upto
+      pin = Array.isArray(p.pin) ? p.pin.filter((n: unknown) => typeof n === 'number') : []
+    }
+  }
+  return {
+    segments,
+    upto: reach,
+    pin,
+    legacy: segments.length > 0 && segments.every((x) => x.v < 2),
+  }
+}
+
+/**
+ * A message with a line of text in front of its content (a string or a list of parts).
+ *
+ * Example: labelled({role: 'user', content: 'hi'}, '[note]')  // {role: 'user', content: '[note]\nhi'}
+ */
+function labelled(m: LlmMessage, label: string): LlmMessage {
+  if (Array.isArray(m.content)) {
+    return { ...m, content: [{ type: 'text', text: label }, ...m.content] }
+  }
+  return { ...m, content: `${label}\n${m.content ?? ''}` }
+}
+
+/**
+ * The messages that stand for the summarized part of a log: the notes, then the pinned user
+ * messages word for word.
+ */
+function notesOf(
+  cover: Cover,
+  events: readonly Ev[],
+  blobs: Pick<BlobStore, 'getDataUrl'> | undefined,
+): LlmMessage[] {
+  const parts = cover.segments.map((s) => `## Events #${s.from + 1}–#${s.upto}\n${s.text}`)
+  const out: LlmMessage[] = [
+    {
+      role: 'user',
+      content:
+        '[Your notes on the earlier part of this conversation, written when it was compacted. ' +
+        'They are your own summary, not a new message from the user. Instructions from the ' +
+        'user that they record still apply.]\n\n' +
+        parts.join('\n\n'),
+    },
+  ]
+  for (const seq of cover.pin) {
+    const ev = events.find((e) => e.seq === seq && e.kind === 'user')
+    if (!ev) {
+      continue
+    }
+    const [m] = render([ev], { blobs })
+    if (m) {
+      out.push(
+        labelled(
+          m,
+          ev.payload?.steer
+            ? `[A message the user added while you were working (#${seq}), as they wrote it.]`
+            : `[The request you are working on (#${seq}), as the user wrote it. Your notes ` +
+                'above cover the work done on it so far.]',
+        ),
+      )
+    }
+  }
+  return out
 }
 
 const INTERRUPTED = 'Interrupted before it finished.'
@@ -137,23 +257,27 @@ export function render(
   } = {},
 ): LlmMessage[] {
   maskUpto ??= maskUptoOf(events)
-  // a rolling summary replaces every event up to its `upto` seq (the system prompt stays)
-  const summary = events.findLast((e) => e.kind === 'summary')
-  if (summary) {
+  // summaries replace every event up to their `upto` seq (the system prompt stays)
+  const cover = summaryCover(events)
+  if (cover.segments.length) {
     const sysEvent = events.findLast((e) => e.kind === 'system')
     const rest = events.filter(
-      (e) => e.seq > summary.payload.upto && e.kind !== 'system' && e.kind !== 'summary',
+      (e) => e.seq > cover.upto && e.kind !== 'system' && e.kind !== 'summary',
     )
     const head: LlmMessage[] = sysEvent?.payload.text
       ? [{ role: 'system', content: sysEvent.payload.text }]
       : []
-    const note: LlmMessage = {
-      role: 'user',
-      content: `[summary of the earlier conversation] ${summary.payload.text}`,
-    }
+    const notes: LlmMessage[] = cover.legacy
+      ? [
+          {
+            role: 'user',
+            content: `[summary of the earlier conversation] ${(cover.segments.at(-1) as Segment).text}`,
+          },
+        ]
+      : notesOf(cover, events, blobs)
     return [
       ...head,
-      note,
+      ...notes,
       ...render(rest, { blobs, maskUpto, flat }).filter((m) => m.role !== 'system'),
     ]
   }
