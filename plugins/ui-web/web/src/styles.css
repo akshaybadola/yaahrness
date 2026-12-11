@@ -66,6 +66,17 @@ button.ghost {
   border-color: transparent;
   color: var(--muted);
 }
+a.ghost {
+  font: inherit;
+  color: var(--text);
+  text-decoration: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+a.ghost:hover {
+  background: var(--user);
+}
 button.wide {
   width: 100%;
 }
