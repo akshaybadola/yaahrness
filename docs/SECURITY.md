@@ -406,6 +406,13 @@ does not do: sign the archive (anyone who can write the archive and the age reci
 that checks out; keep it where only you can write), or cover the sandboxes' Podman volumes. The
 unencrypted archive holds users' own provider keys and key hashes: encrypt it.
 
+Where users' data lives: the gateway's `mode` is `prod` (default) or `debug`. Prod refuses to serve
+with the gateway folder inside `/home/*`, `$HOME`, the harness checkout, behind a symlink or bind mount
+into one, with podman's graphroot in a home (when profiles have sandboxes) or in a folder others can
+write to; debug allows each and prints a banner at start, stop and every kernel launch. A secret the
+operator puts in a profile's `config:` reaches every kernel of that profile in clear text and is
+not metered; the gateway warns about it everywhere it starts a kernel (docs/MULTIUSER_ADMIN.md, 9).
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module

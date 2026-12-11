@@ -19,6 +19,41 @@ and try it.
       endpoints and s2cache through the gateway's endpoint share, with the My keys / endpoints /
       s2cache pages as cards and editors). Phase 4 (llama share, generated configs, quota limit) was run live; phase 5 is not yet (an own endpoint on a public https URL, own s2cache). Phase 6: TLS as a reverse proxy is built (trustedProxies, listen check, headers, deploy/caddy; not yet run with a real Caddy and DNS provider); plugin hosts under bwrap, a lockout that survives restarts and backups (`gateway backup`, `restore --check`, `restore --dir`) are built; next the docs for the changed assumption, then the egress proxy.
 
+### Multi-user: next round (decided to think about after the mode/placement work)
+Possible tightenings for `mode: prod` (today prod only means "where the data lives"):
+- [ ] `systemd: auto` acts as `required`: a kernel never runs without its profile's limits.
+- [ ] `confine.require` below `strict` is refused for every kernel the gateway starts.
+- [ ] A secret in a profile's `config:` (the loud warning today) becomes a refusal; the operator
+      shares a key through a metered provider share instead (`shares.provider`, or operator-owned
+      targets in the endpoint share).
+- [ ] `nodev` and `nosuid` missing on the gateway folder's mount: warning, later refusal. `noexec`
+      only on a gateway-only mount (podman's layers need exec).
+- [ ] Podman's graphroot, the gateway folder and `meters/` on one filesystem each, with a size
+      limit; `gateway doctor` reports the mount options, quota state and where podman stores things.
+- [ ] Per-user disk limits: XFS/ext4 project quotas on `users/<name>/`, podman `--storage-opt size=`
+      and volume `size=` from a profile `diskMax`; the gateway assigns the project id at `user add`.
+- [ ] A sealed run: refuse `publicOrigin` over http, `trustedProxies` empty behind a proxy,
+      `hstsSeconds` 0, `plugins.trusted` other than the harness's own `plugins/`.
+- [ ] `workspace: bind` for sandboxes: the generated config sets `SANDBOX_DIR` under the user's
+      `data/`, and an explicit one outside it is refused.
+- [ ] Prod refuses a gateway folder on a filesystem shared with `/home` when `/home` is its own mount
+      (same device, not just a bind mount).
+- [ ] A strip on the sign-in and `/me` pages: "this server runs in debug mode".
+- [ ] Prod refuses to start when `gateway.yaml`, `profiles.yaml` or `users.json` are group or world
+      readable (today they are written 0600 and not checked on read).
+Also planned, not yet built:
+- [ ] Each user's kernel under bwrap (own folder only, `--tmpfs` over `users/`, rootless podman needs
+      the user namespace so no `--disable-userns` there; expect breakage to sort out). With it:
+      sandbox-podman refuses containers whose `chatsbx.user` label is not its own tenant.
+- [ ] A kernel stop removes the user's sandbox containers: one `podman rm -f` with a deadline under
+      the stop grace, and a gateway-side sweep by label when the kernel exits (before slots are freed
+      and before a backup hold returns).
+- [ ] `plugin.json` `"network": "host"`: such a plugin cannot be `tenancy: "user"` (refused in a
+      profile; fine on a single-user harness); the egress proxy over a bound Unix socket with
+      `--unshare-net` for every other confined plugin and host (finding K).
+- [ ] If a plugin cannot work through proxy variables: a transparent proxy in the plugin's own network
+      namespace (pasta, nft redirect, the TLS SNI checked against the allowlist), like the sandbox's.
+
 ### Scheduler follow-ups
 - [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has
       approved (needs a way for a plugin to read pending access requests; today the job fails at run
