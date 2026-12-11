@@ -88,6 +88,7 @@ export async function startProcessPlugin({
       cwd: manifest.dir,
       ...m,
       home: k.dataDir,
+      userns: conf.userns !== false,
       bin: bwrapBin(kernel),
     })
     argv = [b.cmd, b.args]
@@ -96,6 +97,7 @@ export async function startProcessPlugin({
       ro: m.ro,
       rw: m.rw,
       net: m.net,
+      userns: conf.userns !== false,
       pending: m.pending,
       mounts: m.list,
       interpreter: interpreter && {
@@ -105,6 +107,9 @@ export async function startProcessPlugin({
         refused: interpreter.refused,
         ...(interpreter.error ? { error: interpreter.error } : {}),
       },
+    }
+    if (conf.userns === false) {
+      log.warn(`bwrap runs without the ban on nested user namespaces: ${conf.why}`)
     }
     for (const r of m.pending) {
       log.warn(`not mounted until approved in Settings: ${r.path} (${r.mode}, from ${r.source})`)

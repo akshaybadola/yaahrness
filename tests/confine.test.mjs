@@ -13,9 +13,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { boot, newSession, tmp, REPO } from './helpers.mjs'
-import { bwrapCommand, commandRoots } from '../kernel/confine.ts'
+import {
+  bwrapCommand,
+  commandRoots,
+  confinement,
+  hostConfinement,
+  probe as bwrapProbe,
+} from '../kernel/confine.ts'
 import { kernelMethods } from '../kernel/remote.ts'
 import { createHost } from '../kernel/host.ts'
 import http from 'node:http'
@@ -41,13 +47,93 @@ test('bwrap command: system read-only, declared binds, own namespaces, net only 
   const c = bwrapCommand({ cmd: 'python3', args: ['p.py'], cwd: '/', ro: ['/'], rw: ['/'] })
   assert.equal(c.cmd, 'bwrap')
   assert.ok(c.args.includes('--unshare-all'))
+  assert.ok(c.args.includes('--disable-userns'), 'nested user namespaces are banned')
+  assert.ok(!bwrapCommand({ cmd: 'x', cwd: '/', userns: false }).args.includes('--disable-userns'))
   assert.ok(!c.args.includes('--share-net'))
+  assert.ok(!c.args.includes('/etc'), 'parts of /etc, not all of it')
+  assert.ok(c.args.includes('/etc/ssl'))
   assert.deepEqual(c.args.slice(-3), ['--', 'python3', 'p.py'])
   const n = bwrapCommand({ cmd: 'x', cwd: '/', net: true, bin: '/opt/bwrap' })
   assert.ok(n.args.includes('--share-net'))
   assert.equal(n.cmd, '/opt/bwrap')
   // interpreters under /usr need nothing extra; node from /opt/node22 needs its prefix
   assert.deepEqual(commandRoots('/usr/bin/env', '/'), [])
+})
+
+/** Run a shell script in a sandbox built by bwrapCommand; returns its stdout lines. */
+function inSandbox(script, opts = {}) {
+  const c = bwrapCommand({ cmd: '/bin/sh', args: ['-c', script], cwd: '/', ...opts })
+  const r = spawnSync(c.cmd, c.args, {
+    encoding: 'utf8',
+    env: opts.env || { PATH: '/usr/bin:/bin' },
+  })
+  assert.equal(r.status, 0, r.stderr)
+  return r.stdout.trim().split('\n')
+}
+
+test(
+  'sandbox: parts of /etc only, no nested user namespaces, only the given environment',
+  t,
+  () => {
+    const out = inSandbox(
+      [
+        'for f in /etc/shadow /etc/ssh /etc/sudoers /etc/fstab; do [ -e $f ] && echo "SEES $f"; done',
+        'if command -v unshare >/dev/null; then unshare -U true 2>/dev/null && echo USERNS_OPEN || echo USERNS_REFUSED; fi',
+        'echo "HOST=$(hostname)"',
+        'echo "ENV=$(env | cut -d= -f1 | sort | tr "\\n" ,)"',
+      ].join('\n'),
+      { env: { PATH: '/usr/bin:/bin', ONLY_THIS: '1' } },
+    )
+    assert.deepEqual(
+      out.filter((l) => l.startsWith('SEES')),
+      [],
+      'sensitive /etc entries are not visible',
+    )
+    assert.ok(!out.includes('USERNS_OPEN'), 'a nested user namespace is refused')
+    assert.ok(out.includes('HOST=plugin'))
+    const names = out.find((l) => l.startsWith('ENV='))
+    assert.ok(names.includes('ONLY_THIS') && names.includes('PATH'), names)
+    assert.ok(!names.includes('HOME'), names)
+    // resolver, certificates and the loader cache stay: a Python plugin needs them
+    if (fs.existsSync('/etc/ssl/certs')) {
+      assert.ok(inSandbox('ls /etc/ssl/certs | head -1').length)
+    }
+    assert.ok(
+      inSandbox('ls /run').every((l) => l === '' || !l.includes('user')),
+      'private /run',
+    )
+  },
+)
+
+test('probe: reports the nested-user-namespace ban; strict refuses without it', t, async () => {
+  const home = tmp('probe-')
+  const mk = (bwrap, require) => ({
+    root: REPO,
+    home,
+    caps: { undeclared: 'deny', mode: 'enforce' },
+    config: { plugins: { confine: { bwrap, require } } },
+  })
+  const p = await bwrapProbe(mk('bwrap', 'off'))
+  assert.equal(p.ok, true, p.why)
+  // a bwrap that predates --disable-userns: wrapper that rejects the flag, else runs the real one
+  const real = execFileSync('which', ['bwrap'], { encoding: 'utf8' }).trim()
+  const old = path.join(home, 'bwrap-old')
+  fs.writeFileSync(
+    old,
+    `#!/bin/sh\ncase " $* " in *" --disable-userns "*) echo "bwrap: Unknown option --disable-userns" >&2; exit 1;; esac\nexec ${real} "$@"\n`,
+    { mode: 0o755 },
+  )
+  const weak = await confinement(mk(old, 'off'), { id: 'x' })
+  assert.equal(weak.mode, 'bwrap')
+  assert.equal(weak.userns, false)
+  assert.match(weak.why, /nested user namespaces/)
+  const proc = await confinement(mk(old, 'process'), { id: 'x' })
+  assert.equal(proc.userns, false, 'process level warns, does not refuse')
+  await assert.rejects(confinement(mk(old, 'strict'), { id: 'x' }), /--disable-userns.*strict/)
+  await assert.rejects(hostConfinement(mk(old, 'strict'), [{ id: 'x' }]), /strict/)
+  const strong = await confinement(mk('bwrap', 'strict'), { id: 'x' })
+  assert.deepEqual([strong.mode, strong.userns], ['bwrap', true])
+  fs.rmSync(home, { recursive: true, force: true })
 })
 
 test('confined plugin: sees only its folders; no harness data, no network', t, async () => {
