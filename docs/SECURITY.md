@@ -337,8 +337,13 @@ config points at the loopback endpoint share with a per-run token (kept as a has
 run), which allows only the few routes of each API, caps calls and concurrency per user and in all,
 and ignores any path outside `/<id>/<route>`. The credentials live in `users/<name>/own.yaml`
 (0600, atomic writes), never in `profiles.yaml` or the kernel's config; the My keys pages need the
-session, the gateway's own Origin on a POST and a CSRF token, and never show a saved secret (a
-blank field keeps it). What remains: the operator can read `own.yaml` (same uid as everything
+session, the gateway's own Origin on a POST and a CSRF token, are plain forms with no script (the
+CSP allows inline styles only), and never show a saved secret (a blank field keeps it). A key typed
+before "Fetch models" or "Test without saving" is held in the gateway's process memory for 15
+minutes, bound to the user and to an unguessable draft id (at most 8 per user, never written to
+disk, never put in a page); Test and Fetch models make the same guarded outbound request and count
+against the per-user daily cap, and what a query string says on a page is looked up, never echoed
+(`?n=saved&w=<name>` is matched against the user's own services). What remains: the operator can read `own.yaml` (same uid as everything
 else), and a user can use their quota of calls against any public host, so the daily cap and the
 per-user concurrency are the abuse limit.
 
