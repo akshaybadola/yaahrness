@@ -14,6 +14,7 @@
  *   STUB_MISSING=1 pretend that images do not exist
  *   STUB_FAIL_RUN=1 make `podman run` fail
  *   STUB_DIE=1     containers vanish right after `run` (like a broken entrypoint)
+ *   STUB_DELAY_MS=n  `kill` and `rm` take n ms per container named (a slow podman)
  *
  * Example:
  *   PATH=tests/bin:$PATH STUB_DIR=/tmp/stub podman run -d --name=x --volume=/tmp/ws:/work img sleep infinity
@@ -165,23 +166,48 @@ if (command === 'inspect') {
   process.exit(0)
 }
 if (command === 'ps') {
+  // ps -a [--filter name=X] [--filter label=K=V] [--format ...]: names, and the owner pid
+  const filters = args.flatMap((a, i) => (args[i - 1] === '--filter' ? [a] : []))
+  const label = filters.find((f) => f.startsWith('label='))?.slice(6)
   for (const file of fs.readdirSync(path.join(DIR, 'containers'))) {
     const state = JSON.parse(fs.readFileSync(path.join(DIR, 'containers', file), 'utf8'))
+    if (label && !(state.labels || []).includes(label)) {
+      continue
+    }
     console.log(`${file.replace(/\.json$/, '')} ${state.owner || ''}`)
   }
   process.exit(0)
 }
+/** Wait (blocking) the STUB_DELAY_MS of a slow podman, once per container. */
+function slow(count) {
+  const ms = Number(process.env.STUB_DELAY_MS || 0) * count
+  if (ms > 0) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  }
+}
 if (command === 'kill') {
+  slow(1)
   killAll(args[args.length - 1])
   process.exit(0)
 }
 if (command === 'rm') {
-  const name = args[args.length - 1]
-  killAll(name)
-  try {
-    fs.rmSync(path.join(DIR, 'layers', name), { recursive: true, force: true })
-    fs.unlinkSync(stateFile(name))
-  } catch {}
+  // rm [-f] [-t N] NAME...: every name is removed
+  const names = []
+  for (let i = 1; i < args.length; i += 1) {
+    if (args[i] === '-t' || args[i] === '--time') {
+      i += 1
+    } else if (!args[i].startsWith('-')) {
+      names.push(args[i])
+    }
+  }
+  slow(names.length)
+  for (const name of names) {
+    killAll(name)
+    try {
+      fs.rmSync(path.join(DIR, 'layers', name), { recursive: true, force: true })
+      fs.unlinkSync(stateFile(name))
+    } catch {}
+  }
   process.exit(0)
 }
 if (command === 'logs') {
@@ -221,6 +247,7 @@ if (command === 'run') {
       env: { ...envFileOf(flags), ...envOf(flags) },
       network: flagValue(flags, '--network='),
       owner: (flagValue(flags, '--label=chatsbx.owner=') || '').trim(),
+      labels: flags.filter((f) => f.startsWith('--label=')).map((f) => f.slice(8)),
     }
     fs.writeFileSync(stateFile(name), JSON.stringify(state))
   }

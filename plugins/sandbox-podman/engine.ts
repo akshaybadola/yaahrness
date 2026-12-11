@@ -73,6 +73,8 @@ const SKIP_DIRS = ['node_modules', '__pycache__', '.cache', '.npm', '.git', '.lo
 /** Valid session ids (they become container and volume names). */
 const SESSION_RE = /^[A-Za-z0-9_-]{1,64}$/
 /** Container label holding the pid of the kernel that created it. */
+/** Total time `stop` may take: under the gateway's kernel stop grace (10 s). */
+const STOP_DEADLINE_MS = 7000
 const OWNER_LABEL = 'chatsbx.owner'
 /** The multi-user gateway's name for this kernel's user, on every container (docs/MULTIUSER.md). */
 const USER_LABEL = 'chatsbx.user'
@@ -1270,17 +1272,30 @@ export function createEngine(
     }
   }, 60_000)
   reaper.unref()
-  /** Stop the reaper and kill all containers this engine used. */
+  /**
+   * Stop the reaper and remove every container this engine used, all in one `podman rm -f -t 0`
+   * under a total deadline (the gateway kills a kernel `STOP_GRACE_MS` = 10 s after SIGTERM; one
+   * container at a time with 10 s each left containers behind once there were a few). Slots are
+   * given back after it. Anything still running is removed by the gateway's sweep by label.
+   */
   const stop = async () => {
     clearInterval(reaper)
-    for (const set of ptys.values()) {
-      for (const t of set) {
-        await t.kill().catch(() => {}) // ignore: stopping anyway
-      }
+    const deadline = Date.now() + STOP_DEADLINE_MS
+    await Promise.allSettled(
+      [...ptys.values()].flatMap((set) => [...set].map((t) => t.kill())), // ignore failures: stopping anyway
+    )
+    const sessions = [...lastUsed.keys()]
+    if (!sessions.length) {
+      return
     }
-    for (const s of lastUsed.keys()) {
-      await killContainer(s).catch(() => {})
+    for (const s of sessions) {
+      mountKeys.delete(s)
     }
+    await podmanOnce(
+      ['rm', '-f', '-t', '0', ...sessions.map(cname)],
+      Math.max(1000, deadline - Date.now()),
+    ).catch(() => {}) // ignore: the sweep by label removes what is left
+    await Promise.allSettled(sessions.map((s) => giveSlot(s)))
   }
 
   /**
