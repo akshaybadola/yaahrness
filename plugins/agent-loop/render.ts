@@ -143,6 +143,27 @@ function labelled(m: LlmMessage, label: string): LlmMessage {
 }
 
 /**
+ * The line in front of a pinned message. A user's own words are said to be the user's; an inject
+ * (a plugin's message, possibly external text) is never called something the user wrote.
+ *
+ * Example: pinLabel({seq: 5, kind: 'user', payload: {text: 'hi'}})
+ *   // '[The request you are working on (#5), as the user wrote it. Your notes above cover the work done on it so far.]'
+ */
+function pinLabel(ev: Ev): string {
+  const tail = 'Your notes above cover the work done on it so far.]'
+  if (ev.kind === 'inject') {
+    return (
+      `[The message you are working on (#${ev.seq}), from ${ev.payload?.source || 'a plugin'}. ` +
+      `The user did not write it. ${tail}`
+    )
+  }
+  if (ev.payload?.steer) {
+    return `[A message the user added while you were working (#${ev.seq}), as they wrote it.]`
+  }
+  return `[The request you are working on (#${ev.seq}), as the user wrote it. ${tail}`
+}
+
+/**
  * The messages that stand for the summarized part of a log: the notes, then the pinned user
  * messages word for word.
  */
@@ -169,15 +190,7 @@ export function notesOf(
     }
     const [m] = render([ev], { blobs })
     if (m) {
-      out.push(
-        labelled(
-          m,
-          ev.payload?.steer
-            ? `[A message the user added while you were working (#${seq}), as they wrote it.]`
-            : `[The request you are working on (#${seq}), as the user wrote it. Your notes ` +
-                'above cover the work done on it so far.]',
-        ),
-      )
+      out.push(labelled(m, pinLabel(ev)))
     }
   }
   return out
