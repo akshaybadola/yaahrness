@@ -89,6 +89,7 @@ phases 1 to 5 are built, not for the internet before phase 6):
 ```bash
 npm run gateway -- init && npm run gateway -- user add alice --profile chat   # prints alice's key
 npm run gateway -- serve                                                    # http://localhost:8443
+npm run gateway -- backup /mnt/usb/gw.tar.gz.age --age-recipient age1…        # then: restore <file> --check
 ```
 
 ## Configuration

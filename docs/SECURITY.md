@@ -393,6 +393,19 @@ the boundaries between users are the kernels' separate data folders and tokens, 
 bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
 hosts now run under bwrap like process plugins (the other open gaps remain).
 
+Backups (`gateway backup`, docs/MULTIUSER_ADMIN.md section 2a) are the one place the gateway writes
+its users' keys outside its folder, so the rules are in one module (gateway/backup.ts): the archive
+is created 0600 (never over a file, never inside the gateway folder, written under a temporary name
+and linked into place), may be encrypted with `age`, and everything printed is names, counts and
+sizes (tests plant secrets and look for them in every output). The kernels' api-tokens and
+`lockouts.json` are never saved. A restore does not run the system `tar`: gateway/tarfile.ts reads
+regular files only, and every member name must be one a backup holds, so a hostile archive cannot
+write outside the target or plant a link, a token or a socket; the archive is read into a folder
+next to the target and moved into place only after every hash and the manifest matched. What it
+does not do: sign the archive (anyone who can write the archive and the age recipient can make one
+that checks out; keep it where only you can write), or cover the sandboxes' Podman volumes. The
+unencrypted archive holds users' own provider keys and key hashes: encrypt it.
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module

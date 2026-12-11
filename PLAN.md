@@ -17,7 +17,7 @@ and try it.
       tenancy, slot caps, egress ports, systemd-run limits, shares of llama.cpp and s2cache with
       tokens, allowlists, quotas and persisted meters, named llm providers with native Anthropic, users' own keys, OpenAI-compatible
       endpoints and s2cache through the gateway's endpoint share, with the My keys / endpoints /
-      s2cache pages as cards and editors). Phase 4 (llama share, generated configs, quota limit) was run live; phase 5 is not yet (an own endpoint on a public https URL, own s2cache). Phase 6: TLS as a reverse proxy is built (trustedProxies, listen check, headers, deploy/caddy; not yet run with a real Caddy and DNS provider); plugin hosts under bwrap and a lockout that survives restarts are built; next backups.
+      s2cache pages as cards and editors). Phase 4 (llama share, generated configs, quota limit) was run live; phase 5 is not yet (an own endpoint on a public https URL, own s2cache). Phase 6: TLS as a reverse proxy is built (trustedProxies, listen check, headers, deploy/caddy; not yet run with a real Caddy and DNS provider); plugin hosts under bwrap, a lockout that survives restarts and backups (`gateway backup`, `restore --check`, `restore --dir`) are built; next the docs for the changed assumption, then the egress proxy.
 
 ### Scheduler follow-ups
 - [ ] Warn when a `tool` job is created and the tool's plugin has folder requests nobody has
