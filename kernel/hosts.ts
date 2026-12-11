@@ -8,7 +8,12 @@
  *   - the environment from kernel/sandboxenv.js (declared secrets of its members, egress proxy),
  *   - Node's permission model: read access to its members' folders, the host runtime and
  *     node_modules; write access to its members' data folders; child processes and workers only
- *     when a member declares `capabilities.exec`.
+ *     when a member declares `capabilities.exec`,
+ *   - bwrap around the whole process (kernel/confine.ts, the same sandbox as a process plugin): the
+ *     folders above and nothing else, no network unless a member declares `capabilities.net`, no
+ *     nested user namespaces. The Node IPC channel is the only way out. `plugins.confine.mode`
+ *     "none" (or "auto" where bwrap does not work) runs it with the permission model alone and a
+ *     warning; `plugins.confine.require` refuses that.
  *
  * Which plugins run where is explicit (kernel config `plugins.runtime`, see kernel/plugins.js).
  *
@@ -16,8 +21,15 @@
  *   kernel.hosts.plan(new Map([['contrib', [manifestA, manifestB]]]))
  *   await kernel.hosts.load('contrib', manifestA, k, config)
  */
-import { requestedMounts, refusedMount } from './confine.ts'
-import { fork } from 'node:child_process'
+import {
+  requestedMounts,
+  refusedMount,
+  hostConfinement,
+  bwrapCommand,
+  bwrapBin,
+  commandRoots,
+} from './confine.ts'
+import { fork, spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -36,6 +48,7 @@ const HOST_MAIN = path.join(HERE, 'host', 'main.ts')
 /* eslint-disable @typescript-eslint/no-explicit-any */
 interface HostGroup {
   child: ChildProcess
+  confinement: Record<string, unknown>
   peer: Peer
   members: Map<string, { id: string; k: any; manifest: any; config: any }>
 }
@@ -45,6 +58,8 @@ export class PluginHosts {
   /** group -> manifests planned for it */
   planned = new Map<string, any[]>()
   readonly groups = new Map<string, HostGroup>()
+  /** Hosts being started (a group's members load one after another and share one host). */
+  private readonly starting = new Map<string, Promise<HostGroup>>()
 
   /** `kernel`: the kernel whose plugins these hosts run. */
   constructor(kernel: any) {
@@ -71,12 +86,36 @@ export class PluginHosts {
     return d
   }
 
+  /** How a started group's process is isolated (the shape `confinement` has in GET /hello). */
+  confinementOf(group: string): Record<string, unknown> | undefined {
+    return this.groups.get(group)?.confinement
+  }
+
+  /**
+   * The running host of a group, starting it first when needed.
+   *
+   * @throws {Error} when the host cannot be confined and confinement is required
+   */
+  ensure(group: string): Promise<HostGroup> {
+    const have = this.groups.get(group)
+    if (have) {
+      return Promise.resolve(have)
+    }
+    let p = this.starting.get(group)
+    if (!p) {
+      p = this.spawn(group).finally(() => this.starting.delete(group))
+      this.starting.set(group, p)
+    }
+    return p
+  }
+
   /**
    * Start the host process of a group.
    */
-  spawn(group: string): HostGroup {
+  async spawn(group: string): Promise<HostGroup> {
     const kernel = this.kernel
     const manifests = this.planned.get(group) || []
+    const conf = await hostConfinement(kernel, manifests)
     const reads = new Set([HERE, path.join(kernel.root, 'node_modules')])
     const writes = new Set<string>()
     for (const m of manifests) {
@@ -116,13 +155,59 @@ export class PluginHosts {
           .join(',') || '-',
     })
     kernel.log.debug(`plugin host "${group}" node flags`, { execArgv })
-    const child = fork(HOST_MAIN, [], {
-      execArgv,
-      env,
-      cwd: kernel.home,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      serialization: 'json',
+    const first = manifests[0]
+    const data = first ? this.dataDir(first.id) : kernel.home
+    const net = manifests.some((m: any) => {
+      const d = declared(m, 'net')
+      return Array.isArray(d) && d.length > 0
     })
+    let child: ChildProcess
+    let confinement: Record<string, unknown>
+    if (conf.mode === 'bwrap') {
+      const b = bwrapCommand({
+        cmd: process.execPath,
+        args: [...execArgv, HOST_MAIN],
+        cwd: data,
+        ro: [...reads, ...commandRoots(process.execPath, data)].filter((p) => !writes.has(p)),
+        rw: [...writes],
+        net,
+        userns: conf.userns !== false,
+        home: data,
+        bin: bwrapBin(kernel),
+      })
+      if (conf.userns === false) {
+        kernel.log.warn(
+          `plugin host "${group}": bwrap runs without the ban on nested user namespaces: ${conf.why}`,
+        )
+      }
+      // the IPC channel is fd 3 and NODE_CHANNEL_FD in the environment; bwrap passes both on
+      child = spawn(b.cmd, b.args, {
+        env: { ...env, HOME: data },
+        cwd: kernel.home,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        serialization: 'json',
+      })
+      confinement = {
+        mode: 'bwrap',
+        permissions: noPermissions ? 'off' : 'node',
+        net,
+        userns: conf.userns !== false,
+        ro: [...reads],
+        rw: [...writes],
+      }
+    } else {
+      kernel.log.warn(`plugin host "${group}" runs without bwrap: ${conf.why}`)
+      child = fork(HOST_MAIN, [], {
+        execArgv,
+        env,
+        cwd: kernel.home,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        serialization: 'json',
+      })
+      confinement = noPermissions
+        ? { mode: 'none', why: 'plugins.hostPermissions is false' }
+        : { mode: 'node-permission', why: conf.why }
+    }
     const members = new Map()
     const peer = new Peer({
       name: 'kernel',
@@ -170,7 +255,7 @@ export class PluginHosts {
       peer.notify('shutdown', {})
       setTimeout(() => child.kill('SIGKILL'), 2000).unref()
     })
-    const g = { child, peer, members }
+    const g = { child, confinement, peer, members }
     this.groups.set(group, g)
     return g
   }
@@ -181,7 +266,7 @@ export class PluginHosts {
    * @throws {Error} when the host cannot start or the plugin's setup fails
    */
   async load(group: string, m: any, k: any, config: any) {
-    const g = this.groups.get(group) || this.spawn(group)
+    const g = await this.ensure(group)
     g.members.set(m.id, { id: m.id, k, manifest: m, config })
     const secrets: Record<string, string> = {}
     // only secrets nobody else declares, or the operator granted (kernel/secrets.ts)

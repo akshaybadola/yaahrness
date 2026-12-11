@@ -1,0 +1,10 @@
+{
+  "id": "host-probe",
+  "version": "1.0.0",
+  "entry": "index.ts",
+  "description": "Test fixture: a Node plugin that reports what its plugin host can see, read, write, connect to and run, so tests can check the host's bwrap confinement.",
+  "default": false,
+  "capabilities": {
+    "tools": { "register": ["hprobe_*"] }
+  }
+}

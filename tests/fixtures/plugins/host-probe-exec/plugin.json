@@ -1,0 +1,11 @@
+{
+  "id": "host-probe-exec",
+  "version": "1.0.0",
+  "entry": "index.ts",
+  "description": "Test fixture: host-probe with capabilities.exec, to check that a host's child processes stay inside its sandbox.",
+  "default": false,
+  "capabilities": {
+    "exec": true,
+    "tools": { "register": ["hprobe_*"] }
+  }
+}

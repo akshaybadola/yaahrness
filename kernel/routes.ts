@@ -1313,6 +1313,10 @@ function confinementOf(kernel: Kernel, p: PluginEntry) {
     return p.manifest.confinement || { mode: 'none', why: 'not started' }
   }
   if (p.mode?.startsWith('host:')) {
+    const started = kernel.hosts.confinementOf(p.mode.slice(5))
+    if (started) {
+      return started
+    }
     return kernel.config.plugins?.hostPermissions === false
       ? { mode: 'none', why: 'plugins.hostPermissions is false' }
       : { mode: 'node-permission' }
