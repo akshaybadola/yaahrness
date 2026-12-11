@@ -13,3 +13,4 @@ harness.config.yml
 harness.config.json
 *.migrated
 gateway-data/
+/caddy
