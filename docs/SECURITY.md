@@ -299,8 +299,11 @@ server-side session, never a kernel token. The gateway refuses another Host, cro
 and a foreign Origin, and asks `x-harness-request: 1` of unsafe methods; it then talks to the
 user's kernel over its 0600 unix socket with that kernel's token, dropping the browser's Cookie,
 tokens and forwarding headers, and the kernel's Set-Cookie. Kernels start with a clean
-environment, so nothing from the operator's shell (API keys) reaches them. Until phase 6 it
-listens on 127.0.0.1 without TLS.
+environment, so nothing from the operator's shell (API keys) reaches them. It speaks
+plain HTTP and listens on 127.0.0.1; TLS is a reverse proxy's job (MULTIUSER_ADMIN.md 3a). It refuses
+to listen on another address over an `http://` publicOrigin, or over `https://` without
+`trustedProxies`; the client address in `X-Forwarded-For` counts only from a trusted proxy, from the
+right; every answer carries framing and opener headers, and HSTS over https.
 
 The config each kernel runs with is generated from the user's profile at every start: only
 `tenancy: "user"` plugins from the harness's `plugins/` or operator-allowlisted folders (those run
