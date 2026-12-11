@@ -197,7 +197,18 @@ export function trajectory(events: readonly TEvent[]): { steps: Step[]; stats: S
         usage: p.response?.usage || null,
       })
     } else if (e.kind === 'summary') {
-      steps.push({ ...base, type: 'summary', title: `summary of events ≤ ${p.upto}`, detail: p })
+      const range = p.v >= 2 ? `events #${(p.from ?? -1) + 1}–#${p.upto}` : `events ≤ ${p.upto}`
+      const tags = [
+        p.merged ? `merged ${p.merged.length}` : '',
+        p.chunk ? `part ${p.chunk.i}/${p.chunk.n}` : '',
+        p.pin?.length ? `request #${p.pin[0]} pinned` : '',
+      ].filter(Boolean)
+      steps.push({
+        ...base,
+        type: 'summary',
+        title: `summary of ${range}${tags.length ? ` (${tags.join(', ')})` : ''}`,
+        detail: p,
+      })
     } else if (e.kind === 'user') {
       steps.push({ ...base, type: 'user', title: brief(p.text) || '(images)', detail: p })
     } else if (e.kind === 'error') {

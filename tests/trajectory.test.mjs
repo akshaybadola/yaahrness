@@ -129,3 +129,20 @@ test('trajectory routes: page, session list, one session', async () => {
     await b.close()
   }
 })
+
+test('summary steps name their range, merges, parts and the pinned request', () => {
+  const at = (seq, payload) => ({ seq, ts: seq, kind: 'summary', actor: 'agent', payload })
+  const { steps } = trajectory([
+    at(1, { upto: 7, text: 'old' }),
+    at(2, { v: 2, from: 7, upto: 12, text: 'n', pin: [3], chunk: { i: 1, n: 2 } }),
+    at(3, { v: 2, from: -1, upto: 7, text: 'm', merged: [1, 2] }),
+  ])
+  assert.deepEqual(
+    steps.map((x) => x.title),
+    [
+      'summary of events ≤ 7',
+      'summary of events #8–#12 (part 1/2, request #3 pinned)',
+      'summary of events #0–#7 (merged 2)',
+    ],
+  )
+})
