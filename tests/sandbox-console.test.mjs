@@ -743,29 +743,33 @@ test('sandbox-podman: node-pty missing -> console exec; present -> podman exec -
 })
 
 test('sandbox-podman pty through the podman stub: spawn args, kill ends the session', async () => {
-  const b = await boot({ plugins: ['sandbox-podman'], stub: true })
+  // SANDBOX_PTY=0: the booted backend leaves node-pty alone even where it is installed
+  const b = await boot({ plugins: ['sandbox-podman'], stub: true, env: { SANDBOX_PTY: '0' } })
   try {
-    // the booted backend has no node-pty here: it reports exec (the fallback the console uses)
+    // without node-pty it reports exec (the fallback the console uses)
     const svc = b.kernel.services.get('sandbox')
     assert.equal((svc.impl ?? svc).capabilities().console, 'exec')
     const spawned = []
-    const engine = createEngine(configFrom(process.env, { baseDir: path.join(b.home, 'ws2') }), {
-      loadPty: async () => ({
-        spawn: (file, args, opts) => {
-          const p = { file, args, opts, written: [], killed: [], dataFn: null, exitFn: null }
-          p.onData = (fn) => (p.dataFn = fn)
-          p.onExit = (fn) => (p.exitFn = fn)
-          p.write = (d) => p.written.push(d)
-          p.resize = (c, r) => (p.size = [c, r])
-          p.kill = (sig) => {
-            p.killed.push(sig)
-            setImmediate(() => p.exitFn({ exitCode: 0, signal: 1 }))
-          }
-          spawned.push(p)
-          return p
-        },
-      }),
-    })
+    const engine = createEngine(
+      configFrom({ ...process.env, SANDBOX_PTY: '1' }, { baseDir: path.join(b.home, 'ws2') }),
+      {
+        loadPty: async () => ({
+          spawn: (file, args, opts) => {
+            const p = { file, args, opts, written: [], killed: [], dataFn: null, exitFn: null }
+            p.onData = (fn) => (p.dataFn = fn)
+            p.onExit = (fn) => (p.exitFn = fn)
+            p.write = (d) => p.written.push(d)
+            p.resize = (c, r) => (p.size = [c, r])
+            p.kill = (sig) => {
+              p.killed.push(sig)
+              setImmediate(() => p.exitFn({ exitCode: 0, signal: 1 }))
+            }
+            spawned.push(p)
+            return p
+          },
+        }),
+      },
+    )
     await engine.ptyReady
     const t = await engine.pty('s9', { argv: ['bash'], cols: 1000, rows: 2 })
     const p = spawned[0]

@@ -15,6 +15,7 @@
  *   STUB_FAIL_RUN=1 make `podman run` fail
  *   STUB_DIE=1     containers vanish right after `run` (like a broken entrypoint)
  *   STUB_DELAY_MS=n  `kill` and `rm` take n ms per container named (a slow podman)
+ *   STUB_GRAPHROOT  what `podman info --format {{.Store.GraphRoot}}` prints (default STUB_DIR/storage)
  *
  * Example:
  *   PATH=tests/bin:$PATH STUB_DIR=/tmp/stub podman run -d --name=x --volume=/tmp/ws:/work img sleep infinity
@@ -123,6 +124,11 @@ const [command, sub] = args
 
 if (command === '--version') {
   console.log('podman version 5.0.0-stub')
+  process.exit(0)
+}
+if (command === 'info') {
+  // only the graph root (the gateway's placement check asks for it)
+  console.log(process.env.STUB_GRAPHROOT || path.join(DIR, 'storage'))
   process.exit(0)
 }
 if (command === 'image' && sub === 'exists') {

@@ -245,7 +245,8 @@ test(
       t.write('\x03')
       t.write('echo AFTER-CTRL-C\r')
       await expect(/AFTER-CTRL-C\r?\n/, mark)
-      assert.doesNotMatch(out.slice(mark), /NOT-INTERRUPTED/)
+      // the shell echoes the typed command; only a line that starts with the word is its output
+      assert.doesNotMatch(out.slice(mark), /(^|\n)\r?NOT-INTERRUPTED/)
       // a background job too, so kill() must end the whole session
       t.write('sleep 400 &\r')
       await new Promise((r) => setTimeout(r, 500))

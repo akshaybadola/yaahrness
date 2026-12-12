@@ -168,6 +168,10 @@ test('PUT /config/kernel: typed values at their path; hand-edit options refused;
 test('withShell: a set shell variable overrides the file; empty or bad ones do not', () => {
   const m = manifest('sandbox-podman')
   const saved = { ...process.env }
+  // only the variables set below: the machine's own SANDBOX_* (SANDBOX_INIT, say) would be overrides too
+  for (const k of Object.keys(process.env).filter((n) => n.startsWith('SANDBOX_'))) {
+    delete process.env[k]
+  }
   try {
     process.env.SANDBOX_MEMORY = '8g'
     process.env.SANDBOX_IDLE_MIN = '5'

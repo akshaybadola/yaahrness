@@ -354,9 +354,22 @@ test('optionStates: declared non-secret keys are not masked by name (*_MAX_OUTPU
     },
     env: { STRAY_TOKEN: 'abcdefghijkl' },
   }
-  const s = optionStates(config, optionsOf([llm]))
-  assert.equal(s.GEMINI_MAX_OUTPUT_TOKENS.value, '8192')
-  assert.equal(s.GEMINI_API_KEY.value, '••••ijkl')
-  assert.equal(s.GEMINI_API_KEY.source, 'file')
-  assert.equal(s.STRAY_TOKEN.value, '••••ijkl', 'undeclared keys still masked by name')
+  const options = optionsOf([llm])
+  // a set shell variable wins over the file: hide the machine's own (a real GEMINI_API_KEY, say)
+  const saved = {}
+  for (const o of options) {
+    if (o.name in process.env) {
+      saved[o.name] = process.env[o.name]
+      delete process.env[o.name]
+    }
+  }
+  try {
+    const s = optionStates(config, options)
+    assert.equal(s.GEMINI_MAX_OUTPUT_TOKENS.value, '8192')
+    assert.equal(s.GEMINI_API_KEY.value, '••••ijkl')
+    assert.equal(s.GEMINI_API_KEY.source, 'file')
+    assert.equal(s.STRAY_TOKEN.value, '••••ijkl', 'undeclared keys still masked by name')
+  } finally {
+    Object.assign(process.env, saved)
+  }
 })
