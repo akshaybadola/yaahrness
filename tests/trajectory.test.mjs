@@ -146,3 +146,42 @@ test('summary steps name their range, merges, parts and the pinned request', () 
     ],
   )
 })
+
+test('compaction events and goal info show up as summary steps', () => {
+  const { steps } = trajectory([
+    {
+      seq: 1,
+      ts: 1,
+      kind: 'summary',
+      actor: 'agent',
+      payload: {
+        v: 2,
+        from: -1,
+        upto: 7,
+        text: 'n',
+        goal: { lines: ['a (#2)'], dropped: 0, carried: true },
+      },
+    },
+    {
+      seq: 2,
+      ts: 2,
+      kind: 'agent-loop.compaction',
+      actor: 'agent-loop',
+      payload: {
+        v: 1,
+        trigger: 'messages',
+        range: { from: 0, upto: 7 },
+        keptMessages: 3,
+        before: 900,
+        after: 400,
+      },
+    },
+  ])
+  assert.deepEqual(
+    steps.map((x) => [x.type, x.title]),
+    [
+      ['summary', 'summary of events #0–#7 (goal 1 line(s), carried)'],
+      ['summary', 'compaction (messages) of events #0–#7, kept 3 messages, ≈900 → 400 tokens'],
+    ],
+  )
+})

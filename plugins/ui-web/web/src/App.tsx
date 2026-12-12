@@ -269,6 +269,7 @@ function StatsBar({
 }
 import ToolCard from './tools/ToolCard.tsx'
 import PluginEvent from './PluginEvent.tsx'
+import SummaryCard from './SummaryCard.tsx'
 import Mount from './Mount.tsx'
 import Icon from './Icon.tsx'
 import { emptyExtensions, ExtContext, loadExtensions, makeApi } from './extensions.ts'
@@ -566,6 +567,13 @@ const Message = memo(function Message({
     return (
       <div className="msg tool-msg">
         <ToolCard m={m} chatId={chatId} onDecide={onDecide} />
+      </div>
+    )
+  }
+  if (m.role === 'summary') {
+    return (
+      <div className="msg tool-msg" data-seq={m.seq}>
+        <SummaryCard m={m} chatId={chatId} />
       </div>
     )
   }

@@ -53,6 +53,7 @@ Browsers sign in with the one-time link the server prints at start (`npm start`,
 | `POST /agent-loop/sessions/:id/wake` `{settings?}` | token | agent-loop — run without a new user message |
 | `POST /agent-loop/sessions/:id/stop` | token | agent-loop — abort the run (kills the sandbox container) |
 | `GET /agent-loop/sessions/:id/status` | token | agent-loop — `{running}` |
+| `GET /agent-loop/sessions/:id/summaries/:seq` | token | agent-loop — what the model sees in place of the events a compaction (or summary) `seq` covers, as of that point in the chat: `{seq, legacy, compaction, summaries, sections: {notes, goal, said, pinned}, messages}` (404 for any other seq; `legacy` is a first-format summary: notes only) |
 | `GET /agent-loop/sessions/:id/plugins` | token | agent-loop — plugins adding tools or context and whether each is on for this session `{plugins:[{id,enabled,tools,context}], disabled}`; switch with `POST /sessions/:id/events {kind:"agent-loop.plugins", payload:{disabled:[ids]}}` |
 | `GET /sandbox-podman/sessions/:id/mounts` | token | sandbox-podman — the session's read-only data folders `{dir, roots, mounts}`; set with `POST /sessions/:id/events {kind:"sandbox-podman.mounts", payload:{mounts:[{root,path,as?}]}}` |
 | `GET /sandbox-podman/roots/:root?path=` | token | sandbox-podman — sub-folders of a data root `{root, path, dirs}` |

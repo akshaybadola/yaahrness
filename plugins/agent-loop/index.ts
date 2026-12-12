@@ -837,6 +837,7 @@ export default {
           after,
           keptMessages,
           keptFrom: live[start]?.seq ?? null,
+          range: { from: cover.upto + 1, upto: lastUpto },
           summaries: written,
           ...(merge ? { merge: { seq: merge.seq, count: merge.count } } : {}),
           goal: goalInfo,
@@ -1751,7 +1752,7 @@ export default {
     })
 
     // GET -> what the model gets in place of the summarized events as of a compaction (or summary)
-    // event: {seq, compaction, summaries, sections: {notes, goal, said, pinned}, messages}. Built
+    // event: {seq, legacy, compaction, summaries, sections: {notes, goal, said, pinned}, messages}. Built
     // by the same code that builds the request, so the chat card shows exactly the model's view.
     k.http.route('GET', '/sessions/:id/summaries/:seq', (req, res, { params }) => {
       const events = k.log.readAll(ensure(params.id).id)
@@ -1766,7 +1767,15 @@ export default {
       }
       const upto = events.filter((e) => e.seq <= seq)
       const cover = summaryCover(upto)
-      const parts = notesParts(cover, upto, k.log.blobs)
+      // a v1 summary is shown to the model as one message with the notes only (see render)
+      const parts = cover.legacy
+        ? {
+            notes: cover.segments.map((x) => x.text).join('\n\n'),
+            goal: [] as string[],
+            said: null,
+            pinned: [] as LlmMessage[],
+          }
+        : notesParts(cover, upto, k.log.blobs)
       /** The text of a message (image parts counted). */
       const textOf = (m: LlmMessage) =>
         Array.isArray(m.content)
@@ -1774,6 +1783,7 @@ export default {
           : String(m.content ?? '')
       sendJson(res, 200, {
         seq,
+        legacy: cover.legacy,
         compaction: at.kind === 'agent-loop.compaction' ? at.payload : null,
         summaries: cover.segments.map((x) => {
           const p = upto.find((e) => e.seq === x.seq)?.payload || {}
@@ -1794,7 +1804,7 @@ export default {
           said: parts.said,
           pinned: parts.pinned.map(textOf),
         },
-        messages: notesOf(cover, upto, k.log.blobs),
+        messages: cover.legacy ? [] : notesOf(cover, upto, k.log.blobs),
       })
     })
 

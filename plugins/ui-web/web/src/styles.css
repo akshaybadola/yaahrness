@@ -1020,6 +1020,31 @@ button.small {
   text-overflow: ellipsis;
 }
 
+/* a compaction in the chat (SummaryCard): looks like a tool call, the text is never cut */
+.summary-card {
+  border-left: 3px solid var(--accent);
+}
+.summary-card .summary-line {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted, #6b7280);
+}
+.summary-card .summary-line.warn {
+  color: #b7791f;
+}
+.summary-card details {
+  margin-top: 6px;
+}
+.summary-card .tool-out.summary-full {
+  max-height: none;
+  overflow: visible;
+}
+.summary-card .summary-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted, #6b7280);
+}
+
 /* collapsible tool output (ToolCard) and reasoning without text (App) */
 .tool-output {
   margin-top: 6px;

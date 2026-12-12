@@ -202,11 +202,24 @@ export function trajectory(events: readonly TEvent[]): { steps: Step[]; stats: S
         p.merged ? `merged ${p.merged.length}` : '',
         p.chunk ? `part ${p.chunk.i}/${p.chunk.n}` : '',
         p.pin?.length ? `request #${p.pin[0]} pinned` : '',
+        p.goal
+          ? `goal ${p.goal.lines?.length ?? 0} line(s)${p.goal.carried ? ', carried' : ''}`
+          : '',
       ].filter(Boolean)
       steps.push({
         ...base,
         type: 'summary',
         title: `summary of ${range}${tags.length ? ` (${tags.join(', ')})` : ''}`,
+        detail: p,
+      })
+    } else if (e.kind === 'agent-loop.compaction') {
+      // one line per compaction: why it ran, how much it saved, what was kept
+      const k = p.keptMessages != null ? `, kept ${p.keptMessages} messages` : ''
+      const t = p.before != null ? `, ≈${p.before} → ${p.after} tokens` : ''
+      steps.push({
+        ...base,
+        type: 'summary',
+        title: `compaction (${p.trigger}) of events #${p.range?.from ?? '?'}–#${p.range?.upto ?? '?'}${k}${t}`,
         detail: p,
       })
     } else if (e.kind === 'user') {

@@ -6,7 +6,7 @@ Any other UI (CLI, mobile, Slack bot…) can replace it by implementing the same
 ## What a UI needs
 1. Sign in: a browser follows the one-time login link the server prints (`/api/login?code=…`) and gets an HttpOnly cookie; other clients send `x-harness-token` (from `<home>/api-token`). `GET /hello` → `{authenticated, plugins, tools, …}` (no token, ever). `GET /sessions` → list. With the cookie, every request that is not GET/HEAD sends `x-harness-request: 1`.
 2. Open a session: `GET /sessions/:id/events`, then `GET /sessions/:id/stream?since=<lastSeq>` (SSE). Fold events into messages (`ui-web/web/src/events.ts` is the reference fold).
-3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny (optionally with edited `args`): `POST /approvals/:callId`. Compact: `…/compact`; context breakdown: `GET …/context`.
+3. Send: `POST /agent-loop/sessions/:id/message`. Stop: `…/stop`. Approve/deny (optionally with edited `args`): `POST /approvals/:callId`. Compact: `…/compact`; context breakdown: `GET …/context`. A compaction is shown as a block like a tool call, from its `agent-loop.compaction` event (a `summary` event with no compaction event, from an older chat, gets a block too): why it ran, the range, how many newest messages stay word for word, the context size before and after, the goal status; opening it loads `GET …/summaries/:seq` and shows the goal, the notes, what the user wrote and the pinned messages in full, never cut. Text is shown as text (the notes are model output).
 4. Settings (provider, model, effort, tool mode) are UI state; they are sent with each message and recorded on the `user` event.
 
 ## Extension points: plugins draw their own UI

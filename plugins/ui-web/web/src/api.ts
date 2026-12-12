@@ -327,6 +327,34 @@ export const agentStatus = (id: string): Promise<AgentStatus> =>
 export const contextBreakdown = (id: string): Promise<ContextBreakdown> =>
   fetch(`/api/agent-loop/sessions/${id}/context`).then(json)
 
+/** What the model gets in place of the summarized events (GET agent-loop summaries/:seq). */
+export interface SummaryView {
+  seq: number
+  /** a summary in the first format: the model sees its notes as one message, nothing else */
+  legacy: boolean
+  compaction: Record<string, any> | null
+  summaries: {
+    seq: number
+    from: number
+    upto: number
+    model: string | null
+    goal: { lines: number; dropped: number; carried?: true } | null
+    manual: boolean
+    chunk: { i: number; n: number } | null
+    merged: number[] | null
+  }[]
+  sections: {
+    notes: string | null
+    goal: string[]
+    said: { text: string; count: number; leftOut: number } | null
+    pinned: string[]
+  }
+}
+
+/** The model's view of a compaction (or of a summary written before compaction events existed). */
+export const summaryView = (id: string, seq: number): Promise<SummaryView> =>
+  fetch(`/api/agent-loop/sessions/${id}/summaries/${seq}`).then(json)
+
 /** Summarize the older part of the chat now (-> {upto} or {skipped}). */
 export const compact = (id: string, keep?: number): Promise<CompactResult> =>
   post(`/api/agent-loop/sessions/${id}/compact`, keep ? { keep } : {})

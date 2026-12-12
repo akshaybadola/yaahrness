@@ -334,6 +334,13 @@ test('a log with an old summary keeps working; the next summary stacks on it', a
     await send(b, s, 'second')
     await finished(b, s)
     assert.match(globalThis.__llm.requests.at(-1).messages[0].content, /^\[summary of the earlier/)
+    // the chat card's endpoint says it is the old format and shows the notes only
+    const oldSum = events(b, s, 'summary')[0]
+    const oldView = (await b.api('GET', `/agent-loop/sessions/${s}/summaries/${oldSum.seq}`)).json
+    assert.equal(oldView.legacy, true)
+    assert.equal(oldView.sections.notes, 'OLD NOTES')
+    assert.deepEqual(oldView.sections.goal, [])
+    assert.equal(oldView.sections.said, null)
     assertRebuildable(b, s)
     await send(b, s, 'third')
     await finished(b, s)

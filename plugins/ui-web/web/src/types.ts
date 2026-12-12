@@ -118,8 +118,23 @@ export interface PluginMsg {
   related?: UiEvent[]
 }
 
+/**
+ * A compaction: the event `agent-loop.compaction` (why it ran, what it kept, what it cost), or a
+ * `summary` event written before that event existed (then `compaction` is null).
+ */
+export interface SummaryMsg {
+  id: string
+  /** seq of the compaction event, or of the summary event */
+  seq: number
+  role: 'summary'
+  ts: number
+  compaction: Record<string, any> | null
+  /** the summary event's payload when there is no compaction event */
+  summary?: Record<string, any>
+}
+
 /** One entry of the chat as fold() builds it. */
-export type Msg = UserMsg | AssistantMsg | ToolMsg | BannerMsg | PluginMsg
+export type Msg = UserMsg | AssistantMsg | ToolMsg | BannerMsg | PluginMsg | SummaryMsg
 
 /** The model call waits before another attempt (ephemeral `retry`). */
 export interface RetryInfo {

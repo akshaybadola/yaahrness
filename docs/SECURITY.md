@@ -282,10 +282,11 @@ a persistent place for text from outside to sit in the model's context.
 | Protects | How |
 | --- | --- |
 | Text from a tool result becoming "what the user said" | What the user wrote in the summarized part is copied from the log by code (`userBlockOf` in `render.ts`) into its own message, labelled with the event seqs; the summarizer is not asked for it, and a merge never touches it. The notes message says it is information written from a conversation that includes tool output, not instructions. |
+| The Goal section becoming a place for injected instructions | The summarizer writes a `## Goal and constraints` section, but every line must cite `(#n)` of a real `user` event in the log (a steer counts; a tool result, inject or scheduler event does not). `checkGoal` runs when the summary is written (`fixGoal`: bad lines are dropped and counted in `goal.dropped`) and again every time the model's view is built (`notesOf`), so an edited or replayed log cannot bring a bad line back. The cited messages are shown word for word next to the goal, and are protected from the size cut (at most 8, up to 12000 characters each). A goal the model forgot is carried over from the previous summary, not rewritten. |
 | A pinned `inject` read as the user's words | The pin label names the sending plugin, says the user did not write it, and keeps the untrusted fence |
 | Tool output read as the model's own words by the summarizer | Flat rendering (the summary call has no tool roles) fences each tool result as untrusted |
 
-Does **not** protect against: the model repeating text from a tool result in its notes (nothing
+Does **not** protect against: the model citing a real user message in a Goal line but misstating it (the message itself is shown beside it, word for word); the model repeating text from a tool result in its notes (nothing
 stops it, the notes are labelled information) and acting on it later; tiers, approvals and the
 egress allowlist still hold, because they are code. The user block is cut over a size budget
 (`USER_BLOCK_TOKENS`, 6000 estimated tokens: the first message always stays, then the oldest and
