@@ -111,12 +111,14 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 - The allowlist is `harness-data/plugins/sandbox-egress/allow.txt` (default: pypi.org, files.pythonhosted.org, registry.npmjs.org); the proxy reads the same
   file and reloads it on SIGHUP, which the plugin sends after `egress_allow` and when the file is edited by hand. The agent can *request* a domain with the
   `egress_allow` tool, which is `APPROVE` tier: a human must click Approve each time.
-- Host notes: with pasta (podman ≥ 5.3) `host.containers.internal` maps to the host's loopback, so the proxy can bind `127.0.0.1`. With
-  `SANDBOX_EGRESS_NETWORK=slirp4netns[:opts]` and the proxy on loopback (the default), the backend adds `allow_host_loopback=true` and points the
-  container at `10.0.2.2` (slirp's address for the host's loopback): the proxy variables and the firewall use it, and the firewall still allows only
-  that address and the proxy port, so nothing else on the host's loopback is reachable. `SANDBOX_EGRESS_PROXY_ADDR`, when set, is kept as it is.
-  With older podman on pasta `host.containers.internal` is the host's LAN address: set `SANDBOX_EGRESS_LISTEN` to an address the container can
-  reach (and firewall that port from the LAN). The proxy service reports `loopback` (it listens on loopback) and `pinned` (an operator-set address).
+- Host notes: neither network reaches the host's loopback by default. pasta (podman ≥ 5.3) maps `host.containers.internal` (169.254.1.2) to the
+  host's *external* address, resolved once at start (a laptop that changes network loses it); slirp4netns maps it to the LAN address. With the
+  proxy on loopback (the default) and no `SANDBOX_EGRESS_PROXY_ADDR`, the backend (`loopbackNetwork()`) adds `--map-guest-addr none
+  --map-host-loopback 169.254.1.2` for pasta (needs pasta ≥ 2024_08_14) or `allow_host_loopback=true` for slirp4netns (host loopback =
+  `10.0.2.2`), and the proxy variables and the firewall use that address. The whole host loopback becomes routable from the container's
+  namespace, but the firewall allows only that address and the proxy port. pasta options that already map the loopback (`--map-host-loopback`,
+  `-U`, `--map-gw`) and an operator-set `SANDBOX_EGRESS_PROXY_ADDR` are kept as they are; otherwise set `SANDBOX_EGRESS_LISTEN` to an address
+  the container can reach (and firewall that port from the LAN). The proxy service reports `loopback` (it listens on loopback) and `pinned`.
   No bind mounts or unix sockets are involved, so there are no SELinux labelling issues.
 - Residual risks: the allowlist is global (approving a domain opens it for every session) and decisions are no longer attributed to a session. Any local
   user on the host can also use the proxy port. Any allowlisted site that accepts uploads can be used to exfiltrate the workspace; keep the list short and

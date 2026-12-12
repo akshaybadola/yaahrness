@@ -156,24 +156,49 @@ export function parseRunArgs(value: unknown): string[] {
 
 /** slirp4netns's address for the host's loopback (with allow_host_loopback=true). */
 export const SLIRP_HOST_LOOPBACK = '10.0.2.2'
+/** Address pasta maps to the host's loopback (--map-host-loopback); podman's own host.containers.internal. */
+export const PASTA_HOST_LOOPBACK = '169.254.1.2'
 
 /**
- * Network and proxy for slirp4netns: a proxy on the host's loopback is reachable only through
- * 10.0.2.2 with allow_host_loopback=true (host.containers.internal is the LAN address there). The
- * firewall still allows that address and the proxy port only. Other networks, a proxy listening
- * elsewhere or an operator-set SANDBOX_EGRESS_PROXY_ADDR are left as they are.
+ * Network and proxy so a container reaches an egress proxy on the host's loopback. Neither
+ * network does it by default: pasta (podman >= 5.3) maps host.containers.internal to the host's
+ * external address (and keeps the one it saw at start, so a wifi change breaks it), slirp4netns to
+ * the LAN address. pasta gets `--map-guest-addr none --map-host-loopback 169.254.1.2` (pasta >=
+ * 2024_08_14), slirp4netns `allow_host_loopback=true` (the host's loopback is 10.0.2.2); the proxy
+ * variables and the firewall then use that address, and the firewall still allows only it and the
+ * proxy port. Left alone: other networks, a proxy that listens elsewhere, an operator-set
+ * SANDBOX_EGRESS_PROXY_ADDR, and pasta options that already map the host's loopback.
  *
  * Example:
- *   slirpNetwork('slirp4netns', {host: 'host.containers.internal', addr: null, port: 3128, env, loopback: true})
+ *   loopbackNetwork('slirp4netns', {host: 'host.containers.internal', addr: null, port: 3128, env, loopback: true})
  *   // → {net: 'slirp4netns:allow_host_loopback=true', proxy: {addr: '10.0.2.2', env: {HTTP_PROXY: 'http://10.0.2.2:3128', ...}}}
+ *   loopbackNetwork('pasta', proxy).net
+ *   // → 'pasta:--map-guest-addr,none,--map-host-loopback,169.254.1.2'
  */
-export function slirpNetwork(net: string, proxy: EgressProxy): { net: string; proxy: EgressProxy } {
+export function loopbackNetwork(
+  net: string,
+  proxy: EgressProxy,
+): { net: string; proxy: EgressProxy } {
   const [mode, opts = ''] = net.split(/:(.*)/s)
-  if (mode !== 'slirp4netns' || !proxy.loopback || proxy.pinned) {
+  if (!proxy.loopback || proxy.pinned) {
     return { net, proxy }
   }
-  const rest = opts.split(',').filter((o) => o && !o.startsWith('allow_host_loopback='))
-  const addr = SLIRP_HOST_LOOPBACK
+  let out: string
+  let addr: string
+  if (mode === 'slirp4netns') {
+    const rest = opts.split(',').filter((o) => o && !o.startsWith('allow_host_loopback='))
+    out = `slirp4netns:${['allow_host_loopback=true', ...rest].join(',')}`
+    addr = SLIRP_HOST_LOOPBACK
+  } else if (mode === 'pasta') {
+    if (/--map-host-loopback|(^|,)-U(,|$)|--map-gw/.test(opts)) {
+      return { net, proxy }
+    }
+    const mine = ['--map-guest-addr', 'none', '--map-host-loopback', PASTA_HOST_LOOPBACK]
+    out = `pasta:${[...mine, ...opts.split(',').filter(Boolean)].join(',')}`
+    addr = PASTA_HOST_LOOPBACK
+  } else {
+    return { net, proxy }
+  }
   const from = `//${proxy.addr || proxy.host}:${proxy.port}`
   const env = Object.fromEntries(
     Object.entries(proxy.env || {}).map(([k, v]) => [
@@ -181,10 +206,7 @@ export function slirpNetwork(net: string, proxy: EgressProxy): { net: string; pr
       v.split(from).join(`//${addr}:${proxy.port}`),
     ]),
   )
-  return {
-    net: `slirp4netns:${['allow_host_loopback=true', ...rest].join(',')}`,
-    proxy: { ...proxy, host: addr, addr, env },
-  }
+  return { net: out, proxy: { ...proxy, host: addr, addr, env } }
 }
 
 /** Load node-pty (optional dependency; npm run pty:install). */
@@ -742,7 +764,7 @@ export function createEngine(
       return none
     }
     try {
-      const { net, proxy } = slirpNetwork(cfg.egressNetwork, await egress.proxy())
+      const { net, proxy } = loopbackNetwork(cfg.egressNetwork, await egress.proxy())
       const env = Object.entries(proxy.env || {}).map(([key, value]) => `--env=${key}=${value}`)
       return { net, env, proxy }
     } catch (error) {

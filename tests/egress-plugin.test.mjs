@@ -46,7 +46,8 @@ test('egress plugin: pasta network, proxy env, and the nft lockdown before any c
 
     const calls = b.stubArgv()
     const runAt = calls.findIndex((a) => a[0] === 'run' && a.some((x) => x.startsWith('--name=')))
-    assert.match(calls[runAt].join(' '), /--network=pasta/)
+    // the address is pinned (SANDBOX_EGRESS_PROXY_ADDR): pasta's options are left as they are
+    assert.ok(calls[runAt].includes('--network=pasta'), calls[runAt].join(' '))
     assert.match(calls[runAt].join(' '), /--cap-drop=ALL/)
     const inspectAt = calls.findIndex((a) => a[0] === 'inspect')
     const userExecAt = calls.findIndex((a) => a[0] === 'exec' && a.join(' ').includes('grep'))
@@ -101,19 +102,50 @@ test('egress plugin: slirp4netns reaches a loopback proxy at 10.0.2.2 with allow
   }
 })
 
-test('slirpNetwork: other networks, a proxy off loopback and a pinned address are left alone', async () => {
-  const { slirpNetwork } = await import('../plugins/sandbox-podman/engine.ts')
+test('egress plugin: pasta reaches a loopback proxy at 169.254.1.2 (map-host-loopback)', async () => {
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const b = await boot({
+    plugins: P,
+    stub: true,
+    env: egressEnv(port, { SANDBOX_EGRESS_PROXY_ADDR: '' }),
+  })
+  try {
+    const s = newSession(b)
+    allowAll(b)
+    const r = await dispatch(b, s, 'bash', { command: 'env | grep -i proxy' }, 'p1')
+    assert.ok(r.ok, r.content)
+    assert.match(r.content, new RegExp(`HTTPS_PROXY=http://169\\.254\\.1\\.2:${port}`))
+    const run = b.stubArgv().find((a) => a[0] === 'run' && a.some((x) => x.startsWith('--name=')))
+    assert.ok(
+      run.includes('--network=pasta:--map-guest-addr,none,--map-host-loopback,169.254.1.2'),
+      run.join(' '),
+    )
+    const fw = nsenterCalls(b).filter((c) => c.args.includes('-f'))
+    assert.match(fw[0].input, new RegExp(`ip daddr 169\\.254\\.1\\.2 tcp dport ${port} accept`))
+  } finally {
+    await b.close()
+  }
+})
+
+test('loopbackNetwork: other networks, a proxy off loopback, a pinned address, own pasta mapping', async () => {
+  const { loopbackNetwork } = await import('../plugins/sandbox-podman/engine.ts')
   const env = { HTTP_PROXY: 'http://host.containers.internal:3128' }
   const p = { host: 'host.containers.internal', addr: null, port: 3128, env, loopback: true }
-  assert.equal(slirpNetwork('pasta', p).net, 'pasta')
-  assert.equal(slirpNetwork('slirp4netns', { ...p, loopback: false }).net, 'slirp4netns')
+  assert.equal(loopbackNetwork('bridge', p).net, 'bridge')
+  assert.equal(loopbackNetwork('slirp4netns', { ...p, loopback: false }).net, 'slirp4netns')
+  assert.equal(loopbackNetwork('pasta', { ...p, loopback: false }).net, 'pasta')
   assert.equal(
-    slirpNetwork('slirp4netns', { ...p, pinned: true, addr: '192.168.1.5' }).proxy.addr,
+    loopbackNetwork('slirp4netns', { ...p, pinned: true, addr: '192.168.1.5' }).proxy.addr,
     '192.168.1.5',
   )
-  const r = slirpNetwork('slirp4netns', p)
-  assert.equal(r.net, 'slirp4netns:allow_host_loopback=true')
-  assert.deepEqual(r.proxy.env, { HTTP_PROXY: 'http://10.0.2.2:3128' })
+  const own = 'pasta:--map-host-loopback,10.9.9.9'
+  assert.equal(loopbackNetwork(own, p).net, own)
+  const sl = loopbackNetwork('slirp4netns', p)
+  assert.equal(sl.net, 'slirp4netns:allow_host_loopback=true')
+  assert.deepEqual(sl.proxy.env, { HTTP_PROXY: 'http://10.0.2.2:3128' })
+  const pa = loopbackNetwork('pasta:--mtu,1400', p)
+  assert.equal(pa.net, 'pasta:--map-guest-addr,none,--map-host-loopback,169.254.1.2,--mtu,1400')
+  assert.deepEqual(pa.proxy.env, { HTTP_PROXY: 'http://169.254.1.2:3128' })
 })
 
 test('egress plugin: a failed lockdown kills the container and the command never runs', async () => {
