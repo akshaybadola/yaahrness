@@ -393,8 +393,11 @@
 #       # otherwise no network. egress: required; sandboxes do not start without it. none: never any
 #       # network. There is no open mode. One of: auto, none, egress. (shell: SANDBOX_NETWORK)
 #       network: auto
-#       # podman --network for containers with egress; the firewall then allows only the proxy.
-#       # (shell: SANDBOX_EGRESS_NETWORK)
+#       # podman --network for containers with egress (pasta or slirp4netns[:options]); the firewall
+#       # then allows only the proxy. With the proxy on loopback, pasta gets --map-guest-addr none
+#       # --map-host-loopback 169.254.1.2 (pasta >= 2024_08_14) and slirp4netns
+#       # allow_host_loopback=true (10.0.2.2); the firewall allows only that address and the proxy
+#       # port. (shell: SANDBOX_EGRESS_NETWORK)
 #       egressNetwork: pasta
 #       # Host nsenter used to write the firewall into the container's network namespace (must exist
 #       # on the host). (shell: SANDBOX_NSENTER; edit by hand only)
