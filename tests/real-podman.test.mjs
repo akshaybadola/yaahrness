@@ -138,7 +138,7 @@ test(
 )
 
 test(
-  'real podman: egress - pasta + nft lockdown, only the host proxy is reachable, allowlist enforced',
+  'real podman: egress - pasta or slirp4netns + nft lockdown, only the host proxy is reachable, allowlist enforced',
   { skip },
   async () => {
     const b = await boot({
@@ -154,7 +154,8 @@ test(
       const first = await run(b, s, 'bash', { command: 'true' })
       assert.ok(first.ok, first.content)
       const mode = sh('inspect', '--format', '{{.HostConfig.NetworkMode}}', `chatsbx-${s}`).trim()
-      assert.equal(mode, 'pasta')
+      // the network the machine is set up for (SANDBOX_EGRESS_NETWORK, e.g. slirp4netns)
+      assert.equal(mode, (process.env.SANDBOX_EGRESS_NETWORK || 'pasta').split(':')[0])
 
       // 2. no direct route to the internet (TCP and DNS)
       const direct = await py(

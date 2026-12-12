@@ -154,6 +154,39 @@ export function parseRunArgs(value: unknown): string[] {
   return text.split(/\s+/)
 }
 
+/** slirp4netns's address for the host's loopback (with allow_host_loopback=true). */
+export const SLIRP_HOST_LOOPBACK = '10.0.2.2'
+
+/**
+ * Network and proxy for slirp4netns: a proxy on the host's loopback is reachable only through
+ * 10.0.2.2 with allow_host_loopback=true (host.containers.internal is the LAN address there). The
+ * firewall still allows that address and the proxy port only. Other networks, a proxy listening
+ * elsewhere or an operator-set SANDBOX_EGRESS_PROXY_ADDR are left as they are.
+ *
+ * Example:
+ *   slirpNetwork('slirp4netns', {host: 'host.containers.internal', addr: null, port: 3128, env, loopback: true})
+ *   // → {net: 'slirp4netns:allow_host_loopback=true', proxy: {addr: '10.0.2.2', env: {HTTP_PROXY: 'http://10.0.2.2:3128', ...}}}
+ */
+export function slirpNetwork(net: string, proxy: EgressProxy): { net: string; proxy: EgressProxy } {
+  const [mode, opts = ''] = net.split(/:(.*)/s)
+  if (mode !== 'slirp4netns' || !proxy.loopback || proxy.pinned) {
+    return { net, proxy }
+  }
+  const rest = opts.split(',').filter((o) => o && !o.startsWith('allow_host_loopback='))
+  const addr = SLIRP_HOST_LOOPBACK
+  const from = `//${proxy.addr || proxy.host}:${proxy.port}`
+  const env = Object.fromEntries(
+    Object.entries(proxy.env || {}).map(([k, v]) => [
+      k,
+      v.split(from).join(`//${addr}:${proxy.port}`),
+    ]),
+  )
+  return {
+    net: `slirp4netns:${['allow_host_loopback=true', ...rest].join(',')}`,
+    proxy: { ...proxy, host: addr, addr, env },
+  }
+}
+
 /** Load node-pty (optional dependency; npm run pty:install). */
 const defaultLoadPty = () => import('node-pty')
 
@@ -709,9 +742,9 @@ export function createEngine(
       return none
     }
     try {
-      const proxy = await egress.proxy()
+      const { net, proxy } = slirpNetwork(cfg.egressNetwork, await egress.proxy())
       const env = Object.entries(proxy.env || {}).map(([key, value]) => `--env=${key}=${value}`)
-      return { net: cfg.egressNetwork, env, proxy }
+      return { net, env, proxy }
     } catch (error) {
       if (cfg.network === 'egress') {
         throw new Error(`Sandbox egress unavailable: ${(error as Error).message}`)

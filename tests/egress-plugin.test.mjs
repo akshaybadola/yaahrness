@@ -75,6 +75,47 @@ test('egress plugin: pasta network, proxy env, and the nft lockdown before any c
   }
 })
 
+test('egress plugin: slirp4netns reaches a loopback proxy at 10.0.2.2 with allow_host_loopback', async () => {
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const env = egressEnv(port, {
+    SANDBOX_EGRESS_PROXY_ADDR: '',
+    SANDBOX_EGRESS_NETWORK: 'slirp4netns:mtu=1500,allow_host_loopback=false',
+  })
+  const b = await boot({ plugins: P, stub: true, env })
+  try {
+    const s = newSession(b)
+    allowAll(b)
+    const r = await dispatch(b, s, 'bash', { command: 'env | grep -i proxy' }, 's1')
+    assert.ok(r.ok, r.content)
+    assert.match(r.content, new RegExp(`HTTPS_PROXY=http://10\\.0\\.2\\.2:${port}`))
+    assert.doesNotMatch(r.content, /host\.containers\.internal/)
+    const run = b.stubArgv().find((a) => a[0] === 'run' && a.some((x) => x.startsWith('--name=')))
+    assert.ok(
+      run.includes('--network=slirp4netns:allow_host_loopback=true,mtu=1500'),
+      run.join(' '),
+    )
+    const fw = nsenterCalls(b).filter((c) => c.args.includes('-f'))
+    assert.match(fw[0].input, new RegExp(`ip daddr 10\\.0\\.2\\.2 tcp dport ${port} accept`))
+  } finally {
+    await b.close()
+  }
+})
+
+test('slirpNetwork: other networks, a proxy off loopback and a pinned address are left alone', async () => {
+  const { slirpNetwork } = await import('../plugins/sandbox-podman/engine.ts')
+  const env = { HTTP_PROXY: 'http://host.containers.internal:3128' }
+  const p = { host: 'host.containers.internal', addr: null, port: 3128, env, loopback: true }
+  assert.equal(slirpNetwork('pasta', p).net, 'pasta')
+  assert.equal(slirpNetwork('slirp4netns', { ...p, loopback: false }).net, 'slirp4netns')
+  assert.equal(
+    slirpNetwork('slirp4netns', { ...p, pinned: true, addr: '192.168.1.5' }).proxy.addr,
+    '192.168.1.5',
+  )
+  const r = slirpNetwork('slirp4netns', p)
+  assert.equal(r.net, 'slirp4netns:allow_host_loopback=true')
+  assert.deepEqual(r.proxy.env, { HTTP_PROXY: 'http://10.0.2.2:3128' })
+})
+
 test('egress plugin: a failed lockdown kills the container and the command never runs', async () => {
   const port = 20000 + Math.floor(Math.random() * 20000)
   const b = await boot({ plugins: P, stub: true, env: egressEnv(port, { STUB_NFT_FAIL: '1' }) })

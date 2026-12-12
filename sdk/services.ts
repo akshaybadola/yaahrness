@@ -132,6 +132,10 @@ export interface EgressProxy {
   addr: string | null
   port: number
   env: Record<string, string>
+  /** the proxy listens on a host loopback address (a slirp4netns backend reaches it at 10.0.2.2) */
+  loopback?: boolean
+  /** addr was set by the operator (the backend keeps it) */
+  pinned?: boolean
 }
 
 export interface EgressService {

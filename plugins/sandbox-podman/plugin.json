@@ -279,7 +279,7 @@
         "group": "Network",
         "default": "pasta",
         "type": "string",
-        "help": "podman --network for containers with egress; the firewall then allows only the proxy.",
+        "help": "podman --network for containers with egress (pasta or slirp4netns[:options]); the firewall then allows only the proxy. With slirp4netns and the proxy on loopback, allow_host_loopback=true is added and the proxy is reached at 10.0.2.2.",
         "placeholder": "pasta",
         "env": "SANDBOX_EGRESS_NETWORK",
         "label": "Podman network with egress",

@@ -81,6 +81,11 @@ export function proxyEnv(
   }
 }
 
+/** Is a listen address on the host's loopback (127.0.0.0/8, ::1, localhost)? */
+export function isLoopbackAddr(addr: string): boolean {
+  return /^127\.\d+\.\d+\.\d+$/.test(addr) || addr === '::1' || addr === 'localhost'
+}
+
 /**
  * Does a command exist and run? (`<cmd> --version` exits 0)
  */
@@ -191,6 +196,8 @@ export default {
           addr: cfg.proxyAddr || null,
           port: cfg.port,
           env: proxyEnv(cfg),
+          loopback: isLoopbackAddr(cfg.listen),
+          pinned: Boolean(cfg.proxyAddr),
         }
       },
     })
