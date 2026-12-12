@@ -1,10 +1,12 @@
 /**
  * fs-attach plugin: path completion and attaching files from configured roots, confined by bwrap.
  * Checks the routes, hidden and denied files, symlinks out of a root, the size limit, the token,
- * the audit event, and that it refuses to start unconfined. Skipped when bwrap does not work.
+ * the audit event, and that it refuses to start unconfined. fs-attach lives in the plugins repo:
+ * EXTERNAL_PLUGINS names the folder(s) holding it (colon-separated). Skipped without it, or when
+ * bwrap does not work.
  *
  * Example:
- *   REPO=$PWD node --test tests/fs-attach.test.mjs
+ *   REPO=$PWD EXTERNAL_PLUGINS=$HOME/src/harness-plugins node --test tests/fs-attach.test.mjs
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,7 +23,15 @@ try {
 } catch {
   works = false
 }
-const t = { skip: !works && 'bwrap or python3 missing / not usable here' }
+/** Folders from EXTERNAL_PLUGINS that hold the fs-attach plugin. */
+const external = (process.env.EXTERNAL_PLUGINS || '')
+  .split(':')
+  .filter((d) => d && fs.existsSync(path.join(d, 'fs-attach', 'plugin.json')))
+const t = {
+  skip:
+    (!works && 'bwrap or python3 missing / not usable here') ||
+    (!external.length && 'fs-attach not found: set EXTERNAL_PLUGINS to the plugins repo'),
+}
 
 /** A root folder with a few files, a hidden file, a denied file and a symlink out of the root. */
 function makeRoot() {
@@ -42,6 +52,7 @@ function makeRoot() {
 async function start(root, extra = {}) {
   const b = await boot({
     plugins: ['fs-attach'],
+    pluginDirs: external,
     config: {
       plugins: {
         config: { 'fs-attach': { roots: [root], maxMB: 1, ...extra } },
@@ -49,9 +60,15 @@ async function start(root, extra = {}) {
       },
     },
   })
-  const e = b.kernel.plugins.get('fs-attach')
-  assert.equal(e.status, 'loaded', e.error)
-  await until(async () => (await b.api('GET', '/fs-attach/roots')).status === 200, 5000, 'routes')
+  // the callers' finally never sees `b` if this throws: close here, or the kernel keeps the file alive
+  try {
+    const e = b.kernel.plugins.get('fs-attach')
+    assert.equal(e?.status, 'loaded', e?.error || 'fs-attach not found')
+    await until(async () => (await b.api('GET', '/fs-attach/roots')).status === 200, 5000, 'routes')
+  } catch (err) {
+    await b.close()
+    throw err
+  }
   return b
 }
 
@@ -140,6 +157,7 @@ test('fs-attach: roots the user has not approved are not reachable', t, async ()
   const { root, outside } = makeRoot()
   const b = await boot({
     plugins: ['fs-attach'],
+    pluginDirs: external,
     config: { plugins: { config: { 'fs-attach': { roots: [root] } } } },
   })
   try {
@@ -161,6 +179,7 @@ test('fs-attach: never runs unconfined', t, async () => {
   const { root, outside } = makeRoot()
   const b = await boot({
     plugins: ['fs-attach'],
+    pluginDirs: external,
     config: {
       plugins: { confine: { mode: 'none' }, config: { 'fs-attach': { roots: [root] } } },
     },
