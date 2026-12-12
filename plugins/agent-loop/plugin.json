@@ -68,7 +68,7 @@
         "key": "summarize",
         "type": "object",
         "label": "Compaction",
-        "help": "Rolling summaries. {enabled, triggerMessages (60), triggerTokens (100000, estimated), keepMessages (20), keepTokens (30000), segmentTokens (1500, length asked of one set of notes), notesTokens (12000, older notes are merged past this), inputTokens (80000, more is written as several notes), pinTokens (20000, the request a cut goes through is shown again word for word if at most this big), prompt (replaces the instruction; {from}, {upto}, {tokens}), trigger (\"estimate\" or \"usage\": check triggerTokens against the provider's count of the last request)}. Manual compact works when disabled. Cuts at a user message or between tool rounds; each summary covers only the events since the previous one."
+        "help": "Rolling summaries. {enabled, triggerMessages (60), triggerTokens (100000, estimated), keepMessages (20), keepTokens (30000), segmentTokens (1500, length asked of one set of notes), notesTokens (12000, older notes are merged past this), inputTokens (80000, more is written as several notes), pinTokens (20000, the request a cut goes through is shown again word for word if at most this big), prompt (replaces the instruction; {from}, {upto}, {tokens}), mergePrompt (replaces the instruction of a merge; {tokens}), trigger (\"estimate\" or \"usage\": check triggerTokens against the provider's count of the last request)}. Manual compact works when disabled. Cuts at a user message or between tool rounds; each summary covers only the events since the previous one. Every set of notes starts with a Goal and constraints section whose lines must cite the user messages they come from (#n); lines that do not are dropped, and a goal the model forgot is carried forward."
       },
       {
         "key": "hideToolResults",
@@ -100,6 +100,7 @@
         "inject",
         "llm_call",
         "summary",
+        "agent-loop.compaction",
         "agent-loop.plugins",
         "agent-loop.mask",
         "agent-loop.tools"
