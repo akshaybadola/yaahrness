@@ -484,6 +484,14 @@
 #         # Set by the multi-user gateway's generated config: names this user to the gateway's
 #         # slots. (edit by hand only)
 #         token: ""
+#     tasks:
+#       # Wait this long after the last reply before deciding what the autopilot does next.
+#       settleSeconds: 3
+#       # ask: every call that no mandate rule covers asks the user; inherit: the chat's own
+#       # setting.
+#       continueTools: ask
+#       # Overdue check interval (s)
+#       overdueCheckSeconds: 60
 #     ui-web:
 #       # Serve another build of the web app (relative to the project root)
 #       dist: ""

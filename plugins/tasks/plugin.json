@@ -1,0 +1,42 @@
+{
+  "id": "tasks",
+  "version": "0.1.0",
+  "tenancy": "user",
+  "description": "Task plan with success conditions decided in code (a READ tool, a path, a comparison), the plan in every request, and an autopilot that continues the plan inside a mandate's autopilot grant, with one retry from a clean context after a hard failure.",
+  "runtime": "node",
+  "entry": "index.ts",
+  "requires": {
+    "agent": "^1.1.0"
+  },
+  "optional": {
+    "notify": "^1.0.0"
+  },
+  "default": false,
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "settings": {
+    "fields": [
+      { "key": "settleSeconds", "type": "number", "default": 3, "label": "Settle time (s)", "help": "Wait this long after the last reply before deciding what the autopilot does next." },
+      { "key": "continueTools", "type": "string", "default": "ask", "label": "Tools in autopilot runs (ask, off or inherit)", "help": "ask: every call that no mandate rule covers asks the user; inherit: the chat's own setting." },
+      { "key": "overdueCheckSeconds", "type": "number", "default": 60, "label": "Overdue check interval (s)" }
+    ]
+  },
+  "capabilities": {
+    "events": {
+      "append": ["tasks.event"],
+      "subscribe": ["assistant", "error", "inject", "mandate"]
+    },
+    "sessions": ["read"],
+    "inspect": ["tools"],
+    "tools": {
+      "register": ["task_plan", "task_update", "task_check", "task_list"],
+      "dispatch": ["*"]
+    },
+    "context": true,
+    "http": { "routes": true },
+    "lifecycle": ["session.archived", "session.deleted"],
+    "contribute": ["ui.panel", "ui.renderer"],
+    "assets": true
+  }
+}
