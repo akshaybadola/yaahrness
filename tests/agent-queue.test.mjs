@@ -207,3 +207,53 @@ test('queue: interrupt stops the current step; queued messages (oldest first) st
     await b.close()
   }
 })
+
+test('inject maxTools: an ACT tool in a woken turn asks even when the chat is auto; never raises', async () => {
+  const b = await boot({ plugins: P })
+  try {
+    let ran = 0
+    b.kernel.tools.register(
+      { name: 'act_tool', description: 'd', tier: 'ACT', run: async () => (ran++, 'did it') },
+      'test',
+    )
+    const agent = b.kernel.services.get('agent').impl
+    // the chat is in auto: its latest user event says so
+    const s = newSession(b)
+    globalThis.__llm.script.push({ content: 'hello' })
+    await send(b, s, { text: 'hi', settings: { tools: 'auto' } })
+    await finished(b, s)
+    // woken with maxTools "ask": the ACT call waits for approval instead of running
+    globalThis.__llm.script.push(tc('c1', 'act_tool'), { content: 'done' })
+    agent.inject(s, {
+      source: 'trainer',
+      event: 'run_exit',
+      run_id: 'r1',
+      text: 'ended',
+      maxTools: 'ask',
+    })
+    await until(() => events(b, s, 'approval_request').length, 3000, 'approval request')
+    assert.equal(ran, 0)
+    assert.equal(events(b, s, 'inject')[0].payload.maxTools, 'ask', 'the cap is in the log')
+    await b.api('POST', `/approvals/c1`, { session: s, granted: false })
+    await finished(b, s)
+    // a chat that is off is not raised to ask by the cap
+    const off = newSession(b)
+    globalThis.__llm.script.push({ content: 'hi' })
+    await send(b, off, { text: 'hi', settings: { tools: 'off' } })
+    await finished(b, off)
+    globalThis.__llm.script.push({ content: 'ok' })
+    agent.inject(off, {
+      source: 'trainer',
+      event: 'run_exit',
+      run_id: 'r2',
+      text: 'ended',
+      maxTools: 'ask',
+    })
+    await until(() => events(b, off, 'inject').length, 3000, 'inject')
+    await finished(b, off)
+    assert.equal(events(b, off, 'approval_request').length, 0)
+    assert.equal(ran, 0)
+  } finally {
+    await b.close()
+  }
+})

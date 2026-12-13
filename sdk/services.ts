@@ -276,6 +276,12 @@ export interface InjectPayload {
   run_id?: string
   text?: string
   data?: unknown
+  /**
+   * Run the woken turn with the tools mode lowered to at most this ('off' < 'ask' < 'auto'); the
+   * chat's own mode (or the settings given with the inject) wins when it is lower. It can never
+   * raise a mode. Logged with the event, so a replay sees the same cap.
+   */
+  maxTools?: 'off' | 'ask'
   [k: string]: unknown
 }
 

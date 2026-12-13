@@ -39,7 +39,7 @@ Writes are single lines with flush + fsync and are never rewritten. A torn last 
 | `agent-loop.tools` | agent-loop (dynamicTools: load_tools, auto-load, eviction at compaction) | `{ groups:[plugin ids], tools:[names], evicted? }` — tools with full definitions in this session besides `core` (latest wins) |
 | `console_input` | sandbox-console (console session) | `{ term, target, text, bytes, truncated? }` — what the user typed into a terminal, batched (about 1 s or 4000 characters), text capped |
 | `console_output` | sandbox-console (console session) | `{ term, target, text, bytes, truncated?, alt_screen?, dropped? }` — terminal output, batched, escape codes stripped, text capped; `alt_screen`: the batch touched the alternate screen (vim, less, htop; no text from it is logged); `dropped`: bytes cut by the rate cap. `{ term, target, exit }` when the terminal ends |
-| `inject` | any plugin (watchdogs…) | `{ source, event, text?, data? }` — rendered to the model as a user-role message |
+| `inject` | any plugin (watchdogs…) | `{ source, event, text?, data?, maxTools? }` — rendered to the model as a user-role message; `maxTools` (`off`/`ask`) lowers the tools mode of the turn it wakes (never raises it) |
 | `notify`, `note`, `error` | any | free-form; `error`: `{ message, where }` |
 | `x.*`, `<plugin>.*` | plugins | plugin-defined (e.g. `x.egress`: `{host,port,verdict,reason,method}`) |
 

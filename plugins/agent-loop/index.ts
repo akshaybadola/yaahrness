@@ -192,6 +192,24 @@ export default {
     }))
     const llm = k.services.get('llm')
     const runs = new Map() // session -> AbortController
+    // tools mode ceiling of the turn an inject woke (`maxTools`); gone when the run ends
+    const turnCap = new Map<string, 'off' | 'ask'>()
+    // the approvals plugin reads the chat's mode from its latest user message, so a ceiling for one
+    // woken turn is enforced here, as the scheduler does for its jobs: approve beats allow
+    k.policy.add({
+      id: 'agent-loop-turn-cap',
+      /** Calls in a turn woken with maxTools: off denies all, ask needs approval beyond READ. */
+      check({ session, call, spec }) {
+        const cap = turnCap.get(session)
+        if (cap === 'off') {
+          return { deny: `this turn was woken with tools: off (${call.name})` }
+        }
+        if (cap === 'ask' && spec?.tier !== 'READ') {
+          return { approve: 'this turn was woken with tools: ask' }
+        }
+        return undefined
+      },
+    })
 
     /**
      * Publish the run state ("started" / "finished") as an ephemeral event for the UI.
@@ -1199,6 +1217,7 @@ export default {
         k.log.append(session, 'error', failure, { actor: 'system' })
       } finally {
         runs.delete(session)
+        turnCap.delete(session)
         k.logger.info(`run finished in session ${session} after ${Date.now() - runT0} ms`)
         status(session, 'finished')
         setImmediate(() => drain(session)) // queued wakes run after this one
@@ -1268,9 +1287,14 @@ export default {
     /**
      * Start a run (caller has checked that none is active).
      */
-    function start(session: string, settings: AgentSettings) {
+    function start(session: string, settings: AgentSettings, cap?: 'off' | 'ask') {
       const controller = new AbortController()
       runs.set(session, controller)
+      if (cap) {
+        turnCap.set(session, cap)
+      } else {
+        turnCap.delete(session)
+      }
       return { done: run(session, settings, controller) }
     }
 
@@ -1300,7 +1324,21 @@ export default {
       }
       const actor = payload.source === 'user' ? 'user' : 'watchdog'
       k.log.append(session, 'inject', payload, { actor })
-      start(session, settings || settingsOf({}, session))
+      const cap =
+        payload.maxTools === 'off' || payload.maxTools === 'ask' ? payload.maxTools : undefined
+      start(session, capTools(settings || settingsOf({}, session), cap), cap)
+    }
+
+    /**
+     * Settings with the tools mode lowered to at most `max` (an inject's `maxTools`). Never
+     * raises: 'off' stays 'off', and an unknown `max` changes nothing.
+     */
+    function capTools(settings: AgentSettings, max: unknown): AgentSettings {
+      const rank: Record<string, number> = { off: 0, ask: 1, auto: 2 }
+      const have = rank[String(settings.tools)] ?? 0
+      return typeof max === 'string' && max in rank && rank[max]! < have
+        ? { ...settings, tools: max }
+        : settings
     }
 
     // service "agent": wake(session, settings) starts a run; one run per session at a time.
