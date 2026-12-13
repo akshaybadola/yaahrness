@@ -768,7 +768,12 @@ test('mandate autopilot: validated, logged, narrow-only, absent without a draft'
     // no default for runs, bounds, shape
     for (const bad of [{}, { runs: 0 }, { runs: 101 }, { runs: 2, maxStepsPerRun: 51 }, 'x', []]) {
       await assert.rejects(
-        b.kernel.mandates.propose(s, { title: 't', expires: soon(), rules: [pin('hi')], autopilot: bad }),
+        b.kernel.mandates.propose(s, {
+          title: 't',
+          expires: soon(),
+          rules: [pin('hi')],
+          autopilot: bad,
+        }),
         /autopilot/,
       )
     }
@@ -797,7 +802,11 @@ test('mandate autopilot: validated, logged, narrow-only, absent without a draft'
     assert.throws(() => b.kernel.mandates.narrow(m.id, { autopilotRuns: 1 }), /no autopilot/)
     // a mandate drafted without one has none
     const s2 = newSession(b)
-    const n = await b.kernel.mandates.propose(s2, { title: 't', expires: soon(), rules: [pin('hi')] })
+    const n = await b.kernel.mandates.propose(s2, {
+      title: 't',
+      expires: soon(),
+      rules: [pin('hi')],
+    })
     assert.equal(n.autopilot, undefined)
   } finally {
     await b.close()

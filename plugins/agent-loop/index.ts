@@ -16,6 +16,7 @@ import {
   rebuildRequest,
   maskUptoOf,
   summaryCover,
+  rewindsOf,
   notesOf,
   notesParts,
   userBlockOf,
@@ -760,8 +761,13 @@ export default {
       let goalInfo: { lines: number; dropped: number; carried?: true } | null = null
       for (const [n, end] of ends.entries()) {
         const upto = (live[end - 1] as PluginEvent).seq
+        // a rewind written after `upto` still hides events inside the range: it goes along
+        const hides = rewindsOf(events)
+          .filter((r) => r.from >= from && r.upto <= upto)
+          .map((r) => r.seq)
         const range = events.filter(
-          (e: any) => e.seq > from && e.seq <= upto && e.kind !== 'summary',
+          (e: any) =>
+            (e.seq > from && e.seq <= upto && e.kind !== 'summary') || hides.includes(e.seq),
         )
         const ask: LlmMessage[] = [
           ...(segments.length
@@ -1395,6 +1401,65 @@ export default {
       /** Number of queued events (injects and user messages) for a session. */
       queued: (session: string) =>
         (queues.get(session)?.length || 0) + (userQueues.get(session)?.length || 0),
+
+      /**
+       * Hide what the agent did in `(from, upto]` from the model and put `note` in its place (see
+       * render.ts `applyRewinds`); the log keeps everything. Refused while a run is active, when a
+       * summary already covers part of the range (the notes would still carry it) or when `from`
+       * falls between a tool call and its result. Returns `{ok, seq}` or `{ok: false, reason}`.
+       */
+      rewind(
+        session: string,
+        { from, upto, note, by }: { from: number; upto: number; note: string; by?: string },
+      ) {
+        if (runs.has(session)) {
+          throw Object.assign(new Error('The agent is running in this session.'), { status: 409 })
+        }
+        const events = k.log.readAll(session)
+        const last = events.at(-1)?.seq ?? 0
+        if (
+          !Number.isInteger(from) ||
+          !Number.isInteger(upto) ||
+          from < 0 ||
+          upto <= from ||
+          upto > last
+        ) {
+          return {
+            ok: false as const,
+            reason: `bad range (${from}, ${upto}] for a log of ${last} events`,
+          }
+        }
+        const cover = summaryCover(events)
+        if (cover.upto > from) {
+          return {
+            ok: false as const,
+            reason: `a summary already covers events up to #${cover.upto}`,
+          }
+        }
+        const answered = new Set(
+          events
+            .filter((e: any) => e.kind === 'tool_result' && e.seq <= from)
+            .map((e: any) => e.payload.call_id),
+        )
+        for (const e of events as any[]) {
+          if (e.kind === 'assistant' && e.seq <= from) {
+            const open = (e.payload.tool_calls || []).find((c: any) => !answered.has(c.id))
+            if (open) {
+              return {
+                ok: false as const,
+                reason: `#${from} falls inside the tool call ${open.id}`,
+              }
+            }
+          }
+        }
+        const ev = k.log.append(
+          session,
+          'agent-loop.rewind',
+          { from, upto, note: String(note ?? '').slice(0, 4000), ...(by ? { by } : {}) },
+          { actor: 'system' },
+        ) as { seq: number }
+        return { ok: true as const, seq: ev.seq }
+      },
 
       /**
        * Cancel the active run, if any.
