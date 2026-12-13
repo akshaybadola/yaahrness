@@ -90,6 +90,9 @@ function narrowing(b: any): Narrow {
   if (Array.isArray(b?.remove)) {
     out.remove = b.remove.map(String)
   }
+  if (b?.autopilotRuns !== undefined) {
+    out.autopilotRuns = Number(b.autopilotRuns)
+  }
   return out
 }
 

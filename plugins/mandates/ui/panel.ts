@@ -53,6 +53,15 @@ export function mount(host: HTMLElement, ctx: PanelCtx): Mounted<PanelCtx> {
           h('b', null, m.title),
           ` — ${m.status} · expires ${rel(m.expires)} · commit ${m.commit}`,
         ),
+        ...(m.autopilot
+          ? [
+              h(
+                'div',
+                { style: MONO },
+                `autopilot: up to ${m.autopilot.runs} runs of ${m.autopilot.maxStepsPerRun} steps (used: see Tasks)`,
+              ),
+            ]
+          : []),
         ...m.rules.map((r: any) =>
           h(
             'div',

@@ -760,3 +760,46 @@ test('mandate: a process plugin answers envelope.validate, pin and check over th
     await b.close()
   }
 })
+
+test('mandate autopilot: validated, logged, narrow-only, absent without a draft', async () => {
+  const { b } = await setup()
+  try {
+    const s = newSession(b)
+    // no default for runs, bounds, shape
+    for (const bad of [{}, { runs: 0 }, { runs: 101 }, { runs: 2, maxStepsPerRun: 51 }, 'x', []]) {
+      await assert.rejects(
+        b.kernel.mandates.propose(s, { title: 't', expires: soon(), rules: [pin('hi')], autopilot: bad }),
+        /autopilot/,
+      )
+    }
+    const m = await b.kernel.mandates.propose(s, {
+      title: 't',
+      expires: soon(),
+      rules: [pin('hi')],
+      autopilot: { runs: 6 },
+    })
+    assert.deepEqual(m.autopilot, { runs: 6, maxStepsPerRun: 15 })
+    // the proposal event and the approval carry it, so the log alone says what was approved
+    const m2 = await b.kernel.mandates.approve(m.id, { autopilotRuns: 4 })
+    assert.equal(m2.autopilot.runs, 4)
+    const ev = events(b, s, 'mandate').map((e) => e.payload)
+    assert.deepEqual(ev[0].autopilot, { runs: 6, maxStepsPerRun: 15 })
+    assert.deepEqual(ev.at(-1).autopilot, { runs: 4, maxStepsPerRun: 15 })
+    // only down
+    assert.throws(() => b.kernel.mandates.narrow(m.id, { autopilotRuns: 4 }), /only go down/)
+    assert.throws(() => b.kernel.mandates.narrow(m.id, { autopilotRuns: 9 }), /only go down/)
+    b.kernel.mandates.narrow(m.id, { autopilotRuns: 2 })
+    assert.equal(b.kernel.mandates.get(m.id).autopilot.runs, 2)
+    // 0 removes it
+    b.kernel.mandates.narrow(m.id, { autopilotRuns: 0 })
+    assert.equal(b.kernel.mandates.get(m.id).autopilot, undefined)
+    assert.equal(events(b, s, 'mandate').at(-1).payload.autopilot, undefined)
+    assert.throws(() => b.kernel.mandates.narrow(m.id, { autopilotRuns: 1 }), /no autopilot/)
+    // a mandate drafted without one has none
+    const s2 = newSession(b)
+    const n = await b.kernel.mandates.propose(s2, { title: 't', expires: soon(), rules: [pin('hi')] })
+    assert.equal(n.autopilot, undefined)
+  } finally {
+    await b.close()
+  }
+})
