@@ -86,6 +86,8 @@ await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal
 dispatcher refuses it, logged and `denied`, unless the dispatching actor is the owning plugin itself
 (agent-loop, the scheduler and other plugins cannot run it, whatever the policies say).
 
+`envelope: {check?, pin?, validate?}` in a spec says how a mandate (SECURITY.md finding R) may cover calls of the tool, for a tool whose arguments need more than a schema. `check(envelope, args, ctx)` gets the rule's `envelope` as the user approved it, the call's arguments and `ctx = {session, tool, rule, mandate: {id, commit, approvedAt}, pinned}`, and returns `true`, `{ok: true, cost?}` (`cost`: calls it counts as, default 1), `{ok: false, reason}` or a reason string; anything else, a throw or more than 5 s means "ask". `pin(envelope, {session, mandate})` runs when the user approves and its result comes back as `ctx.pinned` (e.g. the deployed commit); a throw refuses the approval. `validate(envelope)` returns a reason to refuse a malformed envelope when it is proposed. All three may be functions of an out-of-process plugin. A tool without `check` is covered only by a rule whose `envelope.args` schema pins its arguments.
+
 A call with `unavailable: reason` is logged and refused with `reason` as the error result, without validation, policies or running (the agent loop uses it for tools of plugins switched off for the session).
 `ctx` = `{ session, callId, signal, actor, emit({stream,text}), kernel }`. `content` is what the **model** sees (truncated at
 16 000 chars; the full text goes to a blob, referenced by `full_ref`); `data` is for the UI/audit only.

@@ -43,6 +43,7 @@ Anything else (services, policies, routes, contributions) goes through `k.call` 
 | method | kind | params | expected reply |
 |---|---|---|---|
 | `tool.call` | request | `{tool, args, session, call_id}` | `{content, isError?, data?, aborted?}` (same shape as a Node tool result) |
+| `envelope.check` / `envelope.pin` / `envelope.validate` | request | `{tool, envelope, args, ctx}` / `{tool, envelope, ctx}` / `{tool, envelope}` | the hook's result (SECURITY.md finding R, PLUGIN_CONTRACT.md `envelope`). Sent only for a tool whose `initialize` entry has `envelope: {check: true, pin?: true, validate?: true}`; a reply that is late (5 s), an error or not `true` / `{ok: true}` leaves the call to a human |
 | `tool.cancel` | notification | `{call_id, session}` | none; stop the work and return from the pending `tool.call` |
 | `event` | notification | `{event}` (a persisted event of a subscribed kind) | none |
 | `ready` | notification | `{}` | none; the kernel registered what `initialize` returned (calls back into the kernel are fine from here on) |

@@ -1,0 +1,10 @@
+{
+  "id": "envelope-py",
+  "version": "1.0.0",
+  "tenancy": "user",
+  "description": "Test fixture: a process plugin whose APPROVE tool answers envelope.check / pin / validate (mandates).",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "default": false,
+  "capabilities": { "tools": { "register": ["envp_*"] } }
+}

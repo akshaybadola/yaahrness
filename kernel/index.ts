@@ -26,6 +26,7 @@ import { compileRoute, newRecord } from './router.ts'
 import { Capabilities, declared } from './caps.ts'
 import { secretRefusal } from './secrets.ts'
 import { SessionGrants } from './session-grants.ts'
+import { Mandates } from './mandates.ts'
 import { createLogger, redact } from './logger.ts'
 import { describeError } from './errors.ts'
 import { startNetProxy } from './netproxy.ts'
@@ -70,7 +71,13 @@ export interface PluginEntry {
  * "always allow" grants, so a plugin writing one could approve itself (finding C). A plugin asks
  * for a grant with k.approvals.grant instead.
  */
-export const KERNEL_KINDS = new Set(['session', 'approval', 'approval_request'])
+export const KERNEL_KINDS = new Set([
+  'session',
+  'approval',
+  'approval_request',
+  'mandate',
+  'mandate_use',
+])
 /**
  * Kinds policies and the model trust as user input or history: a plugin writes them only when it
  * lists the kind literally in capabilities.events.append (and, outside the kernel process, the
@@ -172,6 +179,7 @@ export class Kernel {
   readonly logger: Logger
   readonly log: ScopedLog
   readonly sessionGrants: SessionGrants
+  readonly mandates: Mandates
   readonly caps: Capabilities
   configPath: string | null = null
   host: any = null
@@ -232,6 +240,13 @@ export class Kernel {
     this.log = this.logger.scope('kernel')
     /** sessions the user pointed a plugin at, kept across restarts (kernel/session-grants.js) */
     this.sessionGrants = new SessionGrants(path.join(home, 'state'), this.log)
+    /** human-approved envelopes for tool calls (kernel/mandates.ts); no plugin API, human routes only */
+    this.mandates = new Mandates({
+      dir: path.join(home, 'state'),
+      store: this.store,
+      tools: this.tools,
+      log: this.log,
+    })
     this.log.debug('kernel starting', {
       version: KERNEL_VERSION,
       node: process.version,

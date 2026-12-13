@@ -243,7 +243,23 @@ export async function startProcessPlugin({
   })
 
   for (const t of init?.tools || []) {
+    // `envelope: {check, pin, validate}` (booleans): how a mandate may cover this tool; each is
+    // answered by the plugin as an `envelope.<name>` request (same arguments as k.tools.register)
+    const hooks = (['check', 'pin', 'validate'] as const).filter((h) => t.envelope?.[h] === true)
+    const envelope = Object.fromEntries(
+      hooks.map((h) => [
+        h,
+        /** Ask the plugin process; the kernel applies its own deadline and fails closed. */
+        (envelope: unknown, a: unknown, ctx: unknown) =>
+          peer.call('envelope.' + h, {
+            tool: t.name,
+            envelope,
+            ...(h === 'validate' ? {} : h === 'pin' ? { ctx: a } : { args: a, ctx }),
+          }),
+      ]),
+    )
     k.tools.register({
+      ...(hooks.length ? { envelope } : {}),
       name: t.name,
       description: t.description || '',
       parameters: t.parameters || { type: 'object', properties: {} },

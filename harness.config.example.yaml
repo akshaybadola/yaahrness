@@ -61,7 +61,7 @@
 #     # (edit by hand only)
 #     python: true
 #   # Plugins to run (default: those whose manifest does not say "default": false).
-#   enabled: ["agent-loop","approvals","code-exec","llm","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web"]
+#   enabled: ["agent-loop","approvals","code-exec","llm","mandates","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web"]
 #   config:
 #     agent-loop:
 #       # Max tool steps per run

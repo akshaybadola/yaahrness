@@ -79,7 +79,7 @@ grants) and the `actor` of events and tool calls (the approvals plugin reads the
 the latest `user` event; the scheduler's policy skips calls whose actor is `scheduler`). The kernel
 now owns both:
 
-- **Kernel-only kinds**: `session`, `approval`, `approval_request`. No plugin can append them,
+- **Kernel-only kinds**: `session`, `approval`, `approval_request`, `mandate`, `mandate_use`. No plugin can append them,
   whatever it declares. A plugin that needs "always allow" in a session asks the kernel:
   `k.approvals.grant(session, {tool, reason})` (capability `approvals.grant`, a glob list of tool
   names). The kernel writes the event with actor `kernel` and `payload.by = <plugin>`, and only
@@ -257,6 +257,52 @@ Kernel-wide violations stop the start with one line each (`refusing to start: â€
 plugin's `setup()`. Per-plugin violations fail only that plugin, so enabling one in Settings cannot
 leave the harness down after a restart. The harness's own in-process plugins are still the trusted
 computing base under `strict`: review them, they are not confined.
+
+### Mandates (finding R; kernel/mandates.ts, plugin `mandates`)
+
+A mandate is an envelope the user approves so that tool calls inside it run without a card: "the
+trainer may start up to 20 runs with these override keys and values on this VM, until Friday". Without
+one nothing changes: every call still goes through the same policies and cards.
+
+- **Where it applies**: only when the dispatcher would otherwise ask a human (the APPROVE tier, an
+  ACT tool no policy allowed, a policy's `approve`, a woken turn capped to `ask`). A `deny` is never
+  overridden. A covered call is logged as `mandate_use` before it runs (actor `system`: mandate, rule,
+  call id, tool, cost), so the log shows what ran on whose authority.
+- **Who approves**: only the user's routes (`POST /mandates/:id/approve`, the same auth as
+  `POST /approvals/:callId`: the sign-in cookie with `x-harness-request`, or the API token). Plugins
+  have no mandate API at all, `mandate` and `mandate_use` are kernel-only kinds, and the UI cannot post
+  them (`POST /sessions/:id/events` takes namespaced kinds only). The agent's `mandate_propose` tool
+  (READ) only drafts: it returns data, and a card button opens it in a NEW chat.
+- **Start of chat only**: a mandate can be proposed and approved only while the chat holds nothing but
+  the header, `mandate` events and `user` / `meta` / `agent-loop.plugins` events written by actor
+  `user` (`windowClosed`). The first assistant turn, tool call, inject, request or system event closes
+  it for good, and so does any event by another actor. Text the agent read (logs, files, pages) can
+  therefore never have shaped what the user is looking at when they approve.
+- **Frozen after approval**: only narrowing is accepted (an earlier `expires`, lower `maxCalls`,
+  removed rules), also in the same step as approving; a widening edit is a 409 and the user starts a
+  new chat. One proposed or active mandate per chat, at most 14 days long, at most 50 rules.
+- **Forks**: a fork is a new session id and starts without a mandate; a fork made after the agent ran
+  is past the window and can never get one. Wakes into the chat (trainer `run_exit`, scheduler)
+  dispatch in the same session, so they use the same mandate and the same counters.
+- **Fail closed**: a rule covers a call only if the mandate is active and unexpired, the rule has
+  calls left, and either the tool owner's `envelope.check` or, for a tool without one, the rule's
+  `envelope.args` schema accepts the arguments (the schema refuses any argument it does not list, and
+  unknown schema keywords are refused at proposal). A checker that throws, rejects, times out (5 s),
+  or returns anything but `true` / `{ok: true, cost?}` means a card. A rule for a tool with no checker
+  and no `envelope.args` is refused at proposal. `maxCalls` is counted before the tool runs, so
+  concurrent calls cannot overshoot it. A mandates file that cannot be read means no mandates.
+- **State**: `<home>/state/mandates.json` (mode 0600), written only by the kernel. Every `mandate`
+  event carries the state in force after it, so the log alone shows what was approved.
+- **Pinning**: a tool owner may register `envelope.pin`, run at approval, to snapshot state the check
+  compares against later (the trainer pins the commit deployed on each VM: `commit: approved`). A pin
+  that fails refuses the approval.
+
+Residual risks: the checker is code of the tool's owner, and an in-process plugin is trusted
+computing base like any other. A covered call is exactly as dangerous as its envelope is wide: the
+card shows the rules as written. Calls the user's own UI code makes count like the user's (UI token
+above); a malicious UI module could approve a proposal, but only in a chat that has not run yet.
+`approve` verdicts from a policy are covered like tier approvals, so a rule for a tool a guard policy
+flags overrides that flag; read the rules before approving.
 
 ### Scheduled jobs (scheduler plugin)
 

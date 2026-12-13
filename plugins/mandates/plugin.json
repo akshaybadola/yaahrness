@@ -1,0 +1,21 @@
+{
+  "id": "mandates",
+  "version": "1.0.0",
+  "tenancy": "user",
+  "description": "Mandates: the agent drafts an envelope of tool calls it may run without asking; you approve it in a new chat, before the agent has acted. The kernel enforces it (kernel/mandates.ts).",
+  "runtime": "node",
+  "entry": "index.ts",
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "capabilities": {
+    "sessions": ["read"],
+    "inspect": ["tools"],
+    "tools": {
+      "register": ["mandate_propose"]
+    },
+    "contribute": ["ui.toolcard", "ui.renderer", "ui.panel"],
+    "assets": true,
+    "context": true
+  }
+}
