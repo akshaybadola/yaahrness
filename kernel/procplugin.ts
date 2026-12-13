@@ -259,7 +259,7 @@ export async function startProcessPlugin({
       ]),
     )
     k.tools.register({
-      ...(hooks.length ? { envelope } : {}),
+      ...(hooks.length ? { envelope: { ...envelope, timeoutMs: t.envelope.timeoutMs } } : {}),
       name: t.name,
       description: t.description || '',
       parameters: t.parameters || { type: 'object', properties: {} },

@@ -61,7 +61,9 @@ export interface EnvelopeSpec {
   /** accept or refuse a call: true, `{ok, reason?, cost?}`, or a string (the refusal reason) */
   check?: (envelope: unknown, args: Record<string, unknown>, ctx: EnvelopeCtx) => unknown
   /** snapshot something at approval (e.g. the deployed commit); handed back to `check` as `ctx.pinned` */
-  pin?: (envelope: unknown, ctx: { session: string; mandate: string }) => unknown
+  pin?: (envelope: unknown, ctx: { session: string; mandate: string; commit: string }) => unknown
+  /** longest wait for `check` and `pin`, ms (default 5000, at most 30000): a check that asks a VM needs more */
+  timeoutMs?: number
   /** refuse a malformed envelope when it is proposed: a reason, or nothing */
   validate?: (envelope: unknown) => unknown
 }
@@ -307,6 +309,11 @@ export class Mandates {
   /** Seconds since the epoch (tests set the clock). */
   private now(): number {
     return this.d.now ? this.d.now() : Date.now() / 1000
+  }
+  /** Longest wait for a tool's `check` or `pin`: its own `timeoutMs` (at most 30 s) or the default. */
+  private timeoutFor(e: EnvelopeSpec | undefined): number {
+    const own = Number(e?.timeoutMs)
+    return Number.isFinite(own) && own > 0 ? Math.min(own, 30_000) : this.timeoutMs
   }
   /** Longest wait for a tool owner's check, pin or validate. */
   private get timeoutMs(): number {
@@ -647,8 +654,9 @@ export class Mandates {
       const pin = this.d.tools.specs.get(r.tool)?.envelope?.pin
       if (pin && !gone.has(r.id)) {
         try {
-          pinned[r.id] = await within(this.timeoutMs, `${r.tool} envelope.pin`, () =>
-            pin(r.envelope, { session: m.session, mandate: m.id }),
+          const spec = this.d.tools.specs.get(r.tool)?.envelope
+          pinned[r.id] = await within(this.timeoutFor(spec), `${r.tool} envelope.pin`, () =>
+            pin(r.envelope, { session: m.session, mandate: m.id, commit: m.commit }),
           )
         } catch (e) {
           throw new MandateError(
@@ -758,8 +766,10 @@ export class Mandates {
             mandate: { id: first.id, commit: first.commit, approvedAt: first.approvedAt ?? 0 },
             pinned: first.pinned[rule.id],
           }
-          const out: any = await within(this.timeoutMs, `${call.name} envelope.check`, () =>
-            check(rule.envelope, args, ctx),
+          const out: any = await within(
+            this.timeoutFor(spec?.envelope),
+            `${call.name} envelope.check`,
+            () => check(rule.envelope, args, ctx),
           )
           if (out === true) {
             /* ok */
