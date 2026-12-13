@@ -59,6 +59,12 @@ test('buildTasks: validates conditions, dependencies and budgets; non-READ tools
   bad({ title: 'a' }, /needs a success condition/)
   bad({ title: '', success: cond() }, /title/)
   bad({ title: 'a', success: { ...cond(), path: 'a..b' } }, /path/)
+  bad({ title: 'a', success: { ...cond(), path: 'a[""]' } }, /path/)
+  bad({ title: 'a', success: { ...cond(), path: 'a[-]' } }, /path/)
+  assert.ok(
+    !buildTasks([{ title: 'a', success: cond(1, { path: 'series["eval.qwk"][-1][1]' }) }], TIERS)
+      .error,
+  )
   bad({ title: 'a', success: { ...cond(), op: '~' } }, /op/)
   bad({ title: 'a', success: { ...cond(), value: 'x' } }, /number/)
   bad({ title: 'a', success: cond(), after: ['t9'] }, /after/)
@@ -88,6 +94,26 @@ test('judge: ops, paths, and what cannot be evaluated is an error, not a verdict
   assert.equal(judge({ ...cond(0, { path: 'zip' }), op: 'exists' }, r).pass, false)
   assert.match(judge(cond(), { final: {} }).error, /missing/)
   assert.match(judge(cond(1, { path: 'name' }), r).error, /not a number/)
+  // a metric series from trainer_metrics: the last point of a key with a dot in it
+  const m = {
+    run_id: 'r1',
+    series: {
+      'eval.qwk': [
+        [0, 0.5],
+        [1, 0.74],
+      ],
+      loss: [],
+    },
+  }
+  const q = { ...cond(0.72), path: 'series["eval.qwk"][-1][1]' }
+  assert.deepEqual(judge(q, m), { pass: true, value: 0.74 })
+  assert.equal(judge({ ...q, value: 0.8 }, m).pass, false)
+  assert.match(judge({ ...q, path: 'series["nope"][-1][1]' }, m).error, /missing/)
+  assert.match(judge({ ...q, path: 'series.loss[-1][1]' }, m).error, /missing/, 'empty series')
+  assert.equal(getPath(m, 'series["eval.qwk"][-2][0]'), 0)
+  assert.equal(getPath(m, 'series.__proto__'), undefined, 'own keys only')
+  assert.equal(getPath([1, 2], '[0]'), 1)
+  assert.equal(getPath({ a: 1 }, 'a[0]'), undefined, 'an index only into an array')
 })
 
 test('order: a task is ready only after its dependencies; if on a verdict skips or releases', () => {

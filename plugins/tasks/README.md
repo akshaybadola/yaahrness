@@ -16,7 +16,7 @@ approval window.
 | Field | Meaning |
 | --- | --- |
 | `title` | what to do |
-| `success` | `{tool, args, path, op, value}`: a **READ** tool, a path into its JSON result (`final.qwk`, `runs[0].loss`), `op` one of `>= <= > < == != exists` |
+| `success` | `{tool, args, path, op, value}`: a **READ** tool, a path into its JSON result (`final.qwk`, `runs[0].loss`, `[-1]` the last element, `series["eval.qwk"]` a key with a dot in it), `op` one of `>= <= > < == != exists` |
 | `after` | ids of earlier tasks that must be done first |
 | `if` | `{task, outcome: "pass"\|"fail"}`: run only when that task's verdict came out so (else the task is skipped) |
 | `maxRuns` | autopilot runs one attempt may use (default 3, at most 10) |
@@ -36,7 +36,7 @@ conditions, `after` and `if` are frozen. The agent only reports:
   *hard failure*, not a verdict.
 - `task_list`.
 
-There is no way for the agent to say "done". A wake (`inject`) whose `run_id` or `data.*_id` matches
+A condition's arguments are fixed when the plan is approved, so it cannot name a run that does not exist yet: use a tool that defaults to the most recent run (`trainer_metrics` without `run_id`). There is no way for the agent to say "done". A wake (`inject`) whose `run_id` or `data.*_id` matches
 a waiting task's `ref` moves it back to `running`; a failing wake (status failure, exit code ≠ 0)
 is a hard failure.
 

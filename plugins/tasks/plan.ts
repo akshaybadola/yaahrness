@@ -31,7 +31,7 @@ export const WAIT_ON = ['run', 'sweep', 'sandbox', 'fetch', 'time', 'user'] as c
 export interface Condition {
   tool: string
   args: Record<string, unknown>
-  /** into the tool's JSON result: `final.qwk`, `runs[0].loss` */
+  /** into the tool's JSON result: `final.qwk`, `runs[0].loss`, `series["eval.qwk"][-1][1]` */
   path: string
   op: Op
   value?: unknown
@@ -96,7 +96,10 @@ export interface Plan {
 
 export const LIMITS = { tasks: 50, title: 300, note: 1000, path: 200, maxRuns: 10, defaultRuns: 3 }
 const TOOL_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-const PATH_RE = /^(?:[A-Za-z_][\w-]*|\[\d+\])(?:\.[A-Za-z_][\w-]*|\[\d+\])*$/
+const KEY = String.raw`(?:-?\d+|"[^"\\]{1,100}")`
+const PATH_RE = new RegExp(
+  String.raw`^(?:[A-Za-z_][\w-]*|\[${KEY}\])(?:\.[A-Za-z_][\w-]*|\[${KEY}\])*$`,
+)
 const ENDED = new Set<Status>(['done', 'failed', 'skipped'])
 
 /** A new, empty draft plan. */
@@ -200,10 +203,16 @@ export function buildTasks(
   return { tasks }
 }
 
-/** `a.b[0].c` into its keys and indexes. */
+/**
+ * `a.b[0].c` into its keys and indexes. Also `[-1]` (from the end) and `["eval.qwk"]` (a key
+ * with dots or other characters).
+ *
+ * Example:
+ *   pathTokens('series["eval.qwk"][-1][1]')   // ['series', 'eval.qwk', -1, 1]
+ */
 export function pathTokens(path: string): Array<string | number> {
-  return [...path.matchAll(/([^.[\]]+)|\[(\d+)\]/g)].map((m) =>
-    m[2] !== undefined ? Number(m[2]) : m[1]!,
+  return [...path.matchAll(/\["([^"\\]+)"\]|\[(-?\d+)\]|([^.[\]]+)/g)].map((m) =>
+    m[1] !== undefined ? m[1] : m[2] !== undefined ? Number(m[2]) : m[3]!,
   )
 }
 
@@ -211,10 +220,20 @@ export function pathTokens(path: string): Array<string | number> {
 export function getPath(v: unknown, path: string): unknown {
   let cur: any = v
   for (const k of pathTokens(path)) {
-    if (cur === null || typeof cur !== 'object' || !(k in cur)) {
+    if (cur === null || typeof cur !== 'object') {
       return undefined
     }
-    cur = cur[k]
+    if (typeof k === 'number') {
+      if (!Array.isArray(cur)) {
+        return undefined
+      }
+      cur = cur[k < 0 ? cur.length + k : k]
+    } else {
+      if (Array.isArray(cur) || !Object.hasOwn(cur, k)) {
+        return undefined
+      }
+      cur = cur[k]
+    }
   }
   return cur
 }

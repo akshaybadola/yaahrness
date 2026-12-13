@@ -242,7 +242,7 @@ export default {
       tier: 'READ',
       description:
         'Write or replace a DRAFT plan for this chat (only before the user approved one). Each task: ' +
-        '{title, success: {tool: a READ tool, args, path into its JSON result, op: >= <= > < == != exists, value}, ' +
+        '{title, success: {tool: a READ tool, args, path into its JSON result (a.b[0].c, [-1] last, ["k.x"] odd keys), op: >= <= > < == != exists, value}, ' +
         'after?: [earlier task ids that must be done], if?: {task: earlier id, outcome: "pass"|"fail"} (run only ' +
         "when that task's verdict came out so, e.g. a retry with other settings when a run missed its target), " +
         'maxRuns?: autopilot runs one attempt may use (default 3)}. The user approves the plan in the Tasks panel.',
@@ -429,7 +429,14 @@ export default {
         return
       }
       const refs = new Set(
-        [p.run_id, p.data?.run_id, p.data?.sweep_id, p.data?.sandbox_id, p.data?.fetch_id]
+        [
+          p.run_id,
+          p.data?.run_id,
+          p.data?.sweep_id,
+          p.data?.sandbox_id,
+          p.data?.fetch_id,
+          p.data?.call_id,
+        ]
           .filter(Boolean)
           .map(String),
       )
