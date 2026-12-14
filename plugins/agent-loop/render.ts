@@ -517,6 +517,70 @@ export function notesOf(
   return out
 }
 
+/** Event kinds a rewind hides from the model (what the agent did; the user's words stay). */
+const REWOUND_KINDS = new Set(['assistant', 'inject', 'tool_result'])
+
+/**
+ * The rewinds in a log: `agent-loop.rewind` events `{from, upto, note}` written after the range
+ * they hide (`upto` is before the event's own seq).
+ */
+export function rewindsOf(
+  events: readonly Ev[],
+): Array<{ seq: number; from: number; upto: number; note: string }> {
+  return events
+    .filter(
+      (e) =>
+        e.kind === 'agent-loop.rewind' &&
+        Number.isInteger(e.payload?.from) &&
+        Number.isInteger(e.payload?.upto) &&
+        e.payload.from < e.payload.upto &&
+        e.payload.upto < e.seq,
+    )
+    .map((e) => ({
+      seq: e.seq,
+      from: e.payload.from,
+      upto: e.payload.upto,
+      note: String(e.payload.note ?? '').slice(0, 4000),
+    }))
+}
+
+/**
+ * The log as the model sees it after rewinds: what the agent did in `(from, upto]` (its replies,
+ * tool results, injects) is gone and one note stands where the range began. The user's own
+ * messages in the range, `system` and every other kind stay, so the user's words are never lost
+ * and the prompt before `from` renders byte for byte as before (prompt caching keeps working). The
+ * log itself is not changed.
+ *
+ * Example: applyRewinds([user#1, assistant#2, tool_result#3, rewind#4 {from: 1, upto: 3, note: 'n'}])
+ *   // [user#1, inject#2 '[agent-loop:rewind] n', rewind#4]
+ */
+export function applyRewinds(events: readonly Ev[]): readonly Ev[] {
+  const rw = rewindsOf(events)
+  if (!rw.length) {
+    return events
+  }
+  const placed = new Set<number>()
+  const out: Ev[] = []
+  for (const e of events) {
+    const hit = rw.filter((r) => e.seq > r.from && e.seq <= r.upto)
+    for (const r of hit) {
+      if (!placed.has(r.seq)) {
+        placed.add(r.seq)
+        out.push({
+          seq: e.seq,
+          kind: 'inject',
+          payload: { source: 'agent-loop', event: 'rewind', text: r.note },
+        })
+      }
+    }
+    if (hit.length && REWOUND_KINDS.has(e.kind)) {
+      continue
+    }
+    out.push(e)
+  }
+  return out
+}
+
 const INTERRUPTED = 'Interrupted before it finished.'
 /** Results at most this long are never hidden (the stub would be about as long). */
 export const MASK_MIN_CHARS = 400
@@ -584,12 +648,18 @@ export function render(
     blobs,
     maskUpto,
     flat = false,
+    rewound = false,
   }: {
     blobs?: Pick<BlobStore, 'getDataUrl'> | undefined
     maskUpto?: number | undefined
     flat?: boolean
+    /** the rewinds are already applied to `events` (render's own recursion) */
+    rewound?: boolean
   } = {},
 ): LlmMessage[] {
+  if (!rewound) {
+    events = applyRewinds(events)
+  }
   maskUpto ??= maskUptoOf(events)
   // summaries replace every event up to their `upto` seq (the system prompt stays)
   const cover = summaryCover(events)
@@ -612,7 +682,7 @@ export function render(
     return [
       ...head,
       ...notes,
-      ...render(rest, { blobs, maskUpto, flat }).filter((m) => m.role !== 'system'),
+      ...render(rest, { blobs, maskUpto, flat, rewound: true }).filter((m) => m.role !== 'system'),
     ]
   }
   let sys: Ev | null = null as Ev | null

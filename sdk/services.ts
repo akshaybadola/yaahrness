@@ -298,6 +298,15 @@ export interface AgentService {
   queued(session: string): Awaitable<number>
   stop(session: string): Awaitable<unknown>
   /**
+   * Hide what the agent did in `(from, upto]` from the model, with `note` in its place (the log
+   * keeps everything; EVENTS.md `agent-loop.rewind`). Refused (`{ok: false, reason}`) when a summary
+   * already covers part of the range or `from` is inside a tool call; throws 409 while a run is active.
+   */
+  rewind(
+    session: string,
+    r: { from: number; upto: number; note: string; by?: string },
+  ): Awaitable<{ ok: true; seq: number } | { ok: false; reason: string }>
+  /**
    * What it is doing now, one line each (turns running). Any service may have it: a managed
    * kernel's `GET /managed/busy` collects them, and the gateway does not stop the kernel while
    * one is non-empty. Through a plugin host, list it in `serviceMethods` only when implemented.

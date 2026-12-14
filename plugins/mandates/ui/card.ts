@@ -58,6 +58,10 @@ export function mount(host: HTMLElement, ctx: RendererCtx): Mounted<RendererCtx>
         style: 'width:60px',
       }),
     }))
+    const ap: any = p.autopilot
+    const apRuns = ap
+      ? h('input', { type: 'number', min: '0', value: ap.runs, style: 'width:60px' })
+      : null
     /** Approve with the (narrowed) values. */
     const approve = async () => {
       const body: any = {}
@@ -70,6 +74,9 @@ export function mount(host: HTMLElement, ctx: RendererCtx): Mounted<RendererCtx>
           .filter(({ r, el }) => el.value && Number(el.value) < (r.maxCalls ?? Infinity))
           .map(({ r, el }) => [r.id, Number(el.value)]),
       )
+      if (ap && apRuns && apRuns.value !== '' && Number(apRuns.value) < ap.runs) {
+        body.autopilotRuns = Number(apRuns.value)
+      }
       try {
         await call(c.api, 'POST', `/api/mandates/${encodeURIComponent(p.mandate)}/approve`, body)
         draw()
@@ -87,13 +94,26 @@ export function mount(host: HTMLElement, ctx: RendererCtx): Mounted<RendererCtx>
           { style: 'color:var(--muted,#888)' },
           ` — ${status} · expires ${rel(live?.expires ?? p.expires)} · commit ${p.commit}`,
         ),
-        h('div', { style: MONO + ';margin:6px 0' }, toYaml({ rules: p.rules })),
+        h(
+          'div',
+          { style: MONO + ';margin:6px 0' },
+          toYaml({ ...(ap ? { autopilot: ap } : {}), rules: p.rules }),
+        ),
+        ap
+          ? h(
+              'div',
+              { style: 'font-size:12px;margin-bottom:4px' },
+              `Autopilot: the task plugin may start up to ${ap.runs} runs on its own, ` +
+                `each up to ${ap.maxStepsPerRun} steps, without a message from you.`,
+            )
+          : null,
         pending
           ? h(
               'div',
               { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' },
               h('label', null, 'expires in ', hours, ' h'),
               ...caps.map(({ r, el }) => h('label', null, `${r.tool} max calls `, el)),
+              ...(apRuns ? [h('label', null, 'autopilot runs ', apRuns)] : []),
               h('button', { onclick: approve }, 'Approve'),
               h(
                 'button',

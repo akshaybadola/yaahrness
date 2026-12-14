@@ -293,6 +293,12 @@ one nothing changes: every call still goes through the same policies and cards.
   concurrent calls cannot overshoot it. A mandates file that cannot be read means no mandates.
 - **State**: `<home>/state/mandates.json` (mode 0600), written only by the kernel. Every `mandate`
   event carries the state in force after it, so the log alone shows what was approved.
+- **Autopilot**: a mandate may carry `autopilot: {runs, maxStepsPerRun}`, the only thing that lets
+  the `tasks` plugin start a run in the chat without a user message. It is approved with the rest, frozen,
+  only `runs` can go down (0 removes it) and a fork never has it. The kernel stores the grant and logs it
+  in the `mandate` events; the `tasks` plugin enforces it by counting the runs it started from the chat's
+  own log (`inject` events of source `tasks`), so a restart cannot reset the count. A run it starts has
+  its tools mode capped to `ask`, so a call still gets a card unless a rule of the mandate covers it.
 - **Pinning**: a tool owner may register `envelope.pin`, run at approval, to snapshot state the check
   compares against later (the trainer pins the commit deployed on each VM: `commit: approved`). A pin
   that fails refuses the approval.

@@ -41,6 +41,12 @@ export interface Mandate {
   approvedAt?: number
   /** which commits a trainer-like tool may act on: `approved`, `any` or `branch <glob>` */
   commit: string
+  /**
+   * Runs the `tasks` plugin may start in this chat without a user message (autopilot), and the
+   * most model/tool steps each may take. Absent: no autopilot. Frozen after approval; only
+   * `runs` can go down. The plugin counts the runs it started from the chat's log.
+   */
+  autopilot?: { runs: number; maxStepsPerRun: number }
   rules: MandateRule[]
   /** calls (cost) per rule id */
   used: Record<string, number>
@@ -53,6 +59,7 @@ export interface MandateDraft {
   title?: unknown
   expires?: unknown
   commit?: unknown
+  autopilot?: unknown
   rules?: unknown
 }
 
@@ -120,6 +127,9 @@ export interface MandatesDeps {
 
 const FILE_VERSION = 1
 const MAX_RULES = 50
+/** Most autopilot runs and steps per run a mandate may grant. */
+export const MAX_AUTOPILOT_RUNS = 100
+export const MAX_AUTOPILOT_STEPS = 50
 const MAX_ENVELOPE_BYTES = 20_000
 const TOOL_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 /** Event kinds a chat may hold before the agent acted; all by actor `user` (session: the header). */
@@ -368,10 +378,20 @@ export class Mandates {
     // every `mandate` event carries the state in force after it (the log alone says what applies)
     const state =
       kind === 'mandate'
-        ? { status: m.status, title: m.title, expires: m.expires, commit: m.commit, rules: m.rules }
+        ? {
+            status: m.status,
+            title: m.title,
+            expires: m.expires,
+            commit: m.commit,
+            rules: m.rules,
+            ...(m.autopilot ? { autopilot: m.autopilot } : {}),
+          }
         : {}
     try {
-      this.d.store.open(m.session)?.append(kind, { mandate: m.id, ...state, ...payload }, { actor })
+      // a copy: the log must not change when the mandate is narrowed later (rules, autopilot)
+      this.d.store
+        .open(m.session)
+        ?.append(kind, structuredClone({ mandate: m.id, ...state, ...payload }), { actor })
     } catch (e) {
       this.d.log?.warn(`could not log ${kind} for ${m.id}: ${(e as Error).message}`)
     }
@@ -446,7 +466,7 @@ export class Mandates {
   /** Validate and normalize a draft; throws MandateError. */
   private async normalize(
     draft: MandateDraft,
-  ): Promise<Pick<Mandate, 'title' | 'expires' | 'commit' | 'rules'>> {
+  ): Promise<Pick<Mandate, 'title' | 'expires' | 'commit' | 'rules' | 'autopilot'>> {
     const now = this.now()
     const title = String(draft?.title ?? '')
       .trim()
@@ -524,7 +544,7 @@ export class Mandates {
         ...(envelope !== undefined ? { envelope } : {}),
       })
     }
-    return { title, expires, commit, rules }
+    return { title, expires, commit, rules, ...autopilotOf(draft?.autopilot) }
   }
 
   /**
@@ -574,6 +594,7 @@ export class Mandates {
         expires: m.expires,
         commit: m.commit,
         rules: m.rules,
+        ...(m.autopilot ? { autopilot: m.autopilot } : {}),
         ...(by.plugin ? { by: by.plugin } : {}),
       },
       by.actor,
@@ -608,6 +629,18 @@ export class Mandates {
         throw new MandateError(`no rule "${rid}"`, 404)
       }
     }
+    if (edit.autopilotRuns !== undefined) {
+      const n = edit.autopilotRuns
+      if (!m.autopilot) {
+        throw new MandateError('this mandate has no autopilot to narrow', 409)
+      }
+      if (!Number.isInteger(n) || n < 0 || n >= m.autopilot.runs) {
+        throw new MandateError(
+          `autopilot runs can only go down (now ${m.autopilot.runs}; 0 turns it off)`,
+          409,
+        )
+      }
+    }
   }
   /** Apply edits `narrowing` already accepted. */
   private applyNarrow(m: Mandate, edit: Narrow): void {
@@ -621,6 +654,13 @@ export class Mandates {
       m.rules = m.rules.filter((x) => x.id !== rid)
       delete m.used[rid]
       delete m.pinned[rid]
+    }
+    if (edit.autopilotRuns !== undefined && m.autopilot) {
+      if (edit.autopilotRuns === 0) {
+        delete m.autopilot
+      } else {
+        m.autopilot.runs = edit.autopilotRuns
+      }
     }
   }
 
@@ -686,6 +726,7 @@ export class Mandates {
       expires: m.expires,
       commit: m.commit,
       rules: m.rules,
+      ...(m.autopilot ? { autopilot: m.autopilot } : {}),
       pinned: m.pinned,
     })
     return m
@@ -839,4 +880,33 @@ export interface Narrow {
   expires?: number
   maxCalls?: Record<string, number>
   remove?: string[]
+  /** fewer autopilot runs (0 removes the autopilot) */
+  autopilotRuns?: number
+}
+
+/**
+ * The normalized `autopilot` of a draft (nothing when absent). `runs` has no default: the draft
+ * must say how many runs the user is asked to allow.
+ *
+ * Example: autopilotOf({ runs: 6 }) // { autopilot: { runs: 6, maxStepsPerRun: 15 } }
+ */
+export function autopilotOf(a: unknown): { autopilot?: { runs: number; maxStepsPerRun: number } } {
+  if (a === undefined || a === null) {
+    return {}
+  }
+  const o = a as { runs?: unknown; maxStepsPerRun?: unknown }
+  if (typeof a !== 'object' || Array.isArray(a)) {
+    throw new MandateError('autopilot must be {runs, maxStepsPerRun?}')
+  }
+  const runs = Number(o.runs)
+  if (!Number.isInteger(runs) || runs < 1 || runs > MAX_AUTOPILOT_RUNS) {
+    throw new MandateError(`autopilot.runs must be a whole number from 1 to ${MAX_AUTOPILOT_RUNS}`)
+  }
+  const steps = o.maxStepsPerRun === undefined ? 15 : Number(o.maxStepsPerRun)
+  if (!Number.isInteger(steps) || steps < 1 || steps > MAX_AUTOPILOT_STEPS) {
+    throw new MandateError(
+      `autopilot.maxStepsPerRun must be a whole number from 1 to ${MAX_AUTOPILOT_STEPS}`,
+    )
+  }
+  return { autopilot: { runs, maxStepsPerRun: steps } }
 }

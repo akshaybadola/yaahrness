@@ -32,7 +32,15 @@ export function mount(host: HTMLElement, ctx: ToolCardCtx): Mounted<ToolCardCtx>
         { style: 'color:var(--muted,#888)' },
         ` · ${Number(a.hours) || 6} h · commit ${a.commit || 'approved'}`,
       ),
-      h('div', { style: MONO + ';margin:6px 0' }, toYaml({ rules: a.rules ?? [] })),
+      h(
+        'div',
+        { style: MONO + ';margin:6px 0' },
+        toYaml({
+          ...(a.autopilot ? { autopilot: a.autopilot } : {}),
+          ...(a.tasks?.length ? { tasks: a.tasks } : {}),
+          rules: a.rules ?? [],
+        }),
+      ),
       failed
         ? h('div', { style: 'color:#d6453d' }, 'The draft was refused; see the tool result.')
         : h(
@@ -45,8 +53,21 @@ export function mount(host: HTMLElement, ctx: ToolCardCtx): Mounted<ToolCardCtx>
                     title: a.title,
                     expires: Math.floor(Date.now() / 1000) + secs,
                     commit: a.commit,
+                    ...(a.autopilot ? { autopilot: a.autopilot } : {}),
                     rules: a.rules,
                   })
+                  if (a.tasks?.length) {
+                    // the plan goes to the tasks plugin (not the chat log); approving the mandate
+                    // approves it, and the agent cannot change an approved plan
+                    await call(c.api, 'PUT', `/api/tasks/${encodeURIComponent(r.session)}/plan`, {
+                      tasks: a.tasks,
+                      seed: true,
+                    }).catch((e: Error) => {
+                      throw new Error(
+                        `the mandate chat was created, but its tasks were not saved: ${e.message}`,
+                      )
+                    })
+                  }
                   c.api.openChat(r.session)
                 } catch (e) {
                   draw((e as Error).message)

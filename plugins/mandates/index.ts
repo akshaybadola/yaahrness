@@ -66,11 +66,36 @@ export default {
           title: { type: 'string' },
           hours: { type: 'number' },
           commit: { type: 'string' },
+          autopilot: {
+            type: 'object',
+            description:
+              'Let the task plugin carry on without a message from the user: {runs, maxStepsPerRun?}. ' +
+              'runs is the most runs it may start by itself (you must choose it); maxStepsPerRun ' +
+              'defaults to 15.',
+            properties: {
+              runs: { type: 'integer', minimum: 1, maximum: 100 },
+              maxStepsPerRun: { type: 'integer', minimum: 1, maximum: 50 },
+            },
+            required: ['runs'],
+          },
+          tasks: {
+            type: 'array',
+            description:
+              'The plan for the new chat (see task_plan for the shape). It is shown on the card and ' +
+              'the user approves it together with the mandate.',
+          },
           rules: { type: 'array' },
         },
       },
       /** Validate the draft against the registered tools and return it as data. */
-      run(a: { title: string; hours?: number; commit?: string; rules: Rule[] }) {
+      run(a: {
+        title: string
+        hours?: number
+        commit?: string
+        autopilot?: { runs?: number; maxStepsPerRun?: number }
+        tasks?: unknown[]
+        rules: Rule[]
+      }) {
         const known = new Set((k.tools.list() as Array<{ name: string }>).map((t) => t.name))
         const bad = (a.rules || []).findIndex(
           (r) => !r?.tool || !TOOL_RE.test(r.tool) || !known.has(r.tool),
@@ -89,7 +114,12 @@ export default {
           title: String(a.title).slice(0, 120),
           hours,
           commit: a.commit || 'approved',
+          ...(a.autopilot ? { autopilot: a.autopilot } : {}),
+          ...(Array.isArray(a.tasks) && a.tasks.length ? { tasks: a.tasks.slice(0, 50) } : {}),
           rules: a.rules,
+        }
+        if (a.autopilot && !(Number.isInteger(a.autopilot.runs) && a.autopilot.runs! >= 1)) {
+          return { isError: true, content: 'autopilot.runs must be a whole number of at least 1' }
         }
         return {
           content:
@@ -119,6 +149,9 @@ export default {
           `A mandate approved by the user is active in this chat ("${m.title}", until ` +
           `${new Date(m.expires * 1000).toISOString()}). Calls of these tools that fit its envelope run ` +
           `without asking; any other call, or one outside the envelope, still asks:\n${left}\n` +
+          (m.autopilot
+            ? `The user also allowed autopilot: up to ${m.autopilot.runs} runs started without a message from them, each of at most ${m.autopilot.maxStepsPerRun} steps. `
+            : '') +
           'Do not try to widen it; if you need more, say so and the user can start a new chat.'
         )
       },
