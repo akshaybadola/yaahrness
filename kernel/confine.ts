@@ -501,7 +501,7 @@ async function probeOnce({
 /**
  * The bwrap binary to use (`plugins.confine.bwrap`, default "bwrap" on PATH).
  */
-export const bwrapBin = (kernel: ConfineKernel): string =>
+export const bwrapBin = (kernel: Pick<ConfineKernel, 'config'>): string =>
   kernel.config.plugins?.confine?.bwrap || 'bwrap'
 
 /** Run a command and collect its output (never rejects; killed after 20 s). */
