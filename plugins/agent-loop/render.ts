@@ -38,6 +38,7 @@ export interface Ev {
   seq: number
   kind: string
   payload: any
+  origin?: string
 }
 
 /** A tool call as the `assistant` event records it. */
@@ -90,6 +91,24 @@ export interface Cover {
   legacy: boolean
 }
 
+/** Kinds the model's view is built from that only agent-loop writes (kernel OWNED_KINDS, K-6). */
+const AGENT_KINDS = new Set(['system', 'tools', 'request', 'summary', 'inject'])
+
+/**
+ * The events render may use: drops agent-loop's kinds (`system`, `summary`, `inject`, …,
+ * `agent-loop.*`) that another plugin wrote (`origin` set and not agent-loop). The kernel refuses
+ * such writes now; this keeps logs written before that rule from steering the model.
+ *
+ * Example: modelEvents([{kind: 'summary', origin: 'evil', ...}])   // []
+ */
+export function modelEvents(events: readonly Ev[]): Ev[] {
+  return events.filter((e) => {
+    const ours = AGENT_KINDS.has(e.kind) || e.kind.startsWith('agent-loop.')
+    const origin = (e as { origin?: string }).origin
+    return !ours || !origin || origin === 'agent-loop'
+  })
+}
+
 /**
  * Which summaries are in force. A summary replaces the segments inside its own range, so an old
  * (v1) summary or a merge `{from: -1, upto: X}` swallows the older ones and later ones stay. The
@@ -107,10 +126,16 @@ export function summaryCover(events: readonly Ev[]): Cover {
       continue
     }
     const p = e.payload || {}
+    const upto = Number(p.upto)
+    // a summary covers only what came before it: one reaching past itself would hide every later
+    // event from the model (K-6)
+    if (!Number.isFinite(upto) || upto >= e.seq) {
+      continue
+    }
     const seg: Segment = {
       seq: e.seq,
       from: typeof p.from === 'number' ? p.from : -1,
-      upto: Number(p.upto),
+      upto,
       text: String(p.text ?? ''),
       v: Number(p.v) || 1,
     }
@@ -658,6 +683,7 @@ export function render(
   } = {},
 ): LlmMessage[] {
   if (!rewound) {
+    events = modelEvents(events)
     events = applyRewinds(events)
   }
   maskUpto ??= maskUptoOf(events)

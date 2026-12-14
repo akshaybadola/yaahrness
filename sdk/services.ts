@@ -312,6 +312,11 @@ export interface AgentService {
    * one is non-empty. Through a plugin host, list it in `serviceMethods` only when implemented.
    */
   busy?(): Awaitable<string[]>
+  /**
+   * The service as one caller sees it; the kernel calls it with the caller's identity (K-7) and
+   * hands the result to that caller. Callers outside the kernel process get no `rewind`.
+   */
+  forCaller?(caller: { plugin: string; inproc: boolean }): Partial<AgentService>
 }
 
 // ---------------------------------------------------------------- scheduler

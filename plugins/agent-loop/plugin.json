@@ -12,7 +12,7 @@
     "agent": "1.1.0"
   },
   "serviceMethods": {
-    "agent": { "running": { "session": 0 }, "wake": { "session": 0 }, "inject": { "session": 0 }, "rewind": { "session": 0 } }
+    "agent": { "running": { "session": 0 }, "wake": { "session": 0 }, "inject": { "session": 0 } }
   },
   "settings": {
     "fields": [

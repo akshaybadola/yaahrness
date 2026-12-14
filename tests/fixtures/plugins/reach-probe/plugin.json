@@ -1,0 +1,15 @@
+{
+  "id": "reach-probe",
+  "version": "1.0.0",
+  "tenancy": "user",
+  "entry": "index.ts",
+  "description": "Test fixture: an out-of-process plugin that tries to widen its reach (K-5), write agent-loop's kinds (K-6) and misuse the agent service (K-7).",
+  "default": false,
+  "optional": { "agent": "^1.0.0" },
+  "capabilities": {
+    "events": { "append": ["reach-probe.*", "summary", "inject", "agent-loop.rewind"], "subscribe": ["user"] },
+    "sessions": ["read"],
+    "services": { "use": ["agent"] },
+    "http": { "routes": true }
+  }
+}

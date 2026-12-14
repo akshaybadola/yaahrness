@@ -86,6 +86,34 @@ export const KERNEL_KINDS = new Set([
  */
 export const TRUSTED_KINDS = new Set(['user', 'assistant', 'tool_call', 'tool_result', 'llm_call'])
 
+/**
+ * Kinds the model's view is built from (agent-loop's render): only their owner may write them, so
+ * no other plugin can hide history (a `summary` over everything), pose as the harness (`inject`,
+ * `system`) or change the offered tools (K-6). Namespaced kinds (`<plugin>.<thing>`) belong to
+ * the plugin named by their prefix in the same way, `agent-loop.rewind`/`.mask` included.
+ */
+export const OWNED_KINDS: ReadonlyMap<string, string> = new Map([
+  ['system', 'agent-loop'],
+  ['tools', 'agent-loop'],
+  ['request', 'agent-loop'],
+  ['summary', 'agent-loop'],
+  ['inject', 'agent-loop'],
+])
+
+/**
+ * Why `pluginId` may not append `kind`, or null: an owned core kind of another plugin, or a
+ * namespaced kind whose prefix is another plugin's id.
+ *
+ * Example: kindOwnerRefusal('tasks', 'summary')   // 'event kind "summary" is written by agent-loop only'
+ */
+export function kindOwnerRefusal(pluginId: string, kind: string): string | null {
+  const owner = OWNED_KINDS.get(kind) ?? (kind.includes('.') ? kind.split('.')[0] : null)
+  if (owner && owner !== pluginId) {
+    return `event kind "${kind}" is written by ${owner} only`
+  }
+  return null
+}
+
 /** Event kinds a UI may post: namespaced, same alphabet as log kinds. */
 const KIND_RE = /^[a-z][a-z0-9-]*\.[a-z][\w.:-]*$/
 
@@ -165,6 +193,8 @@ export class Kernel {
   subs: Array<{ kind: string; plugin: string; fn: (ev: StoredEvent) => unknown }> = []
   /** plugin id -> sessions it was pointed at this run (see sessionAccess) */
   readonly invoked = new Map<string, Set<string>>()
+  /** Sessions an out-of-process subscriber was handed an event of: read access only (K-5). */
+  readonly notified = new Map<string, Set<string>>()
   /** plugin id -> session id -> log seq up to which its events were searched (sessionAccess) */
   readonly scanned = new Map<string, Map<string, number>>()
   /** plugin id -> () => effective config */
@@ -358,8 +388,14 @@ export class Kernel {
       if (sub.kind !== '*' && sub.kind !== ev.kind) {
         continue
       }
-      // a subscriber may read the session it is told about (to react to the event)
-      this.markInvoked(sub.plugin, ev.session)
+      // a subscriber may read the session it is told about (to react to the event). In process
+      // (trusted code) that is full reach as before; outside it, read access only: delivery
+      // must not let a process plugin append, dispatch or call services there (K-5)
+      if ((this.plugins.get(sub.plugin)?.mode || 'inproc') === 'inproc') {
+        this.markInvoked(sub.plugin, ev.session)
+      } else {
+        this.markNotified(sub.plugin, ev.session)
+      }
       setImmediate(async () => {
         try {
           await sub.fn(ev)
@@ -394,14 +430,33 @@ export class Kernel {
   }
 
   /**
+   * Remember that an out-of-process plugin was handed an event of a session: it may read that
+   * session (`op: 'read'` in sessionAccess), nothing more (K-5).
+   */
+  markNotified(pluginId: string, session: string) {
+    if (!pluginId || !session) {
+      return
+    }
+    let set = this.notified.get(pluginId)
+    if (!set) {
+      set = new Set()
+      this.notified.set(pluginId, set)
+    }
+    set.add(String(session))
+  }
+
+  /**
    * May a plugin read or write a session (review finding G)? A plugin reaches the sessions it
    * created and those it was pointed at (markInvoked); `"sessions": ["all"]` reaches every one,
    * and outside the kernel process only with the same entry in the operator's grants
    * (`plugins.grants.<id>.sessions`). Unknown session ids pass (the call itself then fails).
    *
+   * `op: 'read'` also passes for a session an out-of-process subscriber was handed an event of
+   * (markNotified); writes, dispatches and services need real reach.
+   *
    * Example: kernel.sessionAccess('notify', manifest, 's1')  // null, or why not
    */
-  sessionAccess(pluginId: string, manifest: any, session: string) {
+  sessionAccess(pluginId: string, manifest: any, session: string, op: 'read' | 'write' = 'write') {
     if (!session || typeof session !== 'string') {
       return null
     }
@@ -423,6 +478,9 @@ export class Kernel {
     }
     const creator = s.events.find((e) => e.kind === 'session')?.actor
     if (creator === pluginId || this.invoked.get(pluginId)?.has(session)) {
+      return null
+    }
+    if (op === 'read' && this.notified.get(pluginId)?.has(session)) {
       return null
     }
     if (this.sessionGrants?.has(pluginId, session) || this.workedIn(pluginId, s)) {
@@ -472,8 +530,8 @@ export class Kernel {
    *
    * @throws {Error}
    */
-  checkSession(pluginId: string, manifest: any, session: string) {
-    const why = this.sessionAccess(pluginId, manifest, session)
+  checkSession(pluginId: string, manifest: any, session: string, op: 'read' | 'write' = 'write') {
+    const why = this.sessionAccess(pluginId, manifest, session, op)
     if (!why) {
       return
     }
@@ -588,6 +646,8 @@ export class Kernel {
     const gate = (cap: string, value?: string) => kernel.caps.gate(pluginId, manifest, cap, value)
     /** Check that the plugin may reach a session (its own, invoked in, or "all"). */
     const scope = (session: string) => kernel.checkSession(pluginId, manifest, session)
+    /** Like scope, for reads (an out-of-process subscriber may read where it was notified). */
+    const scopeRead = (session: string) => kernel.checkSession(pluginId, manifest, session, 'read')
     /**
      * Reading only kinds the plugin subscribes to needs no reach: `events.on` hands it every such
      * event of every session already (train-ops reading trainer's feed backlog after a restart).
@@ -606,7 +666,7 @@ export class Kernel {
           ),
         )
       if (!covered) {
-        scope(session)
+        scopeRead(session)
       }
     }
     /** Check a sensitive use: explicit entry; operator grant outside the kernel process. */
@@ -626,6 +686,17 @@ export class Kernel {
       strict('events.actor', String(claimed))
       return String(claimed)
     }
+    /**
+     * The service as this plugin sees it: a provider that offers `forCaller(caller)` gets the
+     * caller's identity, stamped by the kernel, so it can apply per-caller rules (K-7):
+     * `{plugin, inproc}` (inproc false for process plugins and plugin hosts).
+     */
+    const withCaller = (impl: any) =>
+      impl && typeof impl.forCaller === 'function'
+        ? impl.forCaller(
+            Object.freeze({ plugin: pluginId, inproc: (manifest.mode || 'inproc') === 'inproc' }),
+          )
+        : impl
     /** Remember (once) that the plugin used something, for GET /hello and the docs test. */
     const note = (list: any, v: any) => {
       if (!list.includes(v)) {
@@ -693,6 +764,10 @@ export class Kernel {
             throw new Error(`event kind "${kind}" is written by the kernel only${hint}`)
           }
           gate('events.append', kind)
+          const notOwner = kindOwnerRefusal(pluginId, kind)
+          if (notOwner) {
+            throw new Error(notOwner)
+          }
           scope(session)
           if (TRUSTED_KINDS.has(kind)) {
             strict('events.append', kind)
@@ -709,7 +784,7 @@ export class Kernel {
         /** All events along the session's branch (includes a fork's parent prefix). */
         readAll: (session: string) => {
           gate('sessions', 'read')
-          scope(session)
+          scopeRead(session)
           return kernel.store.open(session)?.readAll() ?? []
         },
         /** Newest event of a kind, or null. */
@@ -761,6 +836,11 @@ export class Kernel {
          */
         on(kind: string, fn: any) {
           gate('events.subscribe', kind)
+          if (kind === '*') {
+            // every event of every session: like "sessions": ["all"], so outside the kernel
+            // process only with the operator's grant (K-5)
+            strict('events.subscribe', kind, { literal: true })
+          }
           note(rec.subscribes, kind)
           reg('subscription', { kind })
           const sub = { kind, fn, plugin: pluginId }
@@ -920,7 +1000,7 @@ export class Kernel {
           }
           gate('services.use', name)
           note(rec.uses, name)
-          return s.impl
+          return withCaller(s.impl)
         },
         /** Is a service available? Only for services the plugin may use (requires/optional). */
         has: (name: string) => {
@@ -934,7 +1014,7 @@ export class Kernel {
             gate('services.use', name)
             note(rec.uses, name)
           }
-          return s?.impl ?? null
+          return s ? withCaller(s.impl) : null
         },
       },
       http: {

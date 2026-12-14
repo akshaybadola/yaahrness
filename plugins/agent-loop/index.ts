@@ -1559,7 +1559,61 @@ export default {
       },
     })
 
-    k.services.provide('agent', agent)
+    /**
+     * The agent service as one caller sees it (the kernel calls this with the caller's identity,
+     * K-7). For callers outside the kernel process: an inject's source is the caller's id (never
+     * "user"), it runs with tools at most "ask" unless the caller asks for less, and wake/inject
+     * settings may only lower the chat's tools mode and steps (no prompt, provider or model of the
+     * caller's choosing); rewind is not offered. For every caller, settings pass through
+     * settingsOf, so maxStepsCap applies.
+     */
+    const forCaller = (caller: { plugin: string; inproc: boolean }) => {
+      /** The caller's settings, normalised (remote: only lower the chat's tools and steps). */
+      const norm = (session: string, given?: AgentSettings): AgentSettings => {
+        if (caller.inproc) {
+          return settingsOf({ settings: (given || {}) as Record<string, unknown> }, session)
+        }
+        const base = settingsOf({}, session)
+        const steps = Number((given as any)?.maxSteps)
+        const lowered = capTools(base, 'ask')
+        return {
+          ...capTools(lowered, (given as any)?.tools),
+          maxSteps: steps > 0 ? Math.min(Number(base.maxSteps), steps) : base.maxSteps,
+        }
+      }
+      const view: Record<string, unknown> = {
+        running: agent.running,
+        busy: agent.busy,
+        queued: agent.queued,
+        settings: agent.settings,
+        stop: agent.stop,
+        /** Start a run with the caller's settings normalised. */
+        wake: (session: string, settings: AgentSettings) =>
+          agent.wake(session, norm(session, settings)),
+        /** Queue an inject; a remote caller's source is its own id and tools at most "ask". */
+        inject: (session: string, payload: InjectPayload, settings?: AgentSettings) => {
+          if (!payload || typeof payload !== 'object') {
+            throw Object.assign(new Error('inject needs a payload'), { status: 400 })
+          }
+          let p = payload
+          if (!caller.inproc) {
+            p = {
+              ...payload,
+              source: caller.plugin,
+              maxTools: payload.maxTools === 'off' ? 'off' : 'ask',
+            }
+          } else if (payload.source === 'user' && caller.plugin !== 'ui-web') {
+            p = { ...payload, source: caller.plugin }
+          }
+          return agent.inject(session, p, settings ? norm(session, settings) : undefined)
+        },
+      }
+      if (caller.inproc) {
+        view['rewind'] = agent.rewind
+      }
+      return Object.freeze(view) as Partial<AgentService>
+    }
+    k.services.provide('agent', { ...agent, forCaller })
 
     /**
      * Merge request settings over the settings of the session's latest user message and

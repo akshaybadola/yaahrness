@@ -27,7 +27,7 @@ test('declared capabilities: allowed calls pass, undeclared ones throw and are r
     assert.equal(other.ok, false)
     assert.match(
       other.content,
-      /capability "events.append" \(other.kind\) not declared by caps-demo/,
+      /capability "events.append" \(undeclaredkind\) not declared by caps-demo/,
     )
     assert.match((await run(b, s, 'caps_try', { what: 'secret-other' })).content, /"secrets"/)
     assert.match((await run(b, s, 'caps_try', { what: 'route' })).content, /"http.routes"/)
@@ -37,7 +37,7 @@ test('declared capabilities: allowed calls pass, undeclared ones throw and are r
     assert.equal(r.policy, 'enforce')
     assert.deepEqual(r.declared['events.append'], ['caps-demo.*'])
     assert.equal(r.used['events.append']['caps-demo.note'], 1)
-    assert.ok(r.denied.some((d) => d.cap === 'events.append' && d.value === 'other.kind'))
+    assert.ok(r.denied.some((d) => d.cap === 'events.append' && d.value === 'undeclaredkind'))
     assert.ok(r.denied.some((d) => d.cap === 'secrets' && d.value === 'OTHER_KEY'))
   } finally {
     await b.close()

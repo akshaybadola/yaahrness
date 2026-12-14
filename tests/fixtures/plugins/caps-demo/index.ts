@@ -3,7 +3,7 @@
  *
  * Example:
  *   dispatch caps_try {what: "append-own"}   -> ok
- *   dispatch caps_try {what: "append-other"} -> 'capability "events.append" (other.kind) not declared'
+ *   dispatch caps_try {what: "append-other"} -> 'capability "events.append" (undeclaredkind) not declared'
  */
 import type { Plugin, PluginApi, ToolContext } from '../../../../sdk/types.ts'
 
@@ -18,7 +18,7 @@ const plugin: Plugin = {
       run: (args: { what: string }, ctx: ToolContext) => {
         const tries: Record<string, () => unknown> = {
           'append-own': () => k.log.append(ctx.session, 'caps-demo.note', {}),
-          'append-other': () => k.log.append(ctx.session, 'other.kind', {}),
+          'append-other': () => k.log.append(ctx.session, 'undeclaredkind', {}),
           secret: () => k.env('CAPS_DEMO_KEY'),
           'secret-other': () => k.env('OTHER_KEY'),
           route: () => k.http.route('GET', '/x', () => {}),
