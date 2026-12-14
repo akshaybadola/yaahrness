@@ -11,6 +11,7 @@
  * Example:
  *   curl localhost:5173/api/trajectory/sessions/mwg3x | jq .stats
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,11 +30,14 @@ export default {
       res.end(JSON.stringify(body))
     }
     await k.http.route('GET', '/', (req, res) => {
+      const html = fs.readFileSync(path.join(HERE, 'ui', 'index.html'), 'utf8')
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
+        // the viewer's script is inline: allow exactly that script, nothing else (K-3)
+        'content-security-policy': viewerCsp(html),
       })
-      res.end(fs.readFileSync(path.join(HERE, 'ui', 'index.html')))
+      res.end(html)
     })
     await k.http.route('GET', '/sessions', async (req, res) => {
       const list = await k.log.list()
@@ -56,4 +60,32 @@ export default {
     })
     await k.contribute('ui.link', { title: 'Trajectories', href: '/api/trajectory/' })
   },
+}
+
+/**
+ * Content-Security-Policy of the viewer page: the app's rules, with the hashes of the page's
+ * inline scripts as the only scripts allowed. No remote images, no framing by other sites.
+ */
+function viewerCsp(html: string): string {
+  const hashes: string[] = []
+  const re = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    hashes.push(
+      `'sha256-${crypto
+        .createHash('sha256')
+        .update(m[1] ?? '', 'utf8')
+        .digest('base64')}'`,
+    )
+  }
+  return [
+    "default-src 'self'",
+    `script-src ${hashes.join(' ') || "'none'"}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "frame-ancestors 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ')
 }

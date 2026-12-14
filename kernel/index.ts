@@ -12,6 +12,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { SessionStore, Blobs, isTrustedGrant } from './log.ts'
+import { setDefaultHeaders } from './headers.ts'
 import { Tools } from './tools.ts'
 import { checkRequest } from './guard.ts'
 import { createAuth, tokenMatches } from './auth.ts'
@@ -1054,6 +1055,7 @@ export class Kernel {
   get handler() {
     /** Check the request, match a route, verify the token and run the handler. */
     return async (req: any, res: any, next: any) => {
+      setDefaultHeaders(res)
       if (req.socket?.localPort) {
         this.seenPorts.add(req.socket.localPort)
       }

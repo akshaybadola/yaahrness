@@ -15,6 +15,8 @@
  */
 import crypto from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { forwardedRequestHeaders, remoteAnswerHeaders } from './headers.ts'
+import { isOwnPlugin } from './confine.ts'
 import { readJson, sendJson } from './util.ts'
 import type { Peer } from './rpc.ts'
 import type { BlobWriter } from './log.ts'
@@ -28,6 +30,7 @@ type Params = Record<string, any>
 
 /** The kernel parts this module uses. */
 export interface RemoteKernel {
+  root?: string
   caps: {
     gate(id: string, manifest: CapManifest, cap: string, value?: string): void
     allows(manifest: CapManifest, cap: string, value?: string): boolean | null
@@ -117,7 +120,13 @@ const specView = (s: Params) => ({
  * Wrap the arguments of a few `k` calls whose callbacks receive kernel objects (tool ctx, policy
  * args, HTTP req/res, settings snapshots) so only plain data crosses the process boundary.
  */
-function adapt(path: string, args: any[], peer: Peer, pluginId: string): any[] {
+function adapt(
+  path: string,
+  args: any[],
+  peer: Peer,
+  pluginId: string,
+  { pages = false }: { pages?: boolean } = {},
+): any[] {
   if (path === 'tools.register') {
     const spec = args[0] || {}
     const run = spec.run
@@ -174,19 +183,30 @@ function adapt(path: string, args: any[], peer: Peer, pluginId: string): any[] {
           (await handler({
             method: req.method,
             url: req.url,
-            headers: req.headers,
+            // K-4: never the cookie, token or authorization headers
+            headers: forwardedRequestHeaders(req.headers as Record<string, unknown>),
             params: ctx.params,
             query: Object.fromEntries(ctx.query),
             body: hasBody ? await readJson(req) : null,
           })) || {}
+        const status =
+          Number.isInteger(out.status) && out.status >= 200 && out.status <= 599 ? out.status : 200
         // bodyBase64: binary answers (e.g. a PDF) from plugins that only speak JSON
         const body =
           typeof out.bodyBase64 === 'string' ? Buffer.from(out.bodyBase64, 'base64') : out.body
+        // K-21: what a plugin outside the kernel serves never runs as the app
+        const headers = remoteAnswerHeaders(out.headers, { pages })
         if (Buffer.isBuffer(body) || typeof body === 'string') {
-          res.writeHead(out.status || 200, out.headers || {})
+          headers['content-type'] ||= 'application/octet-stream'
+          res.writeHead(status, headers)
           return res.end(body)
         }
-        return sendJson(res, out.status || 200, body ?? null)
+        for (const [k, v] of Object.entries(headers)) {
+          if (k !== 'content-type' && k !== 'content-length') {
+            res.setHeader(k, v)
+          }
+        }
+        return sendJson(res, status, body ?? null)
       },
       opts ?? undefined,
     ]
@@ -539,7 +559,8 @@ export function kernelMethods({
     },
     /** Generic: `k.<path>(...args)` on the plugin's own `k`. */
     'k.call': (p, peer) => {
-      const { id, k } = resolve(p)
+      const caller = resolve(p)
+      const { id, k } = caller
       need(p, 'path')
       if (!REMOTE_PATHS.has(p.path)) {
         throw new Error(`k.${p.path} is not available to remote plugins`)
@@ -548,7 +569,9 @@ export function kernelMethods({
       const owner = parts.slice(0, -1).reduce((o: any, key: string) => o[key], k)
       const fn = owner[parts[parts.length - 1] as string]
       const args = Array.isArray(p.args) ? p.args : []
-      return Promise.resolve(fn(...adapt(p.path, args, peer, id))).then((v) =>
+      const pages =
+        !!kernel.root && isOwnPlugin({ root: kernel.root }, caller.manifest as { dir?: string })
+      return Promise.resolve(fn(...adapt(p.path, args, peer, id, { pages }))).then((v) =>
         plain(p.path, v, { kernel, pluginId: id, caller: resolve(p), args }),
       )
     },

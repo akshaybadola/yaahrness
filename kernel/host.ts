@@ -21,6 +21,7 @@ import { legacyEnvPath, locationsPath, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
 import { configFileProblem, isJsonConfig, readConfig, tightenMode } from './configfile.ts'
 import { createAuth } from './auth.ts'
+import { setDefaultHeaders } from './headers.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The host: the running kernel, restarts, the request handler and the sign-in. */
@@ -137,6 +138,7 @@ export async function createHost({
 
     /** Connect-style handler that always reaches the current kernel. */
     handler: async (req: any, res: any, next: any) => {
+      setDefaultHeaders(res)
       if (host.restarting) {
         await ready
       }

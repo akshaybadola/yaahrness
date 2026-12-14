@@ -275,8 +275,8 @@ async function* rawStream({
         arguments: t.function?.arguments || '{}',
       })),
       thinkingBlocks: [],
-      usage: j.usage,
-      ...(j.timings ? { timings: j.timings } : {}),
+      usage: numbersOnly(j.usage),
+      ...(j.timings ? { timings: numbersOnly(j.timings) } : {}),
     }
     return
   }
@@ -300,10 +300,10 @@ async function* rawStream({
       throw new Error(j.error.message || 'Stream error')
     }
     if (j.usage) {
-      usage = j.usage
+      usage = numbersOnly(j.usage)
     }
     if (j.timings) {
-      timings = j.timings
+      timings = numbersOnly(j.timings)
     }
     const d = j.choices?.[0]?.delta // Azure may send chunks with empty `choices`
     for (const t of d?.tool_calls || []) {
@@ -590,4 +590,30 @@ export default {
     k.services.provide('llm', { stream, status })
     k.http.route('GET', '/config', (req, res) => sendJson(res, 200, status()))
   },
+}
+
+/**
+ * A provider's `usage`/`timings` object with only finite numbers kept (nested objects up to two
+ * levels, e.g. prompt_tokens_details.cached_tokens). It is stored in the log and shown by viewers,
+ * so an endpoint must not be able to put text there (K-3).
+ *
+ * Example: numbersOnly({ prompt_tokens: 5, x: '<img>', d: { cached_tokens: 2 } })
+ *   // { prompt_tokens: 5, d: { cached_tokens: 2 } }
+ */
+export function numbersOnly(v: unknown, depth = 0): Record<string, any> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    return undefined
+  }
+  const out: Record<string, any> = {}
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof x === 'number' && Number.isFinite(x)) {
+      out[k] = x
+    } else if (depth < 2 && x && typeof x === 'object') {
+      const inner = numbersOnly(x, depth + 1)
+      if (inner && Object.keys(inner).length) {
+        out[k] = inner
+      }
+    }
+  }
+  return out
 }

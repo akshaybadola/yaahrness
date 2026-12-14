@@ -7,7 +7,7 @@
  * - At start the server prints a one-time login URL `/api/login?code=...`. The code is
  *   `<expiry>.<nonce>.<hmac(token)>`: anyone who can read the token file can mint one
  *   (`npm run login`), nobody else can. Using it sets an HttpOnly, SameSite=Strict cookie that
- *   carries the token; the code cannot be used twice in one server process.
+ *   carries an HMAC of the token (cookieValue), never the token; a code works once per process.
  * - Programmatic clients (tests, scripts) send the token in `x-harness-token` as before.
  * - Delete the token file and restart to sign every browser out.
  *
@@ -95,6 +95,15 @@ export function loadToken(home: string, warn: (line: string) => void = () => {})
 }
 
 /**
+ * The session cookie's value: derived from the token (HMAC), not the token itself, so a cookie
+ * that leaks (a request header logged or forwarded somewhere) is no API token for
+ * `x-harness-token` or scripts (K-4). It stays valid across restarts, as the token does.
+ */
+export function cookieValue(token: string): string {
+  return crypto.createHmac('sha256', token).update('harness browser cookie v1').digest('hex')
+}
+
+/**
  * Sign a login code for `token`.
  */
 export function signLoginCode(
@@ -179,11 +188,11 @@ export function createAuth({
 
     /** Does the request carry the session cookie? */
     fromCookie: (req: Pick<IncomingMessage, 'headers'>) =>
-      tokenMatches(token, cookies(req)[cookieName(home || token)]),
+      tokenMatches(cookieValue(token), cookies(req)[cookieName(home || token)]),
 
     /** Set-Cookie value that signs a browser in (`clear`: signs it out). */
     setCookie(clear: boolean = false) {
-      const v = clear ? '' : token
+      const v = clear ? '' : cookieValue(token)
       const age = clear ? 0 : COOKIE_MAX_AGE_S
       return `${cookieName(home || token)}=${v}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${age}`
     },

@@ -324,7 +324,12 @@
         return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`
       }
       /** Compact number. */
-      const num = (n) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+      // numbers from the log are untrusted (a provider's `usage` is stored as sent): coerce, never echo
+      const num = (v) => {
+        const n = Number(v) || 0
+        return n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n))
+      }
+      const fix1 = (v) => (Number(v) || 0).toFixed(1)
 
       /** Load and render the session list. */
       async function loadSessions() {
@@ -333,7 +338,9 @@
         const sel = document.getElementById('diffWith')
         sel.innerHTML =
           '<option value="">diff with…</option>' +
-          sessions.map((s) => `<option value="${s.id}">${esc(s.title || s.id)}</option>`).join('')
+          sessions
+            .map((s) => `<option value="${esc(s.id)}">${esc(s.title || s.id)}</option>`)
+            .join('')
       }
 
       /** Render the session list with the filter applied. */
@@ -343,7 +350,7 @@
           .filter((s) => !q || (s.title || '').toLowerCase().includes(q) || s.id.includes(q))
           .map(
             (s) =>
-              `<div class="s ${s.id === current ? 'on' : ''}" data-id="${s.id}">${esc(s.title || '(untitled)')}<small>${new Date(s.updated * 1000).toLocaleString()} · ${s.lastSeq} events${s.fork ? ' · fork' : ''}</small></div>`,
+              `<div class="s ${s.id === current ? 'on' : ''}" data-id="${esc(s.id)}">${esc(s.title || '(untitled)')}<small>${esc(new Date(s.updated * 1000).toLocaleString())} · ${num(s.lastSeq)} events${s.fork ? ' · fork' : ''}</small></div>`,
           )
           .join('')
       }
@@ -395,10 +402,10 @@
           ['wakes', stats.wakes],
         ]
         document.getElementById('stats').innerHTML =
-          chips.map(([k, v]) => `<span class="chip">${k} <b>${v}</b></span>`).join('') +
+          chips.map(([k, v]) => `<span class="chip">${esc(k)} <b>${esc(v)}</b></span>`).join('') +
           tools
             .slice(0, 8)
-            .map(([n, c]) => `<span class="chip">${esc(n)} ×${c}</span>`)
+            .map(([n, c]) => `<span class="chip">${esc(n)} ×${num(c)}</span>`)
             .join('')
         document.getElementById('types').innerHTML = TYPES.map(
           (t) =>
@@ -406,21 +413,23 @@
         ).join(' ')
         const t0 = steps[0]?.ts || 0
         const rows = steps.filter(visible).map((st) => {
-          const status = st.status ? `<span class="st ${st.status}">${st.status}</span>` : ''
+          const status = st.status
+            ? `<span class="st ${esc(st.status)}">${esc(st.status)}</span>`
+            : ''
           const ask = st.approval
             ? `<span class="st ask">${st.approval.granted === undefined ? 'awaiting approval' : st.approval.granted ? 'approved' : 'refused'}</span>`
             : ''
           const meta = [
-            st.durationMs != null ? `${(st.durationMs / 1000).toFixed(1)}s` : '',
-            st.latencyS != null ? `${st.latencyS.toFixed(1)}s` : '',
+            st.durationMs != null ? `${fix1(st.durationMs / 1000)}s` : '',
+            st.latencyS != null ? `${fix1(st.latencyS)}s` : '',
             st.usage
               ? `${num(st.usage.prompt_tokens || 0)}→${num(st.usage.completion_tokens || 0)} tok`
               : '',
-            st.actor && !['agent', 'system', 'user'].includes(st.actor) ? st.actor : '',
+            st.actor && !['agent', 'system', 'user'].includes(st.actor) ? esc(st.actor) : '',
           ]
             .filter(Boolean)
             .join(' · ')
-          const row = `<div class="row" data-seq="${st.seq}"><span class="t">+${dur(st.ts - t0)}</span><span class="type ${st.type}">${st.type}</span><span class="title">${esc(st.title)}${status}${ask}${st.untrusted ? '<span class="untrusted">untrusted</span>' : ''}</span><span class="meta">#${st.seq}${meta ? ' · ' + meta : ''}</span></div>`
+          const row = `<div class="row" data-seq="${num(st.seq)}"><span class="t">+${esc(dur(st.ts - t0))}</span><span class="type ${esc(st.type)}">${esc(st.type)}</span><span class="title">${esc(st.title)}${status}${ask}${st.untrusted ? '<span class="untrusted">untrusted</span>' : ''}</span><span class="meta">#${num(st.seq)}${meta ? ' · ' + meta : ''}</span></div>`
           return open.has(st.seq) ? row + detail(st) : row
         })
         document.getElementById('steps').innerHTML =
@@ -446,7 +455,7 @@
         }
         if (st.replay) {
           parts.push(
-            `<button data-replay="${st.replay}">Rebuild this request from the log</button><div id="replay-${st.replay}"></div>`,
+            `<button data-replay="${num(st.replay)}">Rebuild this request from the log</button><div id="replay-${num(st.replay)}"></div>`,
           )
         }
         return `<div class="detail">${parts.join('')}</div>`

@@ -15,6 +15,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { createHost } from './host.ts'
+import { setDefaultHeaders } from './headers.ts'
 
 /** The unix socket to listen on: `--socket <path>` / `--socket=<path>`, else HARNESS_SOCKET. */
 function socketPath(argv: string[]): string | null {
@@ -91,6 +92,7 @@ const server = http.createServer((req, res) => {
     req.url = url.slice(4) || '/'
     return api(req, res, () => notFound(res))
   }
+  setDefaultHeaders(res)
   let index = 0
   /** A root handler that throws or rejects answers 500; it must not end the server. */
   const failed = (e: unknown) => {

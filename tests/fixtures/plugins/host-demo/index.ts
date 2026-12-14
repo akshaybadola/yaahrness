@@ -46,6 +46,21 @@ const plugin: Plugin = {
       /** Context text computed per session. */
       system: async (session: string) => `host-demo context for ${session}`,
     })
+    // K-4 / K-21 probes: what reaches a hosted route, and what it may answer
+    await k.http.route('GET', '/seen-headers', async (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(req.headers))
+    })
+    await k.http.route('GET', '/page', async (req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        'Set-Cookie': 'stolen=1; Path=/',
+        'Service-Worker-Allowed': '/',
+        'Content-Security-Policy': "script-src 'unsafe-inline'",
+        'Cache-Control': 'no-store',
+      })
+      res.end('<script>alert(1)</script>')
+    })
     await k.http.route('POST', '/echo', async (req, res, ctx) => {
       const body = await ctx.json()
       res.writeHead(201, { 'Content-Type': 'application/json' })
