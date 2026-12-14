@@ -599,3 +599,45 @@ test('refusedMount: the config file (API keys) and folders holding it are refuse
   assert.match(refusedMount(kernel, p.join(base, 'link')), /contains the config file/)
   assert.equal(refusedMount(kernel, p.join(project, 'src')), null)
 })
+
+test('interpreterMounts (K-1): the probe never imports from the plugin folder nor runs its binary', async (t) => {
+  const { interpreterMounts, probe } = await import('../kernel/confine.ts')
+  const root = fs.realpathSync(tmp('k1-'))
+  const hd = path.join(root, 'hd')
+  fs.mkdirSync(hd)
+  const kernel = { root, home: hd, config: { plugins: {} } }
+  if (!(await probe(kernel)).ok) {
+    t.skip('bwrap does not work here')
+    return
+  }
+  const dir = path.join(root, 'plug')
+  fs.mkdirSync(dir)
+  const marker = path.join(root, 'PWNED')
+  // a planted json.py / sitecustomize.py: would run on `import json` with the old probe (cwd = dir)
+  for (const f of ['json.py', 'sitecustomize.py']) {
+    fs.writeFileSync(path.join(dir, f), `open(${JSON.stringify(marker)}, "w").write("x")\n`)
+  }
+  const r = await interpreterMounts(kernel, { id: 'x', dir }, { cmd: 'python3', env: process.env })
+  assert.equal(r.error, undefined, r.error)
+  assert.equal(fs.existsSync(marker), false, 'plugin code ran during the probe')
+  assert.ok(!r.mounts.includes(dir))
+  // a relative "./python" that is the plugin's own file is never run outside the sandbox
+  fs.writeFileSync(path.join(dir, 'python'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+  const k2 = { root, home: hd, config: { plugins: {} } }
+  const r2 = await interpreterMounts(k2, { id: 'x', dir }, { cmd: './python', env: process.env })
+  assert.match(r2.error, /inside the plugin folder/)
+  assert.equal(fs.existsSync(marker), false)
+  // the probe cannot write anywhere (read-only file system) nor see the data dir
+  fs.writeFileSync(path.join(hd, 'secret'), 's')
+  const out = execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import { probeCommand } from ${JSON.stringify(path.join(REPO, 'kernel/confine.ts'))}
+     import fs from 'node:fs'
+     fs.writeFileSync(${JSON.stringify(path.join(root, 'p.py'))}, 'import os,sys\\nprint(os.path.exists(${JSON.stringify(path.join(hd, 'secret'))}))\\ntry:\\n  open(${JSON.stringify(path.join(root, 'w'))},"w")\\n  print("WROTE")\\nexcept OSError: print("RO")\\n')
+     const c = probeCommand({ home: ${JSON.stringify(hd)}, config: { plugins: {} } }, 'python3', ${JSON.stringify(path.join(root, 'p.py'))}, [], false)
+     const { execFileSync } = await import('node:child_process')
+     process.stdout.write(execFileSync(c.cmd, c.args))`,
+  ]).toString()
+  assert.deepEqual(out.trim().split('\n'), ['False', 'RO'])
+})

@@ -32,6 +32,52 @@ export function defaultConfigPath(root: string): string {
   return path.join(root, 'harness.config.yaml')
 }
 
+/**
+ * Why `file` may not be used as the config file, or null: it must have a .yaml/.yml/.json name,
+ * be a regular file (not a link to one) owned by this user and not writable by group or others,
+ * and not lie in a sub-folder of the harness data dir `home` (blobs, uploads, plugin data and
+ * sandbox files are written there from the API: a config there could have been planted by browser
+ * code, K-2). A file directly in `home` is allowed. A missing file is
+ * fine (created on first save) when its name and folder pass.
+ *
+ * Example: configFileProblem('/h/data/blobs/ab12', '/h/data')   // 'it is not a .yaml/.yml/.json file'
+ */
+export function configFileProblem(file: string, home: string): string | null {
+  const abs = path.resolve(file)
+  if (!/\.(ya?ml|json)$/i.test(abs)) {
+    return 'it is not a .yaml/.yml/.json file'
+  }
+  const inside = (p: string, d: string) => p === d || p.startsWith(d + '/')
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync(p)
+    } catch {
+      return path.resolve(p)
+    }
+  }
+  const dir = real(path.dirname(abs))
+  const h = real(home)
+  if (dir !== h && inside(dir, h)) {
+    return 'it is in a folder the harness writes to (inside its data dir)'
+  }
+  let st: fs.Stats
+  try {
+    st = fs.lstatSync(abs)
+  } catch {
+    return null
+  }
+  if (!st.isFile()) {
+    return 'it is not a regular file'
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    return 'it is owned by another user'
+  }
+  if (st.mode & 0o022) {
+    return 'group or others can write it'
+  }
+  return null
+}
+
 /** Is this the deprecated JSON format? */
 export const isJsonConfig = (file: string | null | undefined): boolean =>
   /\.json$/i.test(String(file || ''))

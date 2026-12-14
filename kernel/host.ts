@@ -17,9 +17,9 @@ import fs from 'node:fs'
 import { createKernel } from './index.ts'
 import type { Kernel } from './index.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { legacyEnvPath, resolveLocations } from './settings.ts'
+import { legacyEnvPath, locationsPath, resolveLocations } from './settings.ts'
 import { env } from './util.ts'
-import { isJsonConfig, readConfig, tightenMode } from './configfile.ts'
+import { configFileProblem, isJsonConfig, readConfig, tightenMode } from './configfile.ts'
 import { createAuth } from './auth.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -78,6 +78,13 @@ export async function createHost({
       host.legacy = legacyFiles(home, host.configPath)
       for (const l of host.legacy) {
         warn(l.message)
+      }
+      const problem = configFileProblem(host.configPath, home)
+      if (problem) {
+        throw new Error(
+          `refusing config file ${host.configPath}: ${problem} (fix it, or point ` +
+            `${where.config.variable} or ${locationsPath(home)} at another file by hand)`,
+        )
       }
       const config = readConfig(host.configPath, {})
       host.kernel = await createKernel({

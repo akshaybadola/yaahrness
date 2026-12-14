@@ -25,7 +25,7 @@ import { compileRoute } from './router.ts'
 import { declared } from './caps.ts'
 import { ID_RE, SHA_RE } from './log.ts'
 import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.ts'
-import { readConfig, writeConfig } from './configfile.ts'
+import { configFileProblem, readConfig, writeConfig } from './configfile.ts'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.ts'
 import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
 import { busyReport } from './managed.ts'
@@ -894,6 +894,24 @@ export function coreRoutes(k: Kernel): Route[] {
             }
             if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
               return fail(res, 400, `config: ${target} is a folder`)
+            }
+            const problem = configFileProblem(target, k.home)
+            if (problem) {
+              return fail(res, 400, `config: ${target}: ${problem}`)
+            }
+            // K-2: browser code may move the current config to a new file or go back to the
+            // default, but never point the kernel at another existing file (one it could have
+            // written itself): that is a hand edit (locations.json or the shell variable)
+            const known = [where.config.default, k.configPath]
+              .filter(Boolean)
+              .map((p) => path.resolve(String(p)))
+            if (fs.existsSync(target) && !known.includes(target)) {
+              return fail(
+                res,
+                403,
+                `config: ${target} already exists; to use an existing file, set ` +
+                  `${where.config.variable} in the shell or edit ${file} by hand`,
+              )
             }
             const from = k.configPath
             if (b.copy && !fs.existsSync(target) && from && fs.existsSync(from)) {

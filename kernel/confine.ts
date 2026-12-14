@@ -772,7 +772,10 @@ export function mounts(
   }
 }
 
-/** Python run by interpreterMounts: where this interpreter imports from (stdlib only). */
+/**
+ * Python run by interpreterMounts: where this interpreter imports from (stdlib only). Extra argv
+ * entries are the plugin's PYTHONPATH (the probe runs with -E, so it lists them, never imports them).
+ */
 const PY_PROBE = `
 import json, sys
 ed = {}
@@ -783,9 +786,40 @@ for name, mod in list(sys.modules.items()):
         for k, v in dict(getattr(mod, "NAMESPACES", None) or {}).items():
             for x in v:
                 ed.setdefault(k, x)
+here = sys.path[0] if sys.path else ""
 print(json.dumps({"executable": sys.executable, "version": sys.version.split()[0],
-                  "path": [p for p in sys.path if p], "editable": ed}))
+                  "path": [p for p in sys.path[1:] + sys.argv[1:] if p and p != here],
+                  "editable": ed}))
 `
+
+/**
+ * The probe's command: the interpreter under bwrap with the whole file system read-only, the
+ * harness data dir hidden, no network, and `-E` (no PYTHON* variables). It runs a script from a
+ * fresh folder that holds only that script, so nothing from the plugin's folder (a `json.py`, a
+ * `sitecustomize.py`) can be imported. Exported for tests.
+ *
+ * Example:
+ *   probeCommand(kernel, '/usr/bin/python3', '/tmp/probe-x/probe.py', ['/opt/sdk'], true)
+ *   // {cmd: 'bwrap', args: ['--die-with-parent', ..., '--', '/usr/bin/python3', '-E', ...]}
+ */
+export function probeCommand(
+  kernel: Pick<ConfineKernel, 'home' | 'config'>,
+  exe: string,
+  script: string,
+  pythonPath: string[],
+  userns: boolean,
+): { cmd: string; args: string[] } {
+  const a = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL']
+  if (userns) {
+    a.push('--unshare-user', '--disable-userns')
+  }
+  a.push('--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev')
+  if (fs.existsSync(kernel.home)) {
+    a.push('--tmpfs', path.resolve(kernel.home))
+  }
+  a.push('--chdir', path.dirname(script), '--', exe, '-E', script, ...pythonPath)
+  return { cmd: bwrapBin(kernel), args: a }
+}
 
 /**
  * Is this command a Python interpreter (python, python3, python3.12, ... possibly via a symlink)?
@@ -797,8 +831,8 @@ export function isPython(cmd: string, cwd: string): boolean {
 }
 
 /**
- * Folders a Python plugin imports from, found by running its interpreter once, unconfined, with
- * the plugin's environment: existing `sys.path` entries and the targets of setuptools editable
+ * Folders a Python plugin imports from, found by running its interpreter once under a read-only
+ * bwrap with no network (probeCommand; never in the plugin's folder, never a binary inside it): existing `sys.path` entries and the targets of setuptools editable
  * finders (`pip install -e`), minus what is mounted anyway (system folders, its own folder, the
  * SDK, the interpreter prefix) and minus refused folders (the harness data dir, $HOME itself).
  * Cached per interpreter, folder and PYTHONPATH for the kernel's lifetime.
@@ -829,11 +863,49 @@ export async function interpreterMounts(
     return null
   }
   const exe = which(cmd, dir)
-  const key = [exe && fs.realpathSync(exe), dir, env?.['PYTHONPATH'] || ''].join('|')
+  if (!exe) {
+    return {
+      mounts: [],
+      editable: {},
+      refused: [],
+      error: `interpreter probe failed: "${cmd}" not found`,
+    }
+  }
+  const real = fs.realpathSync(exe)
+  const pdir = fs.realpathSync(path.resolve(dir))
+  if (real === pdir || real.startsWith(pdir + '/') || exe.startsWith(pdir + '/')) {
+    // the plugin's own binary: never run it outside the plugin's sandbox (docs/SECURITY.md, K-1)
+    return {
+      mounts: [],
+      editable: {},
+      refused: [],
+      error: `interpreter probe skipped: "${cmd}" is inside the plugin folder`,
+    }
+  }
+  const pythonPath = String(env?.['PYTHONPATH'] || '')
+    .split(':')
+    .filter((p) => p && path.isAbsolute(p))
+  const key = [real, dir, pythonPath.join(':')].join('|')
   kernel.interpreterProbes ||= new Map()
   let probeRun = kernel.interpreterProbes.get(key)
   if (!probeRun) {
-    probeRun = run(cmd, ['-c', PY_PROBE], { cwd: dir, ...(env ? { env } : {}) })
+    probeRun = (async (): Promise<RunResult> => {
+      const p = await probe(kernel)
+      if (!p.ok) {
+        return { code: -1, out: '', err: `bwrap does not work here (${p.why})` }
+      }
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-pyprobe-'))
+      try {
+        const script = path.join(tmpDir, 'probe.py')
+        fs.writeFileSync(script, PY_PROBE, { mode: 0o644 })
+        const c = probeCommand(kernel, real, script, pythonPath, p.userns !== false)
+        return await run(c.cmd, c.args, {
+          ...(env ? { env: { ...env, PYTHONPATH: '' } } : {}),
+        })
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    })()
     kernel.interpreterProbes.set(key, probeRun)
   }
   const out = await probeRun

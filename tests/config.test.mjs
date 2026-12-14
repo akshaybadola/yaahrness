@@ -345,6 +345,53 @@ test('locations: the config file chosen in the UI is used after a restart; shell
   }
 })
 
+test('locations (K-2): browser code cannot point the kernel at a file it wrote', async () => {
+  const h = await start({})
+  try {
+    const cfg = (await h.api('GET', '/config')).json
+    // a "config" planted in the blob store (no extension) and one in a plugin data folder
+    const blobs = path.join(h.home, 'blobs')
+    fs.mkdirSync(blobs, { recursive: true })
+    const planted = path.join(blobs, 'ab12')
+    fs.writeFileSync(planted, '{"capabilities": {"undeclared": "allow"}}', { mode: 0o600 })
+    let r = await h.api('PUT', '/config/locations', { config: planted })
+    assert.equal(r.status, 400, JSON.stringify(r.json))
+    const pdata = path.join(blobs, '..', 'plugins', 'x')
+    fs.mkdirSync(pdata, { recursive: true })
+    r = await h.api('PUT', '/config/locations', { config: path.join(pdata, 'c.json') })
+    assert.equal(r.status, 400, JSON.stringify(r.json))
+    assert.match(r.json.error.message, /data dir/)
+    // an existing, well-formed file elsewhere: only by hand
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loc2-'))
+    const other = path.join(dir, 'other.yaml')
+    fs.writeFileSync(other, 'plugins: {}\n', { mode: 0o600 })
+    r = await h.api('PUT', '/config/locations', { config: other })
+    assert.equal(r.status, 403, JSON.stringify(r.json))
+    // the default stays allowed
+    r = await h.api('PUT', '/config/locations', { config: cfg.locations.config.default })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+  } finally {
+    await h.close()
+  }
+})
+
+test('configFileProblem: name, folder, owner and mode', async () => {
+  const { configFileProblem } = await import('../kernel/configfile.ts')
+  const root = fs.realpathSync(tmp('cfp-'))
+  const home = path.join(root, 'data')
+  fs.mkdirSync(path.join(home, 'blobs'), { recursive: true })
+  assert.match(configFileProblem(path.join(home, 'blobs', 'ab'), home), /yaml/)
+  assert.match(configFileProblem(path.join(home, 'blobs', 'ab.json'), home), /data dir/)
+  assert.equal(configFileProblem(path.join(home, 'c.yaml'), home), null)
+  assert.equal(configFileProblem(path.join(root, 'harness.config.yaml'), home), null)
+  const f = path.join(root, 'w.yaml')
+  fs.writeFileSync(f, '{}')
+  fs.chmodSync(f, 0o666)
+  assert.match(configFileProblem(f, home), /write/)
+  fs.symlinkSync(f, path.join(root, 'l.yaml'))
+  assert.match(configFileProblem(path.join(root, 'l.yaml'), home), /regular/)
+})
+
 test('optionStates: declared non-secret keys are not masked by name (*_MAX_OUTPUT_TOKENS)', async () => {
   const { optionStates, optionsOf } = await import('../kernel/options.ts')
   const llm = JSON.parse(fs.readFileSync(path.join(REPO, 'plugins/llm/plugin.json'), 'utf8'))
