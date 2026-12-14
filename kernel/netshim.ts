@@ -21,6 +21,27 @@ export const SHIM_PORT = 3128
 export const SHIM_SOCKET = '/run/netproxy.sock'
 
 /**
+ * Copy `from` into `to` with backpressure, ending `to` when `from` ends. Not `from.pipe(to)`:
+ * Readable.pipe compares `to` with `process.stdout`, and that getter creates process.stdout, which
+ * sets O_NONBLOCK on fd 1. The plugin shares fd 1 (stdio 'inherit'), so its big JSON lines would
+ * then fail half-written (EAGAIN) and reach the kernel as junk.
+ */
+function relay(from: net.Socket, to: net.Socket): void {
+  from.on('data', (chunk) => {
+    if (!to.write(chunk)) {
+      from.pause()
+    }
+  })
+  to.on('drain', () => from.resume())
+  from.on('end', () => to.end())
+  from.on('close', () => {
+    if (!to.destroyed && !to.writableEnded) {
+      to.end()
+    }
+  })
+}
+
+/**
  * Listen on `127.0.0.1:<port>` and pipe each connection to the Unix socket.
  *
  * @throws {Error} when the port cannot be bound
@@ -30,8 +51,8 @@ export function forward(socket: string, port: number = SHIM_PORT): Promise<net.S
     const up = net.connect(socket)
     client.on('error', () => up.destroy())
     up.on('error', () => client.destroy())
-    client.pipe(up)
-    up.pipe(client)
+    relay(client, up)
+    relay(up, client)
   })
   return new Promise((resolve, reject) => {
     server.once('error', reject)

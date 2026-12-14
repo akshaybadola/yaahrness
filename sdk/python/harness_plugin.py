@@ -33,9 +33,30 @@ import hashlib
 import json
 import os
 import re
+import select
 import sys
 import threading
 import traceback
+
+
+def write_line(data, stream=None):
+    """Write `data` (bytes) whole to `stream` (default stdout), even when its fd is non-blocking:
+    a node parent sharing the pipe can set O_NONBLOCK on it, and then a big write stops half way
+    (EAGAIN) and the kernel gets a broken JSON line. Waits in select() until the pipe drains.
+
+    Example: write_line(b'{"jsonrpc": "2.0"}\\n')
+    """
+    stream = stream or sys.stdout
+    stream.flush()
+    fd = stream.fileno()
+    view = memoryview(data)
+    while view:
+        try:
+            view = view[os.write(fd, view) :]
+        except BlockingIOError:
+            select.select([], [fd], [])
+        except InterruptedError:
+            pass
 
 
 class ToolContext:
@@ -300,10 +321,9 @@ class Plugin:
     # ------------------------------------------------------------------ plumbing
     def _send(self, msg):
         """Write one JSON message to stdout (thread safe)."""
-        line = json.dumps(msg, default=str)
+        line = (json.dumps(msg, default=str) + "\n").encode("utf-8")
         with self._out:
-            sys.stdout.write(line + "\n")
-            sys.stdout.flush()
+            write_line(line)
 
     def _encode(self, v):
         """Replace callables with function handles and bytes with ``{"$b64": …}``."""
