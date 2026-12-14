@@ -18,7 +18,10 @@ import {
   geminiToOpenAI,
   responsesToOpenAI,
   missing,
-  REQUIRED,
+  instanceOf,
+  prefixOf,
+  providerIds,
+  setInstances,
   setting,
   status,
   upstream,
@@ -48,6 +51,8 @@ export interface LlmConfig {
   probeProps?: boolean
   /** endpoints, keys and models per provider (read by variable name through k.env) */
   providers?: Record<string, unknown>
+  /** named provider instances: id → { api, endpoint, key, models, label, … } (see provider.ts) */
+  instances?: Record<string, unknown>
 }
 
 /** Retry progress for the UI. */
@@ -111,8 +116,11 @@ export async function contextWindow(
     return windows.get(key) ?? null
   }
   let found: number | null = null
-  if (provider === 'openai' && cfg?.probeProps !== false) {
-    const base = setting('OPENAI_API_ENDPOINT').replace(/\/+$/, '').replace(/\/v1$/, '')
+  const probes = provider === 'openai' || instanceOf(provider)?.api === 'openai-chat'
+  if (probes && cfg?.probeProps !== false) {
+    const base = setting(`${prefixOf(provider)}_API_ENDPOINT`)
+      .replace(/\/+$/, '')
+      .replace(/\/v1$/, '')
     try {
       const res = await fetch(`${base}/props`, { signal: AbortSignal.timeout(2000) })
       if (res.ok) {
@@ -197,13 +205,15 @@ async function* rawStream({
   onRetry,
 }: LlmStreamArgs): AsyncGenerator<LlmDelta> {
   // own keys only: "constructor" or "toString" are not providers
-  if (typeof provider !== 'string' || !Object.hasOwn(REQUIRED, provider)) {
+  if (typeof provider !== 'string' || !providerIds().includes(provider)) {
     throw new Error(`Unknown provider "${provider}"`)
   }
   const m = missing(provider)
   if (m.length) {
     throw new Error(
-      `Missing environment variable${m.length > 1 ? 's' : ''}: ${m.join(', ')}. Set ${m.length > 1 ? 'them' : 'it'} in the shell that starts the server and restart.`,
+      instanceOf(provider)
+        ? `Provider "${provider}" lacks ${m.join(', ')} (plugins.config.llm.instances in the config file).`
+        : `Missing environment variable${m.length > 1 ? 's' : ''}: ${m.join(', ')}. Set ${m.length > 1 ? 'them' : 'it'} in the shell that starts the server and restart.`,
     )
   }
   const input: Record<string, unknown> = { messages, stream: true }
@@ -565,8 +575,12 @@ export default {
     // provider settings (endpoints, keys, models) by variable name: plugins.config.llm.providers.*
     // in the config file, the shell on top (kernel/options.ts)
     configure((name) => k.env(name))
+    // named instances: plugins.config.llm.instances (their keys are masked like secrets)
+    for (const problem of setInstances(k.config?.instances)) {
+      k.logger.warn(problem)
+    }
     // providers stay out: they hold keys (the Config tab shows them, masked)
-    const { providers: _providers, ...shown } = k.config || {}
+    const { providers: _providers, instances: _instances, ...shown } = k.config || {}
     k.settings.effective(() => ({
       probeProps: true,
       contextWindows: {},

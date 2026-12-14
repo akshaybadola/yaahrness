@@ -14,7 +14,7 @@ import type { ServerResponse } from 'node:http'
 import type { PluginApi } from '../../sdk/types.ts'
 import type { RootsSetting } from '../../sdk/roots.ts'
 import { configFrom, createEngine } from './engine.ts'
-import type { EngineMount } from './engine.ts'
+import type { EngineMount, SlotRefusal } from './engine.ts'
 import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.ts'
 import { refusedFolder } from '../../sdk/roots.ts'
 import type { MountSpec } from './mounts.ts'
@@ -89,7 +89,30 @@ export default {
       }
       return out
     }
-    const engine = createEngine(cfg, { egress, log: k.logger, mountsFor })
+    // limits on running sandboxes (plugins/slots; absent: no limit)
+    const slots = k.services.optional('slots')
+    /** A chat's title (the label of its slot, named when another chat is refused). */
+    const titleOf = (session: string) => k.log.open(session)?.title
+    /** A start was refused for want of a slot: say so in the chat, with who holds them. */
+    const onBusy = (session: string, r: SlotRefusal) => {
+      k.log.append(session, 'sandbox-podman.busy', {
+        scope: r.scope,
+        limit: r.limit,
+        // other users' chats are never named (the gateway answers scope "machine" without them)
+        holders:
+          r.scope === 'user'
+            ? r.busy.map((b) => ({ session: b.holder, title: b.label || '' }))
+            : [],
+      })
+    }
+    const engine = createEngine(cfg, {
+      egress,
+      log: k.logger,
+      mountsFor,
+      slots,
+      slotLabel: titleOf,
+      onBusy,
+    })
     // capabilities().console is known once node-pty has loaded (or failed to)
     await engine.ptyReady
     k.services.provide('sandbox', engine)
@@ -129,6 +152,24 @@ export default {
       } catch (e) {
         sendJson(res, { error: (e as Error).message }, 400)
       }
+    })
+
+    // POST: stop a chat's container, keeping its files ("Stop that sandbox"; frees its slot)
+    k.http.route('POST', '/sessions/:id/release', async (req, res, { params }) => {
+      const id = params['id'] ?? ''
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+        return sendJson(res, { error: { message: 'invalid session id' } }, 400)
+      }
+      await engine.release(id)
+      sendJson(res, { ok: true })
+    })
+
+    // the busy notice in the chat, with a Stop that sandbox button per holder
+    k.assets('ui')
+    k.contribute('ui.renderer', {
+      kind: 'sandbox-podman.busy',
+      module: 'busy.ts',
+      merge: true,
     })
 
     k.context.add({

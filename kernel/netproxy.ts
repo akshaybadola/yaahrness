@@ -22,7 +22,9 @@ import http from 'node:http'
 import net from 'node:net'
 import dns from 'node:dns/promises'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { declared, globRe } from './caps.ts'
@@ -45,7 +47,10 @@ export interface ProxyKernel {
 
 export interface NetProxy {
   port: number
-  envFor(id: string): Record<string, string>
+  /** A Unix socket the same proxy listens on: the only way into it from a plugin's own network namespace */
+  socket: string
+  /** Proxy variables for one plugin; `port` is where the plugin reaches it (the in-sandbox forwarder) */
+  envFor(id: string, port?: number): Record<string, string>
   close(): Promise<void>
 }
 
@@ -202,7 +207,9 @@ export function canonicalIp(ip: string): string {
 }
 
 /**
- * Start the proxy on 127.0.0.1 (random port).
+ * Start the proxy on 127.0.0.1 (random port) and on a Unix socket in a private folder (0700). The
+ * socket is what a plugin without the host network reaches (kernel/netshim.ts forwards to it); the
+ * request is judged the same way, by the credentials in `Proxy-Authorization`.
  */
 export async function startNetProxy(kernel: ProxyKernel): Promise<NetProxy> {
   const secret = crypto.randomBytes(32)
@@ -362,15 +369,25 @@ export async function startNetProxy(kernel: ProxyKernel): Promise<NetProxy> {
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
   const port = listenPort()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hnp-'))
+  const socket = path.join(dir, 'p.sock')
+  const unix = net.createServer((c) => server.emit('connection', c))
+  await new Promise<void>((r) => unix.listen(socket, () => r()))
+  fs.chmodSync(socket, 0o600)
   return {
     port,
+    socket,
     /** Proxy environment variables for one plugin. */
-    envFor: (id: string) => {
+    envFor: (id: string, at = port) => {
       // percent-encode the id: "host:<group>" would otherwise end the username at its colon
-      const u = `http://${encodeURIComponent(id)}:${tokenFor(id)}@127.0.0.1:${port}`
+      const u = `http://${encodeURIComponent(id)}:${tokenFor(id)}@127.0.0.1:${at}`
       return { HTTPS_PROXY: u, HTTP_PROXY: u, https_proxy: u, http_proxy: u, NO_PROXY: '' }
     },
-    /** Stop listening. */
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    /** Stop listening and remove the socket. */
+    close: async () => {
+      unix.close()
+      fs.rmSync(dir, { recursive: true, force: true })
+      await new Promise<void>((r) => server.close(() => r()))
+    },
   }
 }

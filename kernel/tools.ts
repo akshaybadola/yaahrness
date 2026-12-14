@@ -11,6 +11,7 @@
  */
 import { validateArgs } from './util.ts'
 import { describeError } from './errors.ts'
+import type { EnvelopeSpec } from './mandates.ts'
 import type {
   ApprovalDecision,
   Decision,
@@ -38,6 +39,13 @@ export interface ToolInput {
   tier?: string
   timeoutMs?: number
   private?: boolean
+  /**
+   * How a mandate may cover calls of this tool (kernel/mandates.ts `EnvelopeSpec`): `check`
+   * accepts or refuses a call against a rule's envelope, `pin` snapshots state at approval,
+   * `validate` refuses a malformed envelope. A tool without `check` is covered only by a rule
+   * whose `envelope.args` schema pins its arguments.
+   */
+  envelope?: EnvelopeSpec
   run: ToolRun
   [k: string]: unknown
 }
@@ -117,6 +125,25 @@ export interface ToolsKernel {
   settingsOf(owner: string): Record<string, unknown> | undefined
   configOf(owner: string): Record<string, unknown> | undefined
   emit(session: string, type: string, data: unknown): void
+  /** mandates (kernel/mandates.ts): consulted only when a human would be asked */
+  mandates?: {
+    cover(
+      session: string,
+      call: { id: string; name: string; args?: Record<string, unknown> },
+      spec: RegisteredTool,
+    ): Promise<{ mandate: string; rule: string; cost: number } | { reason: string }>
+    logUse(
+      session: string,
+      use: {
+        mandate: string
+        rule: string
+        cost: number
+        call_id: string
+        tool: string
+        actor: string
+      },
+    ): void
+  }
 }
 
 /**
@@ -191,6 +218,8 @@ export class Tools {
   policies: OwnedPolicy[] = []
   /** `${session}:${callId}` -> waiting approval */
   readonly pending = new Map<string, Pending>()
+  /** `${session}:${callId}` -> a tool running now (managed mode's busy report) */
+  readonly running = new Map<string, { session: string; name: string; since: number }>()
 
   /**
    * @param kernel  the owning kernel (used for the session store, blobs and events)
@@ -439,7 +468,31 @@ export class Tools {
       allowed,
       approve: approve || null,
     })
-    if (approve) {
+    // a human-approved mandate of this chat may cover the call: it runs without a card (the
+    // dispatcher never asks a mandate about a denial; it only replaces the question)
+    let covered: { mandate: string; rule: string; cost: number } | null = null
+    if (approve && k.mandates) {
+      const c = await k.mandates.cover(
+        sessionId,
+        { id: call.id, name: call.name, ...(call.args ? { args: call.args } : {}) },
+        spec,
+      )
+      if ('mandate' in c) {
+        covered = c
+        k.mandates.logUse(sessionId, {
+          ...c,
+          call_id: call.id,
+          tool: call.name,
+          actor,
+        })
+      } else {
+        k.log.debug(`tool ${call.name} not covered by a mandate: ${c.reason}`, {
+          session: sessionId,
+          call: call.id,
+        })
+      }
+    }
+    if (approve && !covered) {
       s.append(
         'approval_request',
         {
@@ -533,6 +586,8 @@ export class Tools {
     }
     // the tool's plugin may now read and write this session (kernel.sessionAccess)
     k.markInvoked(spec.owner, sessionId)
+    const runKey = `${sessionId}:${call.id}`
+    this.running.set(runKey, { session: sessionId, name: call.name, since: Date.now() })
     try {
       const out = (await spec.run(args ?? {}, ctx)) || {}
       return finish(typeof out === 'string' ? { content: out } : out)
@@ -543,6 +598,7 @@ export class Tools {
           : { isError: true, content: toolFailure(e, spec) },
       )
     } finally {
+      this.running.delete(runKey)
       if (timer) {
         clearTimeout(timer)
       }

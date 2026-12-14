@@ -121,6 +121,8 @@ export interface SandboxService {
   pty?(session: string, o: PtyOptions): Promise<SandboxTerm>
   /** in-process only (not in `serviceMethods`): the host folder of a bind workspace, if any */
   hostDir?(session: string): string | null
+  /** what it is doing now (open terminals, running commands); see AgentService.busy */
+  busy?(): Awaitable<string[]>
 }
 
 // ---------------------------------------------------------------- egress
@@ -130,6 +132,10 @@ export interface EgressProxy {
   addr: string | null
   port: number
   env: Record<string, string>
+  /** the proxy listens on a host loopback address (a slirp4netns backend reaches it at 10.0.2.2) */
+  loopback?: boolean
+  /** addr was set by the operator (the backend keeps it) */
+  pinned?: boolean
 }
 
 export interface EgressService {
@@ -270,6 +276,12 @@ export interface InjectPayload {
   run_id?: string
   text?: string
   data?: unknown
+  /**
+   * Run the woken turn with the tools mode lowered to at most this ('off' < 'ask' < 'auto'); the
+   * chat's own mode (or the settings given with the inject) wins when it is lower. It can never
+   * raise a mode. Logged with the event, so a replay sees the same cap.
+   */
+  maxTools?: 'off' | 'ask'
   [k: string]: unknown
 }
 
@@ -285,6 +297,12 @@ export interface AgentService {
   settings(session: string, patch?: AgentSettings): Awaitable<AgentSettings>
   queued(session: string): Awaitable<number>
   stop(session: string): Awaitable<unknown>
+  /**
+   * What it is doing now, one line each (turns running). Any service may have it: a managed
+   * kernel's `GET /managed/busy` collects them, and the gateway does not stop the kernel while
+   * one is non-empty. Through a plugin host, list it in `serviceMethods` only when implemented.
+   */
+  busy?(): Awaitable<string[]>
 }
 
 // ---------------------------------------------------------------- scheduler
@@ -301,6 +319,45 @@ export interface SchedulerService {
   create(req: Record<string, unknown>): Promise<{ job: unknown; warnings: string[] }>
   list(session?: string): Awaitable<unknown[]>
   cancel(id: string): Awaitable<void>
+  /** jobs running now; see AgentService.busy */
+  busy?(): Awaitable<string[]>
+}
+
+// ---------------------------------------------------------------- slots (docs/MULTIUSER.md)
+
+/** A slot held by a holder (a session id for sandboxes). */
+export interface SlotLease {
+  lease: string
+  kind: string
+  holder: string
+  label?: string
+  since: number
+}
+
+/**
+ * Limits on concurrent things of a kind ('sandbox'): per user (this kernel) and, behind the
+ * multi-user gateway, for the whole machine. A holder that already holds a slot of the kind gets
+ * the same lease back (its label updated), so acquiring again is safe.
+ */
+export interface SlotsService {
+  /** Take a slot of `kind` for `holder`; when none is free, `busy` names who holds them. */
+  acquire(
+    kind: string,
+    holder: string,
+    opts?: { label?: string | undefined },
+  ): Awaitable<
+    | { ok: true; lease: string }
+    | {
+        ok: false
+        busy: Array<{ holder: string; label?: string }>
+        limit: number
+        scope: 'user' | 'machine'
+      }
+  >
+  /** Give a slot back (an unknown lease is ignored). */
+  release(lease: string): Awaitable<void>
+  /** Slots held now, of one kind or all. */
+  list(kind?: string): Awaitable<SlotLease[]>
 }
 
 // ---------------------------------------------------------------- the registry
@@ -314,6 +371,7 @@ export interface Services {
   'approval-modes': ApprovalModesService // guard
   agent: AgentService // agent-loop
   scheduler: SchedulerService // scheduler
+  slots: SlotsService // slots
 }
 
 export type ServiceName = keyof Services

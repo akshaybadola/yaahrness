@@ -9,21 +9,65 @@
  *   api.postEvent(id, 'agent-loop.settings', flatten(settings))
  */
 import { DEFAULT_SETTINGS } from './storage.ts'
+import type { LlmConfig } from './api.ts'
 import type { EffortOption, FlatSettings, Provider, Settings, UiEvent } from './types.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- saved settings come from localStorage and
    the log: mergeSettings checks every field */
 
-/** LLM providers the server's llm plugin knows, with their display names. */
+/** The llm plugin's built-in providers, with their display names. */
 export const PROVIDER_LABELS: Record<Provider, string> = {
   azure: 'Azure OpenAI',
   openai: 'OpenAI-compatible',
   gemini: 'Google Gemini',
+  anthropic: 'Anthropic',
 }
-export const PROVIDER_IDS = Object.keys(PROVIDER_LABELS) as Provider[]
+export const PROVIDER_IDS: Provider[] = Object.keys(PROVIDER_LABELS)
 
-/** Is it a provider this UI knows? */
-export const isProvider = (x: unknown): x is Provider => PROVIDER_IDS.includes(x as Provider)
+/** Is it a provider id (a built-in one or a named instance)? The server rejects unknown ones. */
+export const isProvider = (x: unknown): x is Provider =>
+  typeof x === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(x) && !(x in {})
+
+/**
+ * The name of a provider: the built-in label, else the instance's `label` from GET /llm/config,
+ * else its id.
+ *
+ * Example: providerLabel('vllm', { vllm: { ok: true, missing: [], label: 'My vLLM' } }) // 'My vLLM'
+ */
+export const providerLabel = (id: Provider, config?: LlmConfig | null): string =>
+  (Object.hasOwn(PROVIDER_LABELS, id) ? PROVIDER_LABELS[id] : undefined) ??
+  config?.[id]?.label ??
+  id
+
+/**
+ * The providers to offer: the instances and every built-in one that is set up (and the one in
+ * use); the built-in ones until the server's status is known.
+ *
+ * Example: providerChoices({ azure: { ok: false, missing: ['X'] }, llama: { ok: true, missing: [] } }, 'azure')
+ */
+export function providerChoices(
+  config: LlmConfig | null | undefined,
+  current: Provider,
+): Provider[] {
+  if (!config) {
+    return PROVIDER_IDS
+  }
+  return Object.keys(config).filter(
+    (id) => !PROVIDER_IDS.includes(id) || config[id]?.ok || id === current,
+  )
+}
+
+/**
+ * The provider to use once the server's status is known: the current one when it is set up, else
+ * the first that is (instances before built-in ones, so a shared llama wins over an unset Azure).
+ */
+export function usableProvider(config: LlmConfig | null | undefined, current: Provider): Provider {
+  if (!config || config[current]?.ok) {
+    return current
+  }
+  const ok = Object.keys(config).filter((id) => config[id]?.ok)
+  return ok.find((id) => !PROVIDER_IDS.includes(id)) ?? ok[0] ?? current
+}
 
 /** Options of the reasoning-effort picker: [value, label]. */
 export const EFFORT_OPTIONS: readonly EffortOption[] = [

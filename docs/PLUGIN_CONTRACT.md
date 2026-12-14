@@ -22,6 +22,8 @@ and every plugin's README must list it (a test enforces that).
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
 | `settings` | `{section?: string, sectionOrder?: number, fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Settings dialog (see "Settings schema" below). `fields` are the plugin's options, keys of `plugins.config[id]`; a field's `env` names the shell variable that overrides it (the kernel applies it to `k.config` and `k.env(NAME)`: the plugin reads no environment itself; `envScale` multiplies a numeric one, e.g. minutes → ms). `env` lists process variables only: names some process must find in its environment (a process plugin's cloud credentials), held under the config file's `env:` and exported to the kernel's environment. Everything is in the one config file (`harness.config.yaml`); default < file < shell. `section` puts all the plugin's options in that Config tab section (an existing one such as `Provider` or `Sandbox`, or a new name; `sectionOrder` orders plugins sharing one, lower first); without it they are in its Plugins card. `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
 | `default` | `false` = not enabled unless listed in config |
+| `network` | `"host"`: the plugin needs the machine's own network (it listens, or connects around the egress proxy). Confined plugins otherwise get an empty network namespace and reach the egress proxy only (`capabilities.net`). The multi-user gateway refuses `"host"` plugins in a profile unless they are the harness's own; `confine.require: "strict"` too. Any other value fails discovery |
+| `tenancy` | `"user"` (may run in a user's managed kernel behind the multi-user gateway) or `"operator"` (host folders, messaging, the operator's own tools: only in the operator's kernel). Unset counts as operator in a managed kernel, which does not load such a plugin; the gateway refuses it in profiles (docs/MULTIUSER.md). Any other value fails discovery |
 
 Enabling: `harness.config.yaml` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }` (shown as JSON)
 or env `HARNESS_PLUGINS=a,b`. No `enabled` list = every discovered plugin except `default:false`.
@@ -84,6 +86,8 @@ await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal
 dispatcher refuses it, logged and `denied`, unless the dispatching actor is the owning plugin itself
 (agent-loop, the scheduler and other plugins cannot run it, whatever the policies say).
 
+`envelope: {check?, pin?, validate?, timeoutMs?}` in a spec says how a mandate (SECURITY.md finding R) may cover calls of the tool, for a tool whose arguments need more than a schema. `check(envelope, args, ctx)` gets the rule's `envelope` as the user approved it, the call's arguments and `ctx = {session, tool, rule, mandate: {id, commit, approvedAt}, pinned}`, and returns `true`, `{ok: true, cost?}` (`cost`: calls it counts as, default 1), `{ok: false, reason}` or a reason string; anything else, a throw or more than 5 s means "ask". `pin(envelope, {session, mandate, commit})` runs when the user approves (`commit`: the mandate's commit rule) and its result comes back as `ctx.pinned` (e.g. the deployed commit); a throw refuses the approval. `check` and `pin` get 5 s, or `timeoutMs` (at most 30 s) when a check has to ask a VM. `validate(envelope)` returns a reason to refuse a malformed envelope when it is proposed. All three may be functions of an out-of-process plugin. A tool without `check` is covered only by a rule whose `envelope.args` schema pins its arguments.
+
 A call with `unavailable: reason` is logged and refused with `reason` as the error result, without validation, policies or running (the agent loop uses it for tools of plugins switched off for the session).
 `ctx` = `{ session, callId, signal, actor, emit({stream,text}), kernel }`. `content` is what the **model** sees (truncated at
 16 000 chars; the full text goes to a blob, referenced by `full_ref`); `data` is for the UI/audit only.
@@ -104,7 +108,13 @@ Fragments appended to the system prompt by the agent loop (and logged as a `syst
 
 ### Services — `k.services`
 `provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:
-`llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress).
+`llm` (plugins/llm), `agent` (plugins/agent-loop), `sandbox` (SANDBOX_CONTRACT.md), `egress` (plugins/sandbox-egress),
+`slots` (plugins/slots: limits on concurrent things such as running sandboxes; `SlotsService` in sdk/services.ts).
+Any service may implement an optional `busy()` → `string[]` (what it is doing now, one line each:
+agent-loop's turns, the scheduler's running jobs, sandbox-podman's commands and terminals). A
+managed kernel's `GET /managed/busy` collects them so the gateway never stops it mid-work
+(docs/MULTIUSER.md); one that throws or takes over 2 s counts as busy, so through a plugin host list
+`busy` in `serviceMethods` only when the plugin implements it.
 
 ### HTTP — `k.http`
 `route(method, path, handler, {auth})` mounts `/api/<id><path>`; `path` may contain `:params`. Handler: `(req, res, { params, query, json(), kernel })`.
@@ -139,7 +149,7 @@ Lists take globs (`"*"`, `"trainer.*"`, `"fs_*"`).
 | `fs.read` / `fs.write` | extra folders (relative to the harness root, `~` allowed) a plugin host or a confined process plugin may read / write besides its own folder and data dir (Node `--permission` / bwrap binds). Granted only once the user approves them (`plugins.approvedMounts`, Settings → Plugins → Folder access) or the operator grants them (`plugins.grants`) |
 | `llm` | `llm.complete` for out-of-process plugins |
 | `blobs` | `k.log.blobs` (in-process too), and out-of-process plugins store and read bytes in the blob store (`k.log.blobs` in a plugin host; `blobs.put`, `blobs.get`, `blobs.begin/write/commit/abort` for process plugins, PLUGIN_PROTOCOL.md) |
-| `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; `npm run bundle` lints for it) |
+| `exec` | the plugin starts processes or workers (a plugin host gets `--allow-child-process`/`--allow-worker`; its children run inside the host's bwrap sandbox, not under Node's permission model; `npm run bundle` lints for it) |
 
 Operators can extend a declaration without editing the plugin: kernel config `plugins.grants.<id>` (same shape as
 `capabilities`; lists are united). Grants are shown in the report.
@@ -167,7 +177,7 @@ refuses in-process plugins from anywhere else (SECURITY.md).
 | mode | for | isolation |
 |---|---|---|
 | `inproc` | Node plugins in trusted folders (default there) or listed | none: full kernel privileges; capability checks are accountability, not security |
-| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group: env limited to declared secrets, Node `--permission` (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers unless a member declares `exec`), HTTP via the egress proxy |
+| `host:<group>` | Node plugins elsewhere (default `host:<id>`) or listed | separate Node process per group under bwrap (its members' folders only, no network unless a member declares `net`, no nested user namespaces; `plugins.confine`), env limited to declared secrets, Node `--permission` inside (read: plugin folders, `node_modules`; write: data dirs; no child processes/workers unless a member declares `exec`), HTTP via the egress proxy |
 | `process` | `runtime: "process"` manifests (any language) | separate process: env limited to declared secrets, egress proxy; under bwrap when it works (`plugins.confine`, SECURITY.md): only its folders, data dir and declared `fs`/`mounts`, no network unless it declares `net`. Unconfined it reads anything the kernel's user can |
 
 Plugins in one host group share a process (and can reach each other): group only plugins that trust each other.
@@ -191,7 +201,7 @@ are unavailable, and `k.llm.complete(...)` replaces streaming from the `llm` ser
 The Settings dialog (web UI → ⚙ Settings) builds forms from these schemas, so a new plugin is configurable from the UI with nothing more than its manifest: in the Config tab section named by `settings.section`, else in its Plugins card. Under every field it shows where the config file holds it (`plugins.config.<id>.<key>`) and its shell variable (`env`), or "no shell variable".
 `GET /api/config` returns them (secret-typed values masked, shell overrides in `shellValues`); `PUT /api/config/plugins/:id` validates against them before writing the config file.
 
-A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?, env?, envScale?, apply?, handEdit?}` (`group`: the box it is shown in; `handEdit`: the API refuses to write it, for settings that pick programs to run):
+A field is `{key, type, label?, help?, placeholder?, default?, values?, min?, max?, item?, fields?, required?, group?, env?, envScale?, apply?, handEdit?, secretKeys?}` (`group`: the box it is shown in; `handEdit`: the API refuses to write it, for settings that pick programs to run; `secretKeys`: paths inside an object/json value that hold secrets, masked like `type: "secret"`, `*` = any one key, e.g. `["*.key"]` for a map of connections):
 
 | type | value | editor |
 |---|---|---|

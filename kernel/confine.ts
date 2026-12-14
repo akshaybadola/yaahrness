@@ -1,12 +1,17 @@
 /**
  * Filesystem and network confinement of process plugins with bubblewrap (`bwrap`, Linux only).
  *
- * A confined plugin sees a read-only system (/usr, /etc, ... and the folder its interpreter lives
- * in), its own folder and the Python SDK read-only, its data dir read-write, the folders it
+ * A confined plugin sees a read-only system (/usr, parts of /etc, ... and the folder its
+ * interpreter lives in), its own folder and the Python SDK read-only, its data dir read-write, the folders it
  * declares in `capabilities.fs.read` / `fs.write`, a private /tmp, and nothing else: $HOME, the
  * harness data dir (sessions, blobs, the API token) and other plugins' folders do not exist inside.
- * Plugins that declare no `capabilities.net` also get no network (own network namespace); those
- * that do keep the host network so they can reach the egress proxy on 127.0.0.1 (see SECURITY.md).
+ * Every confined plugin and host has its own network namespace. One that declares `capabilities.net`
+ * reaches the kernel's egress proxy through a Unix socket bound into the sandbox and a loopback
+ * forwarder inside it (kernel/netshim.ts), and nothing else: see netMode(). Only a plugin whose
+ * manifest says `"network": "host"` keeps the host network (see SECURITY.md).
+ *
+ * Plugin hosts (kernel/hosts.ts) use the same sandbox around the whole host process, decided by
+ * hostConfinement(): the strictest setting among the group's members wins.
  *
  * Kernel config `plugins.confine`:
  *   {"mode": "auto"|"bwrap"|"none", "plugins": {"<id>": "bwrap"|"none"}, "ro": ["/opt/conda"],
@@ -20,12 +25,12 @@
  * A manifest with `"confine": "required"` never starts unconfined, whatever the config says.
  *
  * `plugins.confine.require` ("off" | "process" | "strict"; default "off") refuses unconfined set-ups:
- *   process  every process plugin runs under bwrap ("auto" acts as "bwrap"; "none", global or per
- *            plugin, is refused)
- *   strict   process, and only the harness's own plugins (<root>/plugins) run in-process, no plugin
- *            host has `capabilities.exec`, `plugins.trusted` is exactly the harness's plugins folder,
- *            `capabilities.undeclared` is "deny", `capabilities.mode` "enforce", and
- *            `plugins.hostPermissions` is not false
+ *   process  every process plugin and plugin host runs under bwrap ("auto" acts as "bwrap"; "none",
+ *            global or per plugin, is refused)
+ *   strict   process, and only the harness's own plugins (<root>/plugins) run in-process, bwrap
+ *            can forbid nested user namespaces (--disable-userns), `plugins.trusted` is exactly
+ *            the harness's plugins folder, `capabilities.undeclared` is "deny",
+ *            `capabilities.mode` "enforce", and `plugins.hostPermissions` is not false
  * Kernel-wide violations stop the start (requireViolations, from loadPlugins before any setup);
  * a plugin that breaks the rule fails to load (pluginViolation), the others start.
  * A manifest can mount folders named in its own config (`"mounts": {"ro": ["config:roots"]}`):
@@ -51,6 +56,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { declared } from './caps.ts'
 import type { CapManifest } from './caps.ts'
 import { refusedFolder } from '../sdk/roots.ts'
+import { SHIM_PORT, SHIM_SOCKET } from './netshim.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type RequireLevel = 'off' | 'process' | 'strict'
@@ -101,8 +107,16 @@ export interface ConfineKernel {
   home: string
   config: { plugins?: PluginsConfig }
   caps: { undeclared: string; mode: string }
-  confineProbe?: Promise<{ ok: boolean; why?: string }>
+  confineProbe?: Promise<ProbeResult>
   interpreterProbes?: Map<string, Promise<RunResult>>
+  netproxy?: { socket: string } | null
+}
+
+/** What probe() found: bwrap works (`ok`) and whether it can also forbid nested user namespaces. */
+export interface ProbeResult {
+  ok: boolean
+  why?: string | undefined
+  userns?: boolean
 }
 
 interface RunResult {
@@ -112,7 +126,37 @@ interface RunResult {
 }
 
 /** System folders bound read-only when they exist (merged-/usr symlinks are bound as they are). */
-const SYSTEM_RO = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/etc', '/nix/store']
+const SYSTEM_RO = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/nix/store']
+
+/**
+ * The parts of /etc a confined process gets (read-only, each only if it exists): the dynamic
+ * loader cache, certificates and TLS policy, name resolution, users and groups, time zone and the
+ * links Debian-style systems keep their commands behind. Not /etc as a whole: no ssh, sudoers,
+ * shadow, fstab or other software's configuration. More with `plugins.confine.ro`.
+ */
+const ETC_RO = [
+  '/etc/ld.so.cache',
+  '/etc/ld.so.conf',
+  '/etc/ld.so.conf.d',
+  '/etc/ssl',
+  '/etc/ca-certificates',
+  '/etc/pki',
+  '/etc/crypto-policies',
+  '/etc/resolv.conf',
+  '/etc/hosts',
+  '/etc/host.conf',
+  '/etc/nsswitch.conf',
+  '/etc/gai.conf',
+  '/etc/services',
+  '/etc/protocols',
+  '/etc/passwd',
+  '/etc/group',
+  '/etc/localtime',
+  '/etc/timezone',
+  '/etc/alternatives',
+  '/etc/os-release',
+  '/etc/mime.types',
+]
 
 /** Values of `plugins.confine.mode` and per-plugin overrides. */
 const MODES = new Set(['auto', 'bwrap', 'none'])
@@ -189,7 +233,9 @@ export function requireViolations(kernel: ConfineKernel): string[] {
 
 /**
  * Why one plugin may not load under `plugins.confine.require: "strict"` (null: it may). Process
- * plugins are checked when they start (confinement()).
+ * plugins and plugin hosts are checked when they start (confinement(), hostConfinement()): they
+ * must run under bwrap, a host's child processes (`capabilities.exec`) included, and bwrap must be
+ * able to forbid nested user namespaces.
  */
 export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): string | null {
   if (requireLevel(kernel) !== 'strict') {
@@ -199,8 +245,8 @@ export function pluginViolation(kernel: ConfineKernel, m: ConfineManifest): stri
   if (m.mode === 'inproc' && !isOwnPlugin(kernel, m)) {
     return `runs in-process but is not one of the harness's own plugins (${ownPluginDir(kernel)}) ${at}`
   }
-  if (m.mode?.startsWith('host:') && declared(m, 'exec') === true) {
-    return `has capabilities.exec in a plugin host: its child processes escape Node's permission model ${at}`
+  if (m.network === 'host' && !isOwnPlugin(kernel, m)) {
+    return `needs the host network ("network": "host") but is not one of the harness's own plugins ${at}`
   }
   return null
 }
@@ -246,8 +292,45 @@ export function commandRoots(cmd: string, cwd: string): string[] {
   return [...out]
 }
 
+/** How a confined plugin or host reaches the network: not at all, only the egress proxy, or the host's. */
+export type NetMode = 'none' | 'proxy' | 'host'
+
+/**
+ * The network a confined plugin (or a host and its members) gets. A plugin without
+ * `capabilities.net` has none; one that declares it goes through the egress proxy; one whose
+ * manifest says `"network": "host"` keeps the host's network (it listens or connects on its own),
+ * and so does any plugin when the kernel has no proxy socket.
+ *
+ * Example:
+ *   netMode(kernel, [manifest])   // 'proxy'
+ */
+export function netMode(kernel: Pick<ConfineKernel, 'netproxy'>, list: ConfineManifest[]): NetMode {
+  if (!list.some((m) => ((d) => Array.isArray(d) && d.length > 0)(declared(m, 'net')))) {
+    return list.some((m) => m.network === 'host') ? 'host' : 'none'
+  }
+  if (list.some((m) => m.network === 'host') || !kernel.netproxy?.socket) {
+    return 'host'
+  }
+  return 'proxy'
+}
+
 /**
  * The bwrap command line for one confined process.
+ *
+ * Besides its own namespaces the process gets: no capabilities, a new session, a private /tmp and
+ * /run, the host name "plugin", and (`userns`, default true) no way to create nested user
+ * namespaces (`--unshare-user --disable-userns`, bwrap 0.8 or newer: a common first step of
+ * kernel exploits). `confinement()` reports whether this machine supports it. The environment
+ * is whatever the caller passes to spawn (kernel/sandboxenv.ts); it is not cleared here because
+ * secrets must not travel as `--setenv` arguments (visible in /proc/<pid>/cmdline).
+ *
+ * `net` shares the host network. `proxy` instead gives the sandbox its own (empty) network and
+ * binds the proxy's Unix socket at /run/netproxy.sock; a process plugin's command is wrapped in
+ * `node netshim.ts`, which listens on 127.0.0.1:3128 inside and forwards to it (a host starts the
+ * forwarder itself, `shim` left out).
+ *
+ * Example:
+ *   bwrapCommand({ cmd: 'python3', args: ['p.py'], cwd: dir, ro: [dir], rw: [data], userns: false })
  */
 export function bwrapCommand({
   cmd,
@@ -256,6 +339,8 @@ export function bwrapCommand({
   ro = [],
   rw = [],
   net = false,
+  proxy,
+  userns = true,
   home,
   bin = 'bwrap',
 }: {
@@ -265,32 +350,58 @@ export function bwrapCommand({
   ro?: string[]
   rw?: string[]
   net?: boolean
+  proxy?: { socket: string; shim?: { node: string; script: string } } | undefined
+  userns?: boolean
   home?: string | undefined
   bin?: string
 }): { cmd: string; args: string[] } {
   const a = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL']
+  if (userns) {
+    a.push('--unshare-user', '--disable-userns')
+  }
+  a.push('--hostname', 'plugin')
   if (net) {
     a.push('--share-net')
   }
-  for (const p of SYSTEM_RO) {
+  for (const p of [...SYSTEM_RO, ...ETC_RO]) {
     a.push('--ro-bind-try', p, p)
   }
-  a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
+  a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/run')
   // /etc/resolv.conf is often a symlink into /run; bind what it points to so DNS works with net
   if (net) {
     a.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve')
   }
-  for (const p of uniq(ro)) {
+  const shim = proxy?.shim
+  const more = shim ? [path.dirname(shim.script), ...commandRoots(shim.node, cwd)] : []
+  for (const p of uniq([...ro, ...more])) {
     a.push('--ro-bind', p, p)
   }
   for (const p of uniq(rw)) {
     a.push('--bind', p, p)
   }
+  if (proxy) {
+    a.push('--bind', proxy.socket, SHIM_SOCKET)
+  }
   const h = home || rw[0]
   if (h) {
     a.push('--setenv', 'HOME', h)
   }
-  a.push('--chdir', cwd, '--', cmd, ...args)
+  if (proxy && shim) {
+    a.push(
+      '--chdir',
+      cwd,
+      '--',
+      shim.node,
+      shim.script,
+      SHIM_SOCKET,
+      String(SHIM_PORT),
+      '--',
+      cmd,
+      ...args,
+    )
+  } else {
+    a.push('--chdir', cwd, '--', cmd, ...args)
+  }
   return { cmd: bin, args: a }
 }
 
@@ -302,8 +413,11 @@ function uniq(list: string[]): string[] {
 /**
  * Does bwrap confine processes on this machine? Runs once per kernel: spawns `sh` in a sandbox
  * built like a plugin's and checks that a canary file in the harness data dir is not visible.
+ * Then the same with the nested-user-namespace ban (`--disable-userns`): `userns` is true when
+ * that works and a process inside cannot create a user namespace of its own; false (with the reason
+ * in `why`) when only the weaker sandbox works (bwrap older than 0.8, or a policy that refuses it).
  */
-export function probe(kernel: ConfineKernel): Promise<{ ok: boolean; why?: string }> {
+export function probe(kernel: ConfineKernel): Promise<ProbeResult> {
   if (kernel.confineProbe) {
     return kernel.confineProbe
   }
@@ -324,30 +438,64 @@ export function probe(kernel: ConfineKernel): Promise<{ ok: boolean; why?: strin
     fs.writeFileSync(canary, 'if you can read this, confinement is broken\n', { mode: 0o600 })
     const work = fs.mkdtempSync(path.join(kernel.home, '.confine-probe-'))
     try {
-      const { cmd, args } = bwrapCommand({
-        cmd: '/bin/sh',
-        args: ['-c', 'if [ -e "$1" ]; then echo VISIBLE; else echo HIDDEN; fi', 'sh', canary],
-        cwd: work,
-        rw: [work],
-        bin,
-      })
-      const out = await run(cmd, args)
-      if (out.code !== 0) {
-        return {
-          ok: false,
-          why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || String(out.code)}`,
-        }
+      const strong = await probeOnce({ bin, canary, work, userns: true })
+      if (strong.ok) {
+        return { ok: true, userns: true }
       }
-      if (out.out.trim() !== 'HIDDEN') {
-        return { ok: false, why: 'probe: a file outside the sandbox was visible inside it' }
+      const weak = await probeOnce({ bin, canary, work, userns: false })
+      if (weak.ok) {
+        return { ok: true, userns: false, why: `no ban on nested user namespaces: ${strong.why}` }
       }
-      return { ok: true }
+      return { ok: false, why: weak.why }
     } finally {
       fs.rmSync(work, { recursive: true, force: true })
       fs.rmSync(canary, { force: true })
     }
   })()
   return kernel.confineProbe
+}
+
+/**
+ * One probe sandbox: is the canary hidden and (with `userns`) is a nested user namespace refused?
+ * Without `unshare` inside the sandbox the second check is skipped (bwrap's own exit code decides).
+ */
+async function probeOnce({
+  bin,
+  canary,
+  work,
+  userns,
+}: {
+  bin: string
+  canary: string
+  work: string
+  userns: boolean
+}): Promise<{ ok: boolean; why?: string }> {
+  const script =
+    'if [ -e "$1" ]; then echo VISIBLE; else echo HIDDEN; fi; ' +
+    'if command -v unshare >/dev/null && unshare -U true 2>/dev/null; then echo USERNS_OPEN; fi'
+  const { cmd, args } = bwrapCommand({
+    cmd: '/bin/sh',
+    args: ['-c', script, 'sh', canary],
+    cwd: work,
+    rw: [work],
+    userns,
+    bin,
+  })
+  const out = await run(cmd, args)
+  if (out.code !== 0) {
+    return {
+      ok: false,
+      why: `bwrap failed: ${out.err.trim().split('\n').at(-1) || String(out.code)}`,
+    }
+  }
+  const seen = out.out.trim().split('\n')
+  if (seen[0] !== 'HIDDEN') {
+    return { ok: false, why: 'probe: a file outside the sandbox was visible inside it' }
+  }
+  if (userns && seen.includes('USERNS_OPEN')) {
+    return { ok: false, why: 'probe: a process inside could still create a user namespace' }
+  }
+  return { ok: true }
 }
 
 /**
@@ -373,6 +521,13 @@ function run(
   })
 }
 
+/** How one process or plugin host runs: under bwrap (`userns`: nested user namespaces banned) or not. */
+export interface Confinement {
+  mode: 'bwrap' | 'none'
+  why?: string | undefined
+  userns?: boolean
+}
+
 /**
  * Decide how one process plugin runs.
  *
@@ -381,10 +536,41 @@ function run(
 export async function confinement(
   kernel: ConfineKernel,
   manifest: ConfineManifest,
-): Promise<{ mode: 'bwrap' | 'none'; why?: string }> {
+): Promise<Confinement> {
   const cfg = kernel.config.plugins?.confine || {}
-  const required = manifest.confine === 'required'
-  let mode = cfg.plugins?.[manifest.id] || cfg.mode || 'auto'
+  return decide(kernel, {
+    mode: cfg.plugins?.[manifest.id] || cfg.mode || 'auto',
+    required: manifest.confine === 'required',
+  })
+}
+
+/**
+ * Decide how one plugin host runs. A host is as strict as its strictest member: any member with
+ * `"confine": "required"` or a per-plugin "bwrap" makes the group require bwrap, and the group runs
+ * unconfined only when the global mode says "none" and no member asks for more.
+ *
+ * @throws {Error} when confinement is required (manifest, config) but bwrap does not work
+ */
+export async function hostConfinement(
+  kernel: ConfineKernel,
+  manifests: ConfineManifest[],
+): Promise<Confinement> {
+  const cfg = kernel.config.plugins?.confine || {}
+  const modes = manifests.map((m) => cfg.plugins?.[m.id] || cfg.mode || 'auto')
+  const mode = modes.includes('bwrap')
+    ? 'bwrap'
+    : modes.every((x) => x === 'none') && modes.length
+      ? 'none'
+      : 'auto'
+  return decide(kernel, { mode, required: manifests.some((m) => m.confine === 'required') })
+}
+
+/** The decision itself, for one process plugin or host (see confinement, hostConfinement). */
+async function decide(
+  kernel: ConfineKernel,
+  { mode: wanted, required }: { mode: string; required: boolean },
+): Promise<Confinement> {
+  let mode = wanted
   if (!MODES.has(mode)) {
     throw new Error(`plugins.confine: "${mode}" is not one of auto, bwrap, none`)
   }
@@ -407,7 +593,12 @@ export async function confinement(
   }
   const p = await probe(kernel)
   if (p.ok) {
-    return { mode: 'bwrap' }
+    if (level === 'strict' && !p.userns) {
+      throw new Error(
+        `bwrap cannot forbid nested user namespaces (--disable-userns) and plugins.confine.require is "strict": ${p.why}`,
+      )
+    }
+    return p.userns ? { mode: 'bwrap', userns: true } : { mode: 'bwrap', userns: false, why: p.why }
   }
   const pwhy = p.why ?? 'unknown'
   if (required || mode === 'bwrap') {

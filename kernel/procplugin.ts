@@ -22,10 +22,15 @@ import {
   refusedMount,
   interpreterMounts,
   commandRoots,
+  netMode,
 } from './confine.ts'
+import { SHIM_PORT } from './netshim.ts'
 
 /** The Python SDK shipped with the kernel (put on PYTHONPATH of every process plugin). */
 const PY_SDK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdk', 'python')
+
+/** The forwarder that wraps a process plugin in its own network namespace. */
+const SHIM = fileURLToPath(new URL('./netshim.ts', import.meta.url))
 
 /** Version of the stdio protocol, sent to plugins in `initialize`. */
 export const PROTOCOL = 2
@@ -49,13 +54,21 @@ export async function startProcessPlugin({
   config: Record<string, unknown>
 }): Promise<void> {
   const [cmd, ...args] = manifest.command
-  const env = pluginEnv(kernel, manifest, {
-    PYTHONUNBUFFERED: '1',
-    PYTHONPATH: PY_SDK,
-    HARNESS_PLUGIN_ID: manifest.id,
-  })
-  const log = kernel.logger.scope(manifest.id)
   const conf = await confinement(kernel, manifest)
+  // confined and declaring net: its own network namespace, the egress proxy only (netMode)
+  const net = conf.mode === 'bwrap' ? netMode(kernel, [manifest]) : 'host'
+  const viaProxy = net === 'proxy'
+  const env = pluginEnv(
+    kernel,
+    manifest,
+    {
+      PYTHONUNBUFFERED: '1',
+      PYTHONPATH: PY_SDK,
+      HARNESS_PLUGIN_ID: manifest.id,
+    },
+    viaProxy ? SHIM_PORT : undefined,
+  )
+  const log = kernel.logger.scope(manifest.id)
   let argv = [cmd, args]
   if (conf.mode === 'bwrap') {
     const interpreter = await interpreterMounts(kernel, manifest, {
@@ -87,7 +100,12 @@ export async function startProcessPlugin({
       args,
       cwd: manifest.dir,
       ...m,
+      net: net === 'host',
+      proxy: viaProxy
+        ? { socket: kernel.netproxy.socket, shim: { node: process.execPath, script: SHIM } }
+        : undefined,
       home: k.dataDir,
+      userns: conf.userns !== false,
       bin: bwrapBin(kernel),
     })
     argv = [b.cmd, b.args]
@@ -95,7 +113,9 @@ export async function startProcessPlugin({
       mode: 'bwrap',
       ro: m.ro,
       rw: m.rw,
-      net: m.net,
+      net: net === 'host',
+      network: net,
+      userns: conf.userns !== false,
       pending: m.pending,
       mounts: m.list,
       interpreter: interpreter && {
@@ -105,6 +125,9 @@ export async function startProcessPlugin({
         refused: interpreter.refused,
         ...(interpreter.error ? { error: interpreter.error } : {}),
       },
+    }
+    if (conf.userns === false) {
+      log.warn(`bwrap runs without the ban on nested user namespaces: ${conf.why}`)
     }
     for (const r of m.pending) {
       log.warn(`not mounted until approved in Settings: ${r.path} (${r.mode}, from ${r.source})`)
@@ -220,7 +243,23 @@ export async function startProcessPlugin({
   })
 
   for (const t of init?.tools || []) {
+    // `envelope: {check, pin, validate}` (booleans): how a mandate may cover this tool; each is
+    // answered by the plugin as an `envelope.<name>` request (same arguments as k.tools.register)
+    const hooks = (['check', 'pin', 'validate'] as const).filter((h) => t.envelope?.[h] === true)
+    const envelope = Object.fromEntries(
+      hooks.map((h) => [
+        h,
+        /** Ask the plugin process; the kernel applies its own deadline and fails closed. */
+        (envelope: unknown, a: unknown, ctx: unknown) =>
+          peer.call('envelope.' + h, {
+            tool: t.name,
+            envelope,
+            ...(h === 'validate' ? {} : h === 'pin' ? { ctx: a } : { args: a, ctx }),
+          }),
+      ]),
+    )
     k.tools.register({
+      ...(hooks.length ? { envelope: { ...envelope, timeoutMs: t.envelope.timeoutMs } } : {}),
       name: t.name,
       description: t.description || '',
       parameters: t.parameters || { type: 'object', properties: {} },

@@ -1,6 +1,7 @@
 {
   "id": "sandbox-podman",
   "version": "1.1.0",
+  "tenancy": "user",
   "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
   "runtime": "node",
   "entry": "index.ts",
@@ -35,7 +36,8 @@
     }
   },
   "optional": {
-    "egress": "^1.0.0"
+    "egress": "^1.0.0",
+    "slots": "^1.0.0"
   },
   "settings": {
     "section": "Sandbox",
@@ -277,7 +279,7 @@
         "group": "Network",
         "default": "pasta",
         "type": "string",
-        "help": "podman --network for containers with egress; the firewall then allows only the proxy.",
+        "help": "podman --network for containers with egress (pasta or slirp4netns[:options]); the firewall then allows only the proxy. With the proxy on loopback, pasta gets --map-guest-addr none --map-host-loopback 169.254.1.2 (pasta >= 2024_08_14) and slirp4netns allow_host_loopback=true (10.0.2.2); the firewall allows only that address and the proxy port.",
         "placeholder": "pasta",
         "env": "SANDBOX_EGRESS_NETWORK",
         "label": "Podman network with egress",
@@ -383,6 +385,16 @@
         "label": "tmpfs"
       },
       {
+        "key": "tenant",
+        "group": "Podman",
+        "handEdit": true,
+        "type": "string",
+        "label": "User label (multi-user)",
+        "apply": "sandbox",
+        "help": "Set by the multi-user gateway's generated config: containers get the label chatsbx.user=<name> (lower-case letters, digits, - and _), so the operator can list one user's containers. Empty: no label.",
+        "placeholder": "alice"
+      },
+      {
         "key": "runArgs",
         "group": "Podman",
         "handEdit": true,
@@ -462,6 +474,9 @@
     "events": {
       "user": [
         "sandbox-podman.mounts"
+      ],
+      "append": [
+        "sandbox-podman.busy"
       ]
     },
     "sessions": [
@@ -471,6 +486,10 @@
     "http": {
       "routes": true
     },
-    "context": true
+    "context": true,
+    "contribute": [
+      "ui.renderer"
+    ],
+    "assets": true
   }
 }

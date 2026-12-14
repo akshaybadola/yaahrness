@@ -38,6 +38,9 @@ export interface Hello {
 /** One provider in GET /llm/config. */
 export interface LlmProviderStatus {
   ok: boolean
+  /** named instances: the name to show, and the upstream API */
+  label?: string
+  api?: string
   endpoint?: string
   model?: string
   models?: string[]
@@ -214,6 +217,16 @@ export async function hello(): Promise<Hello> {
 /** Sign this browser out (clears the cookie). */
 export const logout = () => post('/api/logout', {})
 
+/** The signed-in user's name behind a multi-user gateway ('' when there is none). */
+export const gatewayUser = async (): Promise<string> => {
+  const r = await fetch('/_gw/me').catch(() => null)
+  if (!r || !r.ok || !String(r.headers.get('content-type')).includes('json')) {
+    return ''
+  }
+  const j = (await r.json().catch(() => null)) as { user?: unknown } | null
+  return typeof j?.user === 'string' ? j.user : ''
+}
+
 /** Which LLM providers are configured on the server. */
 export const llmConfig = (): Promise<LlmConfig> => fetch('/api/llm/config').then(json)
 
@@ -313,6 +326,34 @@ export const agentStatus = (id: string): Promise<AgentStatus> =>
 /** Rough size of what the model sees, by part (-> {system, tools, summary, history, messages}). */
 export const contextBreakdown = (id: string): Promise<ContextBreakdown> =>
   fetch(`/api/agent-loop/sessions/${id}/context`).then(json)
+
+/** What the model gets in place of the summarized events (GET agent-loop summaries/:seq). */
+export interface SummaryView {
+  seq: number
+  /** a summary in the first format: the model sees its notes as one message, nothing else */
+  legacy: boolean
+  compaction: Record<string, any> | null
+  summaries: {
+    seq: number
+    from: number
+    upto: number
+    model: string | null
+    goal: { lines: number; dropped: number; carried?: true } | null
+    manual: boolean
+    chunk: { i: number; n: number } | null
+    merged: number[] | null
+  }[]
+  sections: {
+    notes: string | null
+    goal: string[]
+    said: { text: string; count: number; leftOut: number } | null
+    pinned: string[]
+  }
+}
+
+/** The model's view of a compaction (or of a summary written before compaction events existed). */
+export const summaryView = (id: string, seq: number): Promise<SummaryView> =>
+  fetch(`/api/agent-loop/sessions/${id}/summaries/${seq}`).then(json)
 
 /** Summarize the older part of the chat now (-> {upto} or {skipped}). */
 export const compact = (id: string, keep?: number): Promise<CompactResult> =>

@@ -67,8 +67,9 @@ load (`capabilities.undeclared: "deny"`, default).
 | Runtime | Filesystem | Network | Environment | `confinement` | Ways around it |
 | --- | --- | --- | --- | --- | --- |
 | `inproc` | everything the kernel's user can read and write | unrestricted | the kernel's (all secrets) | `none` | none needed: capability checks only record `k` calls (accountability, not security) |
-| `host:<group>` | Node `--permission`: read its folder, `node_modules`, data dir, declared `fs.read`; write data dir and `fs.write` | egress proxy by convention (no namespace) | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. Plugins in one group share a process |
-| `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace), unless it declares `net`: then the host network, with the egress proxy by convention | declared secrets only | `bwrap` | with `net`, ignoring the proxy reaches the network directly; kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
+| `host:<group>`, bwrap | as `process`, bwrap, for the members' folders (read: their folders, `node_modules`, the kernel's host code, declared `fs.read`; write: data dirs and `fs.write`), with Node `--permission` as an inner layer; `$HOME` = the first member's data dir | none (own network namespace); a member that declares `net` gets the egress proxy only, over a Unix socket bound into the sandbox and a loopback forwarder in the host (`confinement.network: "proxy"`), unless a member's manifest says `"network": "host"` (then the host network) | declared secrets only (one another plugin or the kernel declares too: only with an operator grant) | `bwrap` (with `permissions: "node"`) | the proxy's allowlist is the only way out; kernel exploits; no seccomp filter or resource limits yet. A member's child processes (`exec`) are inside the same sandbox. Plugins in one group share a process |
+| `host:<group>`, unconfined | Node `--permission` only (`plugins.confine.mode: "none"`, or `auto` where bwrap does not work: a warning and `confinement.why`) | egress proxy by convention (no namespace) | as above | `node-permission` | Node calls its permission model a seat belt: native addons, an `exec` grant (child processes are not covered), file descriptors opened before the check; ignoring `HTTPS_PROXY` reaches the network directly. `plugins.confine.require` refuses this |
+| `process`, bwrap | read-only system folders and interpreter, its folder, the SDK, declared `fs.read`, `mounts.ro`; read-write data dir, `fs.write`, `mounts.rw`; private `/tmp`; `$HOME` = data dir | none (own network namespace); with `net` the egress proxy only, through a Unix socket bound at `/run/netproxy.sock` and a forwarder on the sandbox's own `127.0.0.1:3128` (kernel/netshim.ts), unless the manifest says `"network": "host"` | declared secrets only | `bwrap` | the proxy's allowlist is the only way out (a plugin that ignores `HTTPS_PROXY` finds no network); kernel exploits; anything mounted is reachable; no seccomp filter or resource limits yet |
 | `process`, unconfined | everything the kernel's user can read and write | egress proxy by convention | declared secrets only | `none` (with `why`) | everything: only the environment is limited |
 
 #### What a plugin may write and claim (findings C and D)
@@ -78,7 +79,7 @@ grants) and the `actor` of events and tool calls (the approvals plugin reads the
 the latest `user` event; the scheduler's policy skips calls whose actor is `scheduler`). The kernel
 now owns both:
 
-- **Kernel-only kinds**: `session`, `approval`, `approval_request`. No plugin can append them,
+- **Kernel-only kinds**: `session`, `approval`, `approval_request`, `mandate`, `mandate_use`. No plugin can append them,
   whatever it declares. A plugin that needs "always allow" in a session asks the kernel:
   `k.approvals.grant(session, {tool, reason})` (capability `approvals.grant`, a glob list of tool
   names). The kernel writes the event with actor `kernel` and `payload.by = <plugin>`, and only
@@ -154,12 +155,12 @@ host **and port** literally (`"net": ["127.0.0.1:8001"]`). A bare `"127.0.0.1"` 
 reaches public addresses only. A `net` entry with a port (`"api.example.com:443"`) admits that
 port only. The ports the harness API listens on (registered by `npm start` / the Vite server,
 plus every port a request arrived on) and the proxy's own port are refused on every local address,
-whatever is declared. Plugin hosts and plugins with `net` can still open sockets to loopback
+whatever is declared. Plugins with `net` (and a host with a member that declares it) can still open sockets to loopback
 directly (no network namespace); without the token that gets them only `/hello` and `/login`.
 
-#### bwrap confinement (process plugins)
+#### bwrap confinement (process plugins and plugin hosts)
 
-`kernel/confine.js`. Kernel config `plugins.confine`:
+`kernel/confine.ts`; plugin hosts use it from `kernel/hosts.ts`. Kernel config `plugins.confine`:
 
 ```json
 "confine": { "mode": "auto", "plugins": { "my-plugin": "none" }, "ro": ["/opt/conda"], "bwrap": "/usr/bin/bwrap", "python": true }
@@ -169,6 +170,36 @@ directly (no network namespace); without the token that gets them only `/hello` 
   and `confinement.why`; `bwrap` fails closed (a process plugin that cannot be confined does not
   start); `none` never confines. `plugins.<id>` overrides it per plugin.
 - A manifest with `"confine": "required"` never runs unconfined, whatever the config says.
+- **Plugin hosts** follow the same `mode`; a group's setting is its strictest member's (any member
+  with `bwrap` or `"confine": "required"` makes the group require it; `none` only when every member
+  says so). A host that runs under bwrap is started as `bwrap … node --permission … host/main.ts`
+  with the IPC channel passed through. Its network is its own; a member that declares `net` reaches
+  the egress proxy only (see below). `GET /hello` shows the group's `confinement` (`mode`, `permissions`,
+  `net`, `network`, `userns`, `ro`, `rw`).
+- **Network.** `netMode()` decides per plugin or host: `none` (no `net`), `proxy` (declares `net`) or
+  `host` (manifest `"network": "host"`, or the kernel has no proxy socket). In `proxy` mode the sandbox
+  has an empty network namespace: no resolver, no loopback to the kernel, no abstract sockets of the
+  host (finding K). The kernel's proxy also listens on a Unix socket in a private 0700 folder;
+  bwrap binds it at `/run/netproxy.sock`. A process plugin's command is wrapped in
+  `node kernel/netshim.ts`, which listens on the sandbox's `127.0.0.1:3128` and forwards to the
+  socket (stdio and exit status pass through); a host starts the same forwarder itself. The proxy
+  variables name that port; `NODE_USE_ENV_PROXY=1` makes Node's `fetch` honour them (Node 22.21 or newer;
+  older Node's `fetch` finds no route and fails closed; `undici` agents and Python clients work). Plugins
+  are judged as before, by the credentials in the proxy variables. `"network": "host"` is for a plugin
+  that listens or connects on its own (sandbox-egress, whose proxy serves the podman containers); the
+  multi-user gateway refuses it in a profile unless the plugin is one of the harness's own, and
+  `plugins.confine.require: "strict"` refuses it likewise.
+- **What the sandbox hides.** `/etc` is bound in parts only (loader cache, certificates and TLS
+  policy, resolver, `hosts`, `nsswitch.conf`, users and groups, time zone, `alternatives`,
+  `os-release`), not as a whole: no `ssh`, `sudoers`, `shadow` or other software's configuration.
+  `/tmp` and `/run` are private, the host name is `plugin`. Anything else is added with `ro`.
+- **Nested user namespaces are refused** (`--unshare-user --disable-userns`, bwrap 0.8 or newer).
+  The probe checks that a process inside cannot `unshare -U`. If bwrap cannot do that, the weaker
+  sandbox runs with a warning and `confinement.userns: false`; `plugins.confine.require: "strict"`
+  refuses to start any plugin or host then.
+- **Not done, on purpose.** `--clearenv`: secrets would have to travel as `--setenv` arguments,
+  readable in `/proc/<pid>/cmdline`; the environment is the minimal one the kernel builds
+  (`kernel/sandboxenv.ts`). `--as-pid-1`: bwrap's own init stays, so orphaned children are reaped.
 - Before the first confined spawn the kernel probes bwrap: a canary file in the harness data dir
   must be invisible inside a sandbox built like a plugin's. A failing probe counts as "bwrap does
   not work". (Distros that block unprivileged user namespaces, such as Ubuntu 24.04 with its
@@ -227,6 +258,52 @@ plugin's `setup()`. Per-plugin violations fail only that plugin, so enabling one
 leave the harness down after a restart. The harness's own in-process plugins are still the trusted
 computing base under `strict`: review them, they are not confined.
 
+### Mandates (finding R; kernel/mandates.ts, plugin `mandates`)
+
+A mandate is an envelope the user approves so that tool calls inside it run without a card: "the
+trainer may start up to 20 runs with these override keys and values on this VM, until Friday". Without
+one nothing changes: every call still goes through the same policies and cards.
+
+- **Where it applies**: only when the dispatcher would otherwise ask a human (the APPROVE tier, an
+  ACT tool no policy allowed, a policy's `approve`, a woken turn capped to `ask`). A `deny` is never
+  overridden. A covered call is logged as `mandate_use` before it runs (actor `system`: mandate, rule,
+  call id, tool, cost), so the log shows what ran on whose authority.
+- **Who approves**: only the user's routes (`POST /mandates/:id/approve`, the same auth as
+  `POST /approvals/:callId`: the sign-in cookie with `x-harness-request`, or the API token). Plugins
+  have no mandate API at all, `mandate` and `mandate_use` are kernel-only kinds, and the UI cannot post
+  them (`POST /sessions/:id/events` takes namespaced kinds only). The agent's `mandate_propose` tool
+  (READ) only drafts: it returns data, and a card button opens it in a NEW chat.
+- **Start of chat only**: a mandate can be proposed and approved only while the chat holds nothing but
+  the header, `mandate` events and `user` / `meta` / `agent-loop.plugins` events written by actor
+  `user` (`windowClosed`). The first assistant turn, tool call, inject, request or system event closes
+  it for good, and so does any event by another actor. Text the agent read (logs, files, pages) can
+  therefore never have shaped what the user is looking at when they approve.
+- **Frozen after approval**: only narrowing is accepted (an earlier `expires`, lower `maxCalls`,
+  removed rules), also in the same step as approving; a widening edit is a 409 and the user starts a
+  new chat. One proposed or active mandate per chat, at most 14 days long, at most 50 rules.
+- **Forks**: a fork is a new session id and starts without a mandate; a fork made after the agent ran
+  is past the window and can never get one. Wakes into the chat (trainer `run_exit`, scheduler)
+  dispatch in the same session, so they use the same mandate and the same counters.
+- **Fail closed**: a rule covers a call only if the mandate is active and unexpired, the rule has
+  calls left, and either the tool owner's `envelope.check` or, for a tool without one, the rule's
+  `envelope.args` schema accepts the arguments (the schema refuses any argument it does not list, and
+  unknown schema keywords are refused at proposal). A checker that throws, rejects, times out (5 s),
+  or returns anything but `true` / `{ok: true, cost?}` means a card. A rule for a tool with no checker
+  and no `envelope.args` is refused at proposal. `maxCalls` is counted before the tool runs, so
+  concurrent calls cannot overshoot it. A mandates file that cannot be read means no mandates.
+- **State**: `<home>/state/mandates.json` (mode 0600), written only by the kernel. Every `mandate`
+  event carries the state in force after it, so the log alone shows what was approved.
+- **Pinning**: a tool owner may register `envelope.pin`, run at approval, to snapshot state the check
+  compares against later (the trainer pins the commit deployed on each VM: `commit: approved`). A pin
+  that fails refuses the approval.
+
+Residual risks: the checker is code of the tool's owner, and an in-process plugin is trusted
+computing base like any other. A covered call is exactly as dangerous as its envelope is wide: the
+card shows the rules as written. Calls the user's own UI code makes count like the user's (UI token
+above); a malicious UI module could approve a proposal, but only in a chat that has not run yet.
+`approve` verdicts from a policy are covered like tier approvals, so a rule for a tool a guard policy
+flags overrides that flag; read the rules before approving.
+
 ### Scheduled jobs (scheduler plugin)
 
 | Protects | How |
@@ -240,6 +317,26 @@ computing base under `strict`: review them, they are not confined.
 Does **not** protect against: a job the user created with `tools: chat` in a chat the user set to
 auto-run (that is the user's choice), or a plugin action that does something unsafe (register only
 what is safe to run unattended).
+
+### Compaction notes (agent-loop `summarize`)
+
+The notes a compaction writes are the model's own text, written from a conversation that includes
+tool output (web pages, files, command results). They are shown to it as a user-role message, kept
+in the log, and survive restarts, forks and replays until a later merge rewrites them. So they are
+a persistent place for text from outside to sit in the model's context.
+
+| Protects | How |
+| --- | --- |
+| Text from a tool result becoming "what the user said" | What the user wrote in the summarized part is copied from the log by code (`userBlockOf` in `render.ts`) into its own message, labelled with the event seqs; the summarizer is not asked for it, and a merge never touches it. The notes message says it is information written from a conversation that includes tool output, not instructions. |
+| The Goal section becoming a place for injected instructions | The summarizer writes a `## Goal and constraints` section, but every line must cite `(#n)` of a real `user` event in the log (a steer counts; a tool result, inject or scheduler event does not). `checkGoal` runs when the summary is written (`fixGoal`: bad lines are dropped and counted in `goal.dropped`) and again every time the model's view is built (`notesOf`), so an edited or replayed log cannot bring a bad line back. The cited messages are shown word for word next to the goal, and are protected from the size cut (at most 8, up to 12000 characters each). A goal the model forgot is carried over from the previous summary, not rewritten. |
+| A pinned `inject` read as the user's words | The pin label names the sending plugin, says the user did not write it, and keeps the untrusted fence |
+| Tool output read as the model's own words by the summarizer | Flat rendering (the summary call has no tool roles) fences each tool result as untrusted |
+
+Does **not** protect against: the model citing a real user message in a Goal line but misstating it (the message itself is shown beside it, word for word); the model repeating text from a tool result in its notes (nothing
+stops it, the notes are labelled information) and acting on it later; tiers, approvals and the
+egress allowlist still hold, because they are code. The user block is cut over a size budget
+(`USER_BLOCK_TOKENS`, 6000 estimated tokens: the first message always stays, then the oldest and
+the newest, a line says how many were left out; the log has all of them).
 
 ### Model sandbox
 
@@ -260,18 +357,144 @@ It can still overwrite declared options, for example a provider endpoint so the 
 elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`,
 …; HTTP API above). Keep the config file out of version control (`.gitignore` lists it).
 
+### Managed mode (multi-user, docs/MULTIUSER.md)
+
+A kernel the login gateway runs for one user has `managed: true` in the config file the gateway
+generates (a hand-edit option: no route writes it, and none of the routes below works anyway).
+The user drives their own chats, tools, sandboxes and approvals; the operator keeps the rest:
+
+| Off (403) | Why |
+|---|---|
+| every write under `/config` (settings, plugins on/off, `POST /config/mounts/:id` folder approvals and denials, locations, restarts) | the configuration is the operator's; folder approvals would hand the user's chats host folders |
+| `GET /logs`, `POST /logs/level` | kernel logs name hosts, paths and other plugins' activity |
+| `DELETE /plugins/:id/session-grants/:session` | plugin grants are the operator's |
+
+`GET /config` stays readable (secrets masked as always) and reports `managed: true`; Settings shows
+every option read-only, with no Save.
+
+The kernel refuses to start (it names each problem) with options that would raise a plugin's
+privileges: `plugins.grants`; `plugins.trusted` naming anything but its own `plugins/`;
+`plugins.runtime: "inproc"` for a plugin outside it; `capabilities.mode` other than `enforce`;
+`capabilities.undeclared` other than `deny`; `capabilities.netAllowPrivate`;
+`plugins.hostPermissions: false`; `plugins.confine.mode: "none"`. Extra `pluginDirs` are allowed
+(discovery lives in its own repo), but a plugin from them never runs in-process, whatever the
+config says.
+
+Plugins: a managed kernel loads only plugins whose manifest says `"tenancy": "user"`; one marked
+`"operator"` (sandbox-git, fs-attach, messaging, notify-desktop, the trainer plugins) or unmarked
+is listed as failed instead.
+
+`GET /managed/busy` (404 unless managed) tells the gateway whether stopping the kernel would cut
+something off: tool calls in flight, and the optional `busy()` of each service (agent turns,
+scheduler jobs running, sandbox commands and open terminals). A service that throws or takes over
+2 s counts as busy.
+
+The gateway in front (gateway/, docs/MULTIUSER.md) is the only thing the network reaches. Users
+sign in with an operator-issued key (only its scrypt hash is stored; per-address and per-user
+backoff, kept across restarts in `lockouts.json`, 0600; a locked name refuses the right key too and
+answers alike for names that exist and names that do not, so the operator unlocks with
+`gateway user unlock`); the browser holds a `__Host-` Secure, HttpOnly, SameSite=Strict cookie naming a
+server-side session, never a kernel token. The gateway refuses another Host, cross-site requests
+and a foreign Origin, and asks `x-harness-request: 1` of unsafe methods; it then talks to the
+user's kernel over its 0600 unix socket with that kernel's token, dropping the browser's Cookie,
+tokens and forwarding headers, and the kernel's Set-Cookie. Kernels start with a clean
+environment, so nothing from the operator's shell (API keys) reaches them. It speaks
+plain HTTP and listens on 127.0.0.1; TLS is a reverse proxy's job (MULTIUSER_ADMIN.md 3a). It refuses
+to listen on another address over an `http://` publicOrigin, or over `https://` without
+`trustedProxies`; the client address in `X-Forwarded-For` counts only from a trusted proxy, from the
+right; every answer carries framing and opener headers, and HSTS over https.
+
+The config each kernel runs with is generated from the user's profile at every start: only
+`tenancy: "user"` plugins from the harness's `plugins/` or operator-allowlisted folders (those run
+out of process), and no profile can set the paths that decide trust (`managed`, `plugins.trusted`,
+`plugins.runtime`, `capabilities.*`, …). Sandboxes are limited per user and for the machine by
+the gateway's slots, reached over a 0600 socket (`run/internal.sock`) with a token that names the
+user and dies with the kernel run; a refusal for a full machine names nobody. Each user's
+sandbox-egress proxy has its own port and allowlist. Profile `limits` put a kernel and its plugin
+processes under `systemd-run --user --scope` memory, CPU and task limits (not the containers,
+which have their own); without a working user systemd, `systemd: auto` runs them unlimited.
+
+Shared services (llama.cpp, s2cache) are reached only through the gateway's shares: loopback
+ports that take a per-run token naming the user (ended with the kernel run, kept only as a hash),
+check Host, a route allowlist and plain paths, and add the operator's own key or token on the way
+upstream, so no kernel config holds it. llama chat bodies are rewritten (token cap, one choice,
+llama.cpp's own length and slot fields dropped) and quotas, concurrency and the S2 meters are
+counted per user and in all; refusals for a shared allowance name nobody. A kernel's code could
+still connect to those services directly on loopback (same uid): only operator-allowlisted
+plugins run in a kernel and sandboxes only get their egress proxy, but a key or unix socket on
+the services themselves would close it.
+
+Users' own keys, endpoints and s2cache (phase 5) are the one place the gateway connects to an
+address a user typed, so the rules are in one module (gateway/outbound.ts) and apply to every call:
+`https` only, no credentials in the URL, port 443 or an operator-listed one; the name is resolved
+once and **every** address must be public (IPv4 special-use ranges refused, IPv6 only global unicast
+`2000::/3` without its special ranges, so mapped, NAT64, 6to4, unique-local and link-local forms
+are out); the TLS connection goes to the checked address with the name kept for SNI and the
+certificate, which must verify or match a SHA-256 fingerprint the user pinned (only when the operator
+turned `allowPinned` on; checked before any request byte is sent); no redirects; connect, header,
+idle and total timeouts; request and reply size caps; request and reply headers by allowlist (no
+cookies); the credential is added by the gateway, replaced in error text by `***` and never logged or
+returned. A kernel never connects to such an address and never holds the credential: its generated
+config points at the loopback endpoint share with a per-run token (kept as a hash, ended with the
+run), which allows only the few routes of each API, caps calls and concurrency per user and in all,
+and ignores any path outside `/<id>/<route>`. The credentials live in `users/<name>/own.yaml`
+(0600, atomic writes), never in `profiles.yaml` or the kernel's config; the My keys pages need the
+session, the gateway's own Origin on a POST and a CSRF token, are plain forms with no script (the
+CSP allows inline styles only), and never show a saved secret (a blank field keeps it). A key typed
+before "Fetch models" or "Test without saving" is held in the gateway's process memory for 15
+minutes, bound to the user and to an unguessable draft id (at most 8 per user, never written to
+disk, never put in a page); Test and Fetch models make the same guarded outbound request and count
+against the per-user daily cap, and what a query string says on a page is looked up, never echoed
+(`?n=saved&w=<name>` is matched against the user's own services). What remains: the operator can read `own.yaml` (same uid as everything
+else), and a user can use their quota of calls against any public host, so the daily cap and the
+per-user concurrency are the abuse limit.
+
+Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
+the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
+bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
+hosts now run under bwrap like process plugins (the other open gaps remain).
+
+Backups (`gateway backup`, docs/MULTIUSER_ADMIN.md section 2a) are the one place the gateway writes
+its users' keys outside its folder, so the rules are in one module (gateway/backup.ts): the archive
+is created 0600 (never over a file, never inside the gateway folder, written under a temporary name
+and linked into place), may be encrypted with `age`, and everything printed is names, counts and
+sizes (tests plant secrets and look for them in every output). The kernels' api-tokens and
+`lockouts.json` are never saved. A restore does not run the system `tar`: gateway/tarfile.ts reads
+regular files only, and every member name must be one a backup holds, so a hostile archive cannot
+write outside the target or plant a link, a token or a socket; the archive is read into a folder
+next to the target and moved into place only after every hash and the manifest matched. What it
+does not do: sign the archive (anyone who can write the archive and the age recipient can make one
+that checks out; keep it where only you can write), or cover the sandboxes' Podman volumes. The
+unencrypted archive holds users' own provider keys and key hashes: encrypt it.
+
+Where users' data lives: the gateway's `mode` is `prod` (default) or `debug`. Prod refuses to serve
+with the gateway folder inside `/home/*`, `$HOME`, the harness checkout, behind a symlink or bind mount
+into one, with podman's graphroot in a home (when profiles have sandboxes) or in a folder others can
+write to; debug allows each and prints a banner at start, stop and every kernel launch. A secret the
+operator puts in a profile's `config:` reaches every kernel of that profile in clear text and is
+not metered; the gateway warns about it everywhere it starts a kernel (docs/MULTIUSER_ADMIN.md, 9).
+
+Sandbox containers: rootless containers outlive a stopped kernel, so the gateway removes every
+container labelled with the user's name when their kernel exits (before their slots are freed) and
+before a backup hold returns. `workspace: bind` folders are generated under the user's own
+`data/sandbox`; a managed kernel refuses a `baseDir` outside its data folder.
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module
       can approve its own plugin's folder requests.
 - [ ] Runtime folder requests (`fs.request` with an approval card, or a kernel file broker) instead
       of approve-then-restart.
-- [ ] Network for confined plugins with `net`: proxy over a Unix socket bound into the sandbox, then
-      `--unshare-net` for every plugin.
+- [x] Network for confined plugins with `net`: proxy over a Unix socket bound into the sandbox, own
+      network namespace for every confined plugin and host (finding K). Open: a transparent proxy for a
+      plugin that cannot use proxy variables (pasta, nft redirect, SNI check).
 - [ ] seccomp filter and cgroup limits for confined plugins (`systemd-run --user --scope` around
       bwrap).
 - [ ] Confinement backends for macOS (Seatbelt) and Windows.
-- [ ] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary).
+- [x] Plugin hosts under bwrap as well (Node `--permission` alone is not a boundary); selective
+      `/etc`, no nested user namespaces, strict refuses without them.
+- [ ] D-Bus for hosts (notify-desktop popups) through a filtering proxy (`xdg-dbus-proxy`), never the
+      session bus itself: it reaches systemd's `StartTransientUnit`.
 - [x] `capabilities.undeclared: "deny"` by default (a plugin without a declaration fails to load);
       trusted folders match exactly, not nested; `plugins.confine.require` (process, strict).
 - [x] Untrusted fence: the tag carries a hash of the body, so the body cannot close it.
@@ -285,7 +508,8 @@ elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, 
       holding it, or the config file, whatever the roots allow (a root `~` used to hand the model
       `api-token` and every API key, read-only); folders inside the data dir cannot be listed.
 - [ ] API on a Unix socket (0600, `$XDG_RUNTIME_DIR`) with a TCP shim for the browser, so other
-      local users cannot even reach `/hello`.
+      local users cannot even reach `/hello`. The socket exists (`serve.ts --socket`,
+      `HARNESS_SOCKET`; no TCP port then); the shim is the multi-user gateway (docs/MULTIUSER.md).
 - [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated
       (UI token above): today they share the page's origin and would hold it too.
 - [x] Session scoping for `log.*`, `events.emit`, `tools.dispatch`, `context.collect`,

@@ -131,6 +131,8 @@ export interface Location {
 
 /** The GET /config payload. */
 export interface ConfigView {
+  /** managed mode (a user's kernel behind the gateway): settings read-only, writes refused */
+  managed?: boolean
   writable: boolean
   restartable: boolean
   restartNeeded: boolean

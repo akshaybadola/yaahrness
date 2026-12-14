@@ -8,7 +8,7 @@ Core plugins (`plugins/`):
 
 | plugin | what it does |
 |---|---|
-| `llm` | model providers (Azure OpenAI, OpenAI, Azure Anthropic); every call logged as `llm_call` |
+| `llm` | model providers (Azure OpenAI, OpenAI, Anthropic, Gemini, named OpenAI-compatible endpoints); every call logged as `llm_call` |
 | `agent-loop` | the agent: system prompt from plugin context blocks, tool loop, queued/steering messages, send-now, per-session settings and **per-session plugin switches** |
 | `approvals` | asks before `ACT` tools (Ask / Auto / Always allow), always before `APPROVE` tools |
 | `sandbox-podman` | the `sandbox` service: rootless Podman, one container per chat, persistent workspace, read-only **data folders** per chat |
@@ -61,7 +61,7 @@ Each plugin has a README with an "Interfaces" table of everything it uses or reg
     docs/KERNEL_HTTP_API.md    every HTTP/SSE route
     docs/UI_CONTRACT.md        what a UI must do; the ui.renderer extension point
     docs/SANDBOX_CONTRACT.md   the sandbox service + Podman/egress design and its limits
-    docs/MULTIUSER.md          plan: a login gateway with one kernel per user (not built yet)
+    docs/MULTIUSER.md          a login gateway with one kernel per user (phases 1-5 built)
 
 ## Run
 
@@ -78,11 +78,25 @@ State lives in `harness-data/` (`HARNESS_HOME`): `sessions/*.jsonl` (the log —
 Deleting a chat deletes its log and workspace; archiving keeps both (the container is stopped).
 Old browser-stored chats are offered for import on first load.
 
+### Several users (gateway)
+
+For family and friends on one machine, a gateway signs users in and runs one kernel per user, in
+managed mode with a config generated from their profile: plugins, sandboxes, limits, option
+values, and shares of your llama.cpp and s2cache with quotas; users may keep their own provider
+keys, endpoints and s2cache on the gateway's My keys pages, which it calls for them (docs/MULTIUSER.md;
+phases 1 to 5 are built, not for the internet before phase 6):
+
+```bash
+npm run gateway -- init && npm run gateway -- user add alice --profile chat   # prints alice's key
+npm run gateway -- serve                                                    # http://localhost:8443
+npm run gateway -- backup /mnt/usb/gw.tar.gz.age --age-recipient age1…        # then: restore <file> --check
+```
+
 ## Configuration
 One file holds everything: `harness.config.yaml` (mode 0600: it holds API keys; the server tightens it at start).
 `harness.config.example.yaml` lists every option with its help, default and shell variable; copy what you need.
 `pluginDirs` (extra plugin folders), `plugins.enabled`, `plugins.config.<id>` (each plugin's settings; llm's
-endpoints and keys are `plugins.config.llm.providers.<azure|openai|gemini>`), `server` (`port`, `host`,
+endpoints and keys are `plugins.config.llm.providers.<azure|openai|gemini|anthropic>`; more under `plugins.config.llm.instances`), `server` (`port`, `host`,
 `allowedHosts`), `log`, and `env:` (variables exported to the kernel's environment, e.g. a process plugin's cloud
 credentials). A shell variable overrides the option it names (`SANDBOX_MEMORY=8g npm start`); an empty one counts as
 unset. Coming from an older harness: `npm run config:migrate` (`-- --dry-run` first) moves `harness-data/harness.env`,
@@ -94,12 +108,13 @@ unset. Coming from an older harness: `npm run config:migrate` (`-- --dry-run` fi
 ```
 Where plugins run (read-only in Settings → Plugins; edit the file): `plugins.trusted` (folders whose plugins run
 in-process with full kernel privileges; default `["plugins"]`, the harness's own), `plugins.runtime.<id>`
-(`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins: `mode`
+(`"inproc"` or `"host:<group>"`, overrides `trusted`), `plugins.confine` (bwrap for process plugins and plugin hosts: `mode`
 `auto`/`bwrap`/`none`, `ro`, per-plugin `plugins`, `python` (mount a Python plugin's import folders, default on); `docs/SECURITY.md`). Node plugins outside the trusted folders run in
 their own plugin host; process plugins run as their own process.
 Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `HARNESS_PLUGINS=a,b,c` (overrides
-`enabled`). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
-`SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*` (see `plugins/llm/README.md`).
+`enabled`), `HARNESS_SOCKET` (or `node kernel/serve.ts --socket <path>`: a 0600 unix socket instead of TCP, for the
+multi-user gateway in `docs/MULTIUSER.md`; with `managed: true` in the config a kernel serves one user behind it). Overrides: `PORT`/`HOST`/`ALLOWED_HOSTS` (`server.*`), `SANDBOX_*` (see `plugins/sandbox-podman/README.md`),
+`SANDBOX_EGRESS_*` (see `plugins/sandbox-egress/README.md`), `AZURE_*`/`OPENAI_*`/`GEMINI_*`/`ANTHROPIC_*` (see `plugins/llm/README.md`).
 
 ## Security model
 - **Sandbox**: rootless Podman, one container per session, read-only root, no capabilities, resource limits, workspace mounted at `/work`. The agent may run anything inside it.
@@ -107,7 +122,7 @@ Shell only: `HARNESS_HOME` (data folder), `HARNESS_CONFIG` (the config file), `H
 - **Network**: none by default; with `sandbox-egress` the container (still `--network=none`) reaches an in-process allowlist proxy only through a per-session unix socket. The agent can *ask* for a domain (`egress_allow`, always needs your click). Anything allowlisted that accepts uploads can exfiltrate workspace data: keep the list short.
 - **Approvals**: `ACT` tools (run code) ask unless you pick *Auto* or *Always allow*; `APPROVE` tools always ask, enforced in the dispatcher.
 - **API**: localhost only (Host/Origin/Sec-Fetch-Site checks) plus a token for every route, reads included. The token stays in `<home>/api-token` (0600) and is never served: the browser signs in once through the one-time link printed at start (`npm run login` prints a new one) and keeps an HttpOnly cookie. Settings that pick programs (`PATH`, `LD_*`, `*_PROXY`, `SANDBOX_RUN_ARGS`, sandbox-podman `runArgs`, …) are edited in the config file only. Files from the sandbox are served with a CSP sandbox.
-- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (Node permission model), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
+- **Plugins**: those in `plugins.trusted` folders (default: the harness's own `plugins/`) run in the kernel with full privileges; other Node plugins run in a plugin host (under bwrap, with Node's permission model inside), process plugins under bwrap with only the folders you approve. Only the kernel writes approvals; plugins cannot pick another actor or write user input unless declared (and, out of process, granted by you). Every plugin's browser code shares the page's sign-in. Details and gaps: `docs/SECURITY.md`.
 
 ## Tests
     npm test                           # node --test tests/*.test.mjs   (uses tests/bin/podman, a stub; no containers needed)

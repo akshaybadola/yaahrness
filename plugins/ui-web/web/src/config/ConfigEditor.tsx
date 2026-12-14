@@ -1483,33 +1483,62 @@ function ConfigTab({
             )}
           </div>
         )}
-        <div className="row end gap settings-save">
-          {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
-          <button
-            type="button"
-            className="ghost"
-            disabled={!changes}
-            onClick={() => {
-              setDraft({})
-              setEdits({})
-              setErrs({})
-              setLoc({})
-              setSpDraft(undefined)
-            }}
-          >
-            Discard
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!data.writable || !changes}
-            onClick={save}
-          >
-            Save
-          </button>
-        </div>
+        {/* managed mode: the operator's settings, shown read-only (no Save) */}
+        {!data.managed && (
+          <div className="row end gap settings-save">
+            {changes > 0 && <span className="hint">{changes} unsaved change(s)</span>}
+            <button
+              type="button"
+              className="ghost"
+              disabled={!changes}
+              onClick={() => {
+                setDraft({})
+                setEdits({})
+                setErrs({})
+                setLoc({})
+                setSpDraft(undefined)
+              }}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!data.writable || !changes}
+              onClick={save}
+            >
+              Save
+            </button>
+          </div>
+        )}
       </div>
     </div>
+  )
+}
+
+/**
+ * Links to the gateway's own pages (My keys / endpoints / s2cache, Sign out): shown only when the
+ * server answers `/_gw/me`, i.e. behind a multi-user gateway.
+ */
+function GatewayAccount() {
+  const [user, setUser] = useState('')
+  useEffect(() => {
+    api.gatewayUser().then(setUser, () => undefined)
+  }, [])
+  if (!user) {
+    return null
+  }
+  return (
+    <>
+      <a className="ghost" href="/_gw/me/own" title={`Signed in as ${user}`}>
+        My keys &amp; services
+      </a>
+      <form method="post" action="/_gw/logout" style={{ display: 'inline' }}>
+        <button type="submit" className="ghost">
+          Sign out
+        </button>
+      </form>
+    </>
   )
 }
 
@@ -1591,13 +1620,21 @@ export default function ConfigEditor({
         <div className="row">
           <h2>Settings</h2>
           <span className="spacer" />
+          <GatewayAccount />
           <button type="button" className="ghost" onClick={onClose}>
             Close
           </button>
         </div>
         {error && <div className="status bad">{error}</div>}
-        {data && !data.writable && (
-          <div className="status bad">Read-only: this server has no config file to write.</div>
+        {data?.managed ? (
+          <div className="status warnbox managed-note">
+            Managed by the operator: settings are read-only here.
+          </div>
+        ) : (
+          data &&
+          !data.writable && (
+            <div className="status bad">Read-only: this server has no config file to write.</div>
+          )
         )}
         {data?.pluginsFromEnv && (
           <div className="status bad">

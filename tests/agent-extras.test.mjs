@@ -80,7 +80,7 @@ test('rolling summary replaces old events; requests stay rebuildable', async () 
     const s = newSession(b)
     /** Scripted model: summaries on request, else a numbered answer. */
     const step = (req) =>
-      /^Summarize/.test(req.messages.at(-1).content)
+      /^Write notes on/.test(req.messages.at(-1).content)
         ? { content: 'SUMMARY: asked several questions' }
         : { content: `answer to ${req.messages.at(-1).content}` }
     for (let i = 0; i < 5; i += 1) {
@@ -98,7 +98,7 @@ test('rolling summary replaces old events; requests stay rebuildable', async () 
     const rebuilt = rebuildRequest(all, lastReq.seq, { blobs: b.kernel.blobs })
     const sent = globalThis.__llm.requests.at(-1)
     assert.deepEqual(rebuilt.messages, sent.messages)
-    assert.match(sent.messages[0].content, /summary of the earlier conversation/)
+    assert.match(sent.messages[0].content, /your own summary, not a new message from the user/)
     assert.ok(!sent.messages.some((m) => m.content === 'question 0'))
     assert.ok(sent.messages.some((m) => m.content === 'question 4'))
   } finally {

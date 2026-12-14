@@ -21,7 +21,7 @@ import { REPO } from './helpers.mjs'
 import { eraseTypes } from './ts-erase.mjs'
 
 const Parser = acorn.Parser.extend(jsx())
-const ROOTS = ['sdk', 'kernel', 'plugins', 'tests', 'sandbox', 'examples']
+const ROOTS = ['sdk', 'kernel', 'plugins', 'tests', 'sandbox', 'examples', 'gateway']
 const SKIP = new Set(['node_modules', 'dist', 'harness-data', 'vendor'])
 
 /** Recursively list source files (js, mjs, jsx, ts, tsx) under a directory. */

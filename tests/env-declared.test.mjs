@@ -18,6 +18,8 @@ const REPO = process.env.REPO || process.cwd()
 
 /** Names built from a provider prefix in plugins/llm/provider.ts (`${P}_…`). */
 const PROVIDERS = ['AZURE', 'OPENAI']
+/** `${P}_…` names only some providers have (the others never reach that code). */
+const ONLY = { INCLUDE_THOUGHTS: ['GEMINI'], MAX_OUTPUT_TOKENS: ['AZURE', 'OPENAI', 'GEMINI'] }
 
 /** Source files under the given folders (no tests, web bundles or dependencies). */
 function sources(dirs) {
@@ -52,7 +54,9 @@ function used() {
     /\$\{([A-Z][A-Z0-9_]{2,}):-/g, // shell ${NAME:-default}
   ]
   const found = new Map()
-  for (const f of sources(['kernel', 'plugins', 'bin', 'scripts'].map((d) => path.join(REPO, d)))) {
+  for (const f of sources(
+    ['kernel', 'plugins', 'bin', 'scripts', 'gateway'].map((d) => path.join(REPO, d)),
+  )) {
     const text = fs.readFileSync(f, 'utf8')
     for (const re of res) {
       for (const m of text.matchAll(re)) {
@@ -60,7 +64,7 @@ function used() {
       }
     }
     for (const m of text.matchAll(/\$\{P\}_([A-Z][A-Z0-9_]+)/g)) {
-      for (const P of PROVIDERS) {
+      for (const P of ONLY[m[1]] || PROVIDERS) {
         found.set(`${P}_${m[1]}`, path.relative(REPO, f))
       }
     }

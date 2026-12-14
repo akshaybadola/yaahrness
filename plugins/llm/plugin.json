@@ -1,6 +1,7 @@
 {
   "id": "llm",
   "version": "1.0.0",
+  "tenancy": "user",
   "description": "LLM provider access: Azure OpenAI, any OpenAI-compatible endpoint, Claude on Azure Foundry and Google Gemini. Endpoints and keys are in the config file (plugins.config.llm.providers); shell variables (AZURE_API_KEY, …) override them.",
   "runtime": "node",
   "entry": "index.ts",
@@ -307,6 +308,109 @@
         "help": "Cap on output tokens per response. Empty: the API default."
       },
       {
+        "key": "providers.anthropic.key",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_API_KEY",
+        "label": "API key",
+        "type": "secret",
+        "help": "Anthropic API key (x-api-key)."
+      },
+      {
+        "key": "providers.anthropic.model",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_API_MODEL",
+        "label": "Default model",
+        "type": "string",
+        "placeholder": "claude-sonnet-5-5",
+        "help": "Default Claude model, e.g. claude-sonnet-5-5."
+      },
+      {
+        "key": "providers.anthropic.models",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_API_MODELS",
+        "label": "More models",
+        "type": "csv",
+        "help": "Other models offered in the model picker (comma-separated)."
+      },
+      {
+        "key": "providers.anthropic.endpoint",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_API_ENDPOINT",
+        "label": "Endpoint",
+        "type": "string",
+        "placeholder": "https://api.anthropic.com",
+        "help": "Default: https://api.anthropic.com."
+      },
+      {
+        "key": "providers.anthropic.maxTokens",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_MAX_TOKENS",
+        "label": "Max tokens",
+        "type": "integer",
+        "default": 16000,
+        "placeholder": "16000",
+        "help": "max_tokens per response (default 16000)."
+      },
+      {
+        "key": "providers.anthropic.version",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_VERSION",
+        "label": "API version",
+        "type": "string",
+        "default": "2023-06-01",
+        "placeholder": "2023-06-01",
+        "help": "anthropic-version header."
+      },
+      {
+        "key": "providers.anthropic.thinkingDisplay",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_THINKING_DISPLAY",
+        "label": "Thinking display",
+        "type": "enum",
+        "default": "summarized",
+        "values": [
+          "summarized",
+          "omitted"
+        ],
+        "help": "Thinking shown as summaries (default) or omitted."
+      },
+      {
+        "key": "providers.anthropic.cache",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_CACHE",
+        "label": "Prompt caching",
+        "type": "enum",
+        "default": "on",
+        "values": [
+          "on",
+          "off"
+        ],
+        "help": "Prompt caching: on (default) or off."
+      },
+      {
+        "key": "providers.anthropic.cacheTtl",
+        "group": "Anthropic",
+        "env": "ANTHROPIC_CACHE_TTL",
+        "label": "Cache lifetime",
+        "type": "enum",
+        "default": "5m",
+        "values": [
+          "5m",
+          "1h"
+        ],
+        "help": "Cache lifetime: 5m (API default) or 1h."
+      },
+      {
+        "key": "instances",
+        "group": "Named providers",
+        "type": "json",
+        "label": "Named providers",
+        "secretKeys": [
+          "*.key"
+        ],
+        "help": "Extra providers by id: {\"vllm\": {\"api\": \"openai-chat\", \"endpoint\": \"https://host/v1\", \"key\": \"…\", \"models\": [\"m\"], \"label\": \"My vLLM\"}}. api: openai-chat, openai-responses, anthropic-messages or gemini-generate. The multi-user gateway writes this for shares and users' own endpoints."
+      },
+      {
         "key": "contextWindows",
         "group": "Advanced",
         "type": "json",
@@ -404,7 +508,8 @@
     "secrets": [
       "AZURE_*",
       "OPENAI_*",
-      "GEMINI_*"
+      "GEMINI_*",
+      "ANTHROPIC_*"
     ],
     "net": [
       "*"

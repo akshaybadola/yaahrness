@@ -28,6 +28,7 @@ import { env, fail, readJsonFile, sendJson, validateArgs, within } from './util.
 import { readConfig, writeConfig } from './configfile.ts'
 import { depGraph, needsOf, providesOf, serviceNames } from './deps.ts'
 import { KERNEL_VERSION, runtimeOf } from './plugins.ts'
+import { busyReport } from './managed.ts'
 import {
   applyValues,
   checkSchema,
@@ -53,6 +54,8 @@ import {
   withShell,
 } from './options.ts'
 import type { Option } from './options.ts'
+import { MandateError } from './mandates.ts'
+import type { Narrow } from './mandates.ts'
 
 /** Largest accepted payload of a UI-posted event (serialized JSON). */
 const MAX_USER_EVENT = 1_000_000
@@ -69,6 +72,26 @@ export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RouteCtx)
 /** Shorthand: build a kernel-owned route. */
 const R = (method: string, p: string, handler: Handler, auth?: string) =>
   compileRoute(method, p, handler as (...a: any[]) => unknown, auth, 'kernel')
+
+/** A MandateError keeps its status; anything else is a 500. */
+function mandateFailure(e: unknown): Error {
+  const status = e instanceof MandateError ? e.status : 500
+  return Object.assign(e instanceof Error ? e : new Error(String(e)), { status })
+}
+/** The narrowing fields of a request body (only the ones given). */
+function narrowing(b: any): Narrow {
+  const out: Narrow = {}
+  if (b?.expires !== undefined) {
+    out.expires = Number(b.expires)
+  }
+  if (b?.maxCalls && typeof b.maxCalls === 'object') {
+    out.maxCalls = Object.fromEntries(Object.entries(b.maxCalls).map(([k2, v]) => [k2, Number(v)]))
+  }
+  if (Array.isArray(b?.remove)) {
+    out.remove = b.remove.map(String)
+  }
+  return out
+}
 
 /**
  * Extra fields for an event on the global feed (`GET /stream`), so a UI can react without
@@ -281,6 +304,7 @@ export function coreRoutes(k: Kernel): Route[] {
         return fail(res, 409, 'This session has forks; delete them first.')
       }
       await k.runLifecycle('session.deleted', s.id)
+      k.mandates.drop(s.id)
       k.store.delete(s.id)
       sendJson(res, 200, { ok: true })
     }),
@@ -456,6 +480,65 @@ export function coreRoutes(k: Kernel): Route[] {
           .sort((a, b) => a.ts - b.ts),
       }),
     ),
+    // Mandates (kernel/mandates.ts, SECURITY.md finding R): the user's envelopes for tool calls.
+    // Same auth as approvals: the sign-in cookie with x-harness-request, or the API token. A plugin
+    // has no mandate API; `mandate_propose` only drafts, the user's UI posts the proposal.
+    R('GET', '/mandates', (req: any, res: any, { query }) =>
+      sendJson(res, 200, { mandates: k.mandates.list(query.get('session') || undefined) }),
+    ),
+    R('POST', '/mandates', async (req: any, res: any, { json }) => {
+      const b = await json()
+      // no session: a new chat for it ("Start chat with this mandate"); it is removed again when
+      // the proposal is refused
+      const made = b.session
+        ? null
+        : k.store.create({ title: String(b.title || 'Mandate').slice(0, 120), actor: 'user' })
+      try {
+        const m = await k.mandates.propose(made?.id ?? String(b.session), b, { actor: 'user' })
+        sendJson(res, 200, { mandate: m, session: m.session })
+      } catch (e) {
+        if (made) {
+          k.store.delete(made.id)
+        }
+        throw mandateFailure(e)
+      }
+    }),
+    R('GET', '/mandates/:id', (req: any, res: any, { params }) => {
+      const m = k.mandates.get(params.id)
+      return m ? sendJson(res, 200, { mandate: m }) : fail(res, 404, 'No such mandate')
+    }),
+    R('GET', '/mandates/:id/uses', (req: any, res: any, { params }) => {
+      if (!k.mandates.get(params.id)) {
+        return fail(res, 404, 'No such mandate')
+      }
+      sendJson(res, 200, { uses: k.mandates.uses(params.id) })
+    }),
+    // approve (optionally narrowed in the same step), narrow, revoke: refused for plugins by the
+    // same rule as approvals; approve also refuses once the chat has agent activity
+    R('POST', '/mandates/:id/approve', async (req: any, res: any, { params, json }) => {
+      const b = await json()
+      try {
+        sendJson(res, 200, { mandate: await k.mandates.approve(params.id, narrowing(b)) })
+      } catch (e) {
+        throw mandateFailure(e)
+      }
+    }),
+    R('POST', '/mandates/:id/narrow', async (req: any, res: any, { params, json }) => {
+      const b = await json()
+      try {
+        sendJson(res, 200, { mandate: k.mandates.narrow(params.id, narrowing(b)) })
+      } catch (e) {
+        throw mandateFailure(e)
+      }
+    }),
+    R('POST', '/mandates/:id/revoke', async (req: any, res: any, { params, json }) => {
+      const b = await json()
+      try {
+        sendJson(res, 200, { mandate: k.mandates.revoke(params.id, b.reason) })
+      } catch (e) {
+        throw mandateFailure(e)
+      }
+    }),
     // Folder access plugins ask for that the user has neither approved nor denied (SECURITY.md)
     R(
       'GET',
@@ -564,6 +647,13 @@ export function coreRoutes(k: Kernel): Route[] {
     // ---- configuration (docs/KERNEL_HTTP_API.md "Configuration"): typed plugin settings from
     // manifests, enable/disable, options by variable name, and an in-process restart.
     R('GET', '/config', (req: any, res: any) => sendJson(res, 200, configView(k)), 'token'),
+    // managed mode: may the gateway stop this kernel now? {busy, why: [what would be cut off]}
+    R('GET', '/managed/busy', async (req: any, res: any) => {
+      if (!k.managed) {
+        return fail(res, 404, 'not a managed kernel')
+      }
+      sendJson(res, 200, await busyReport(k))
+    }),
     R(
       'PUT',
       '/config/plugins/:id',
@@ -1218,10 +1308,12 @@ function configView(k: Kernel) {
     }
   })
   return {
-    writable: !!k.configPath,
-    restartable: !!k.host,
+    // managed mode: the operator's settings, shown read-only (the write routes are off)
+    managed: k.managed,
+    writable: !!k.configPath && !k.managed,
+    restartable: !!k.host && !k.managed,
     restartNeeded: !!k.host?.restartNeeded,
-    sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll,
+    sandboxRestartable: !!k.services.get('sandbox')?.impl?.restartAll && !k.managed,
     configPath: k.configPath,
     locations: k.host
       ? resolveLocations(k.root, k.home)
@@ -1303,6 +1395,10 @@ function confinementOf(kernel: Kernel, p: PluginEntry) {
     return p.manifest.confinement || { mode: 'none', why: 'not started' }
   }
   if (p.mode?.startsWith('host:')) {
+    const started = kernel.hosts.confinementOf(p.mode.slice(5))
+    if (started) {
+      return started
+    }
     return kernel.config.plugins?.hostPermissions === false
       ? { mode: 'none', why: 'plugins.hostPermissions is false' }
       : { mode: 'node-permission' }

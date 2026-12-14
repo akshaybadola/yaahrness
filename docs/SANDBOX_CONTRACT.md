@@ -22,6 +22,8 @@ sandbox.restartAll?()             // kill every running container, keep files; t
 sandbox.fork(from, to)            // copy a session's files (on session fork)
 sandbox.spawn?(session, argv, {env?, cwd?})     // long-lived process with pipes (optional)
                                   → { stdin, stdout, stderr, kill(), exited: Promise<code> }
+sandbox.busy?()                   → ['command running in s1', …]   // what would be cut off now (optional;
+                                  // a managed kernel's GET /managed/busy)
 ```
 ```js
 sandbox.pty?(session, {argv, cols, rows, env?, cwd?})   // interactive terminal (only with console: 'pty')
@@ -64,6 +66,8 @@ a VM, or a restricted file/command API fit the same contract. A restricted API o
 anything that can run python/node can shell out.
 
 ## `sandbox-podman` specifics
+- With the `slots` service (plugins/slots) a container starts only with a slot (`acquire('sandbox', session)`), given back whenever it stops; a refused start
+  fails with status 409 and a message naming the chat holding the slot. `tenant` (multi-user generated config) adds `--label=chatsbx.user=<name>`.
 - One rootless container per session, `podman run -d --rm --entrypoint= --label=chatsbx.owner=<kernel pid> … tini -- sleep infinity`, commands via `podman exec`.
   Files are written and read with `podman exec -i … sh -c 'cat > "$1"'` and `podman exec … cat` (with a `realpath` check that the file is inside the workdir);
   changed files are listed with `find -printf` (GNU find; without it `files` is `[]`, `SANDBOX_TRACK_FILES=0` turns it off).
@@ -107,8 +111,14 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 - The allowlist is `harness-data/plugins/sandbox-egress/allow.txt` (default: pypi.org, files.pythonhosted.org, registry.npmjs.org); the proxy reads the same
   file and reloads it on SIGHUP, which the plugin sends after `egress_allow` and when the file is edited by hand. The agent can *request* a domain with the
   `egress_allow` tool, which is `APPROVE` tier: a human must click Approve each time.
-- Host notes: with pasta (podman ≥ 5.3) `host.containers.internal` maps to the host's loopback, so the proxy can bind `127.0.0.1`. With older podman or
-  slirp4netns it is the host's LAN address: set `SANDBOX_EGRESS_LISTEN` to an address the container can reach (and firewall that port from the LAN).
+- Host notes: neither network reaches the host's loopback by default. pasta (podman ≥ 5.3) maps `host.containers.internal` (169.254.1.2) to the
+  host's *external* address, resolved once at start (a laptop that changes network loses it); slirp4netns maps it to the LAN address. With the
+  proxy on loopback (the default) and no `SANDBOX_EGRESS_PROXY_ADDR`, the backend (`loopbackNetwork()`) adds `--map-guest-addr none
+  --map-host-loopback 169.254.1.2` for pasta (needs pasta ≥ 2024_08_14) or `allow_host_loopback=true` for slirp4netns (host loopback =
+  `10.0.2.2`), and the proxy variables and the firewall use that address. The whole host loopback becomes routable from the container's
+  namespace, but the firewall allows only that address and the proxy port. pasta options that already map the loopback (`--map-host-loopback`,
+  `-U`, `--map-gw`) and an operator-set `SANDBOX_EGRESS_PROXY_ADDR` are kept as they are; otherwise set `SANDBOX_EGRESS_LISTEN` to an address
+  the container can reach (and firewall that port from the LAN). The proxy service reports `loopback` (it listens on loopback) and `pinned`.
   No bind mounts or unix sockets are involved, so there are no SELinux labelling issues.
 - Residual risks: the allowlist is global (approving a domain opens it for every session) and decisions are no longer attributed to a session. Any local
   user on the host can also use the proxy port. Any allowlisted site that accepts uploads can be used to exfiltrate the workspace; keep the list short and

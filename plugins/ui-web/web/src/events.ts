@@ -114,9 +114,36 @@ export function fold(
   }
   /** Image reference (data URL string or stored blob) -> URL. */
   const img = (x: ImageRef) => (typeof x === 'string' ? x : blobUrl(x))
+  // summaries a compaction event accounts for are drawn by it, not on their own
+  const covered = new Set<number>()
+  for (const e of events) {
+    if (e.kind === 'agent-loop.compaction') {
+      const p: any = e.payload
+      for (const n of [...(p?.summaries || []), p?.merge?.seq]) {
+        if (typeof n === 'number') {
+          covered.add(n)
+        }
+      }
+    }
+  }
   for (const e of events) {
     const p: any = e.payload
     switch (e.kind) {
+      case 'agent-loop.compaction':
+        out.push({ id: `e${e.seq}`, seq: e.seq, role: 'summary', ts: e.ts, compaction: p || {} })
+        break
+      case 'summary':
+        if (!covered.has(e.seq)) {
+          out.push({
+            id: `e${e.seq}`,
+            seq: e.seq,
+            role: 'summary',
+            ts: e.ts,
+            compaction: null,
+            summary: p || {},
+          })
+        }
+        break
       case 'user':
         out.push({
           id: `e${e.seq}`,

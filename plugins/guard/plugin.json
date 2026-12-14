@@ -1,6 +1,7 @@
 {
   "id": "guard",
   "version": "0.1.0",
+  "tenancy": "user",
   "description": "Daily budgets per resource (LLM tokens recorded here; VM hours etc. recorded by other plugins through the budget service) and per-plugin approval modes (allow_all / always_ask), enforced as a dispatcher policy.",
   "runtime": "node",
   "entry": "index.ts",

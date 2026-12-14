@@ -45,12 +45,12 @@
 #   blobs:
 #     # Largest streamed blob a plugin may upload (bytes).
 #     maxBytes: 536870912
-#   # Start plugin hosts with Node --permission (false is refused by confine.require strict). (edit
-#   # by hand only)
+#   # Start plugin hosts with Node --permission, inside the bwrap sandbox as an inner layer (false
+#   # is refused by confine.require strict). (edit by hand only)
 #   hostPermissions: true
 #   confine:
-#     # Process plugins under bubblewrap: auto (when it works, else a warning), bwrap (required),
-#     # none. One of: auto, bwrap, none. (edit by hand only)
+#     # Process plugins and plugin hosts under bubblewrap: auto (when it works, else a warning),
+#     # bwrap (required), none. One of: auto, bwrap, none. (edit by hand only)
 #     mode: auto
 #     # Refuse to start with weaker confinement than this (docs/SECURITY.md). One of: off, process,
 #     # strict. (edit by hand only)
@@ -61,7 +61,7 @@
 #     # (edit by hand only)
 #     python: true
 #   # Plugins to run (default: those whose manifest does not say "default": false).
-#   enabled: ["agent-loop","approvals","code-exec","llm","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","trajectory","ui-web"]
+#   enabled: ["agent-loop","approvals","code-exec","llm","mandates","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web"]
 #   config:
 #     agent-loop:
 #       # Max tool steps per run
@@ -79,8 +79,17 @@
 #       # in the sidebar). Unset: every plugin. Edit in Settings → Config → General.
 #       sessionPlugins: []
 #       # Rolling summaries. {enabled, triggerMessages (60), triggerTokens (100000, estimated),
-#       # keepMessages (20), keepTokens (30000)}. Manual compact works when disabled. Cuts at a user
-#       # message or between tool rounds.
+#       # keepMessages (20), keepTokens (30000), segmentTokens (1500, length asked of one set of
+#       # notes), notesTokens (12000, older notes are merged past this), inputTokens (80000, more is
+#       # written as several notes), pinTokens (20000, the request a cut goes through is shown again
+#       # word for word if at most this big), prompt (replaces the instruction; {from}, {upto},
+#       # {tokens}), mergePrompt (replaces the instruction of a merge; {tokens}), trigger
+#       # ("estimate" or "usage": check triggerTokens against the provider's count of the last
+#       # request)}. Manual compact works when disabled. Cuts at a user message or between tool
+#       # rounds; each summary covers only the events since the previous one. Every set of notes
+#       # starts with a Goal and constraints section whose lines must cite the user messages they
+#       # come from (#n); lines that do not are dropped, and a goal the model forgot is carried
+#       # forward.
 #       summarize: {}
 #       # {enabled (true), triggerChars (120000), keepChars (40000)}. When visible tool output
 #       # passes triggerChars, older results become a one-line stub (read_result shows them again);
@@ -202,6 +211,34 @@
 #           # Cap on output tokens per response. Empty: the API default. (shell:
 #           # GEMINI_MAX_OUTPUT_TOKENS)
 #           maxOutputTokens: null
+#         anthropic:
+#           # Anthropic API key (x-api-key). (shell: ANTHROPIC_API_KEY)
+#           key: ""
+#           # Default Claude model, e.g. claude-sonnet-5-5. e.g. claude-sonnet-5-5. (shell:
+#           # ANTHROPIC_API_MODEL)
+#           model: ""
+#           # Other models offered in the model picker (comma-separated). (shell:
+#           # ANTHROPIC_API_MODELS)
+#           models: []
+#           # Default: https://api.anthropic.com. e.g. https://api.anthropic.com. (shell:
+#           # ANTHROPIC_API_ENDPOINT)
+#           endpoint: ""
+#           # max_tokens per response (default 16000). (shell: ANTHROPIC_MAX_TOKENS)
+#           maxTokens: 16000
+#           # anthropic-version header. (shell: ANTHROPIC_VERSION)
+#           version: 2023-06-01
+#           # Thinking shown as summaries (default) or omitted. One of: summarized, omitted. (shell:
+#           # ANTHROPIC_THINKING_DISPLAY)
+#           thinkingDisplay: summarized
+#           # Prompt caching: on (default) or off. One of: on, off. (shell: ANTHROPIC_CACHE)
+#           cache: on
+#           # Cache lifetime: 5m (API default) or 1h. One of: 5m, 1h. (shell: ANTHROPIC_CACHE_TTL)
+#           cacheTtl: 5m
+#       # Extra providers by id: {"vllm": {"api": "openai-chat", "endpoint": "https://host/v1",
+#       # "key": "…", "models": ["m"], "label": "My vLLM"}}. api: openai-chat, openai-responses,
+#       # anthropic-messages or gemini-generate. The multi-user gateway writes this for shares and
+#       # users' own endpoints.
+#       instances: null
 #       # Tokens per model, e.g. {"gpt-4.1": 1047576, "*": 128000}. Shown as context used/available
 #       # under the chat.
 #       contextWindows: null
@@ -360,8 +397,11 @@
 #       # otherwise no network. egress: required; sandboxes do not start without it. none: never any
 #       # network. There is no open mode. One of: auto, none, egress. (shell: SANDBOX_NETWORK)
 #       network: auto
-#       # podman --network for containers with egress; the firewall then allows only the proxy.
-#       # (shell: SANDBOX_EGRESS_NETWORK)
+#       # podman --network for containers with egress (pasta or slirp4netns[:options]); the firewall
+#       # then allows only the proxy. With the proxy on loopback, pasta gets --map-guest-addr none
+#       # --map-host-loopback 169.254.1.2 (pasta >= 2024_08_14) and slirp4netns
+#       # allow_host_loopback=true (10.0.2.2); the firewall allows only that address and the proxy
+#       # port. (shell: SANDBOX_EGRESS_NETWORK)
 #       egressNetwork: pasta
 #       # Host nsenter used to write the firewall into the container's network namespace (must exist
 #       # on the host). (shell: SANDBOX_NSENTER; edit by hand only)
@@ -390,6 +430,10 @@
 #       readOnly: true
 #       # tmpfs mount (podman --tmpfs syntax); empty disables it. (shell: SANDBOX_TMPFS)
 #       tmpfs: /tmp:rw,size=256m
+#       # Set by the multi-user gateway's generated config: containers get the label
+#       # chatsbx.user=<name> (lower-case letters, digits, - and _), so the operator can list one
+#       # user's containers. Empty: no label. e.g. alice. (edit by hand only)
+#       tenant: ""
 #       # One argument per row, e.g. --device=/dev/fuse e.g. --security-opt=no-new-privileges.
 #       # (shell: SANDBOX_RUN_ARGS; edit by hand only)
 #       runArgs: []
@@ -426,6 +470,20 @@
 #       startupDelaySeconds: 3
 #       # Removed jobs kept in jobs.json
 #       keepRemoved: 200
+#     slots:
+#       limits:
+#         # How many chats may have a running sandbox container at the same time; another chat's
+#         # sandbox is refused with the name of the chat holding it (Stop that sandbox frees it).
+#         # Empty: no limit.
+#         sandbox: null
+#       gateway:
+#         # Set by the multi-user gateway's generated config: the gateway's internal socket. With it
+#         # (and the token) the gateway keeps the limits: this user's and the machine's. (edit by
+#         # hand only)
+#         socket: ""
+#         # Set by the multi-user gateway's generated config: names this user to the gateway's
+#         # slots. (edit by hand only)
+#         token: ""
 #     ui-web:
 #       # Serve another build of the web app (relative to the project root)
 #       dist: ""
@@ -438,6 +496,10 @@
 #   mode: enforce
 #   # Let the plugin egress proxy reach private addresses (tests only). (edit by hand only)
 #   netAllowPrivate: false
+# # A kernel run for one user behind the login gateway (docs/MULTIUSER.md): settings, logs, folder
+# # approvals and plugin grants are read-only or off, and options that raise plugin privileges are
+# # refused. Set by the config the gateway generates. (edit by hand only)
+# managed: false
 # env:
 #   # Proxy for the server's outgoing requests (LLM APIs), e.g. http://proxy:3128. (shell:
 #   # HTTPS_PROXY; edit by hand only)

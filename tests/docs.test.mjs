@@ -17,6 +17,7 @@ const ALL = [
   'approvals',
   'sandbox-egress',
   'sandbox-podman',
+  'slots',
   'code-exec',
   'sandbox-files',
   'ui-web',

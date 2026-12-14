@@ -8,11 +8,17 @@
  * APIs:
  *   openai-chat         POST .../chat/completions          (default; also llama.cpp & co.)
  *   openai-responses    POST .../responses                 (<P>_API_STYLE=responses or <P>_RESPONSES_MODELS)
- *   anthropic-messages  POST .../anthropic/v1/messages     (Claude on Azure / Foundry)
+ *   anthropic-messages  POST .../v1/messages               (Anthropic; Claude on Azure / Foundry at .../anthropic/v1/messages)
  *   gemini-generate     POST .../models/<m>:streamGenerateContent?alt=sse   (Google Gemini API)
+ *
+ * Providers: the built-in `azure`, `openai`, `gemini`, `anthropic` (settings by shell variable) and
+ * named instances (`plugins.config.llm.instances.<id>`: `api`, `endpoint`, `key`, `models`, …) that
+ * `setInstances` installs. An instance's settings are served under virtual variable names
+ * (`X_<ID>_API_KEY`, …), so every adapter reads built-in and named providers the same way.
  *
  * Example:
  *   configure(k.env)                     // settings from the config file (shell overrides)
+ *   setInstances({ llama: { api: 'openai-chat', endpoint: 'http://127.0.0.1:9980/v1', models: ['m'] } })
  *   missing('azure')                     // ['AZURE_API_KEY', ...] when not configured
  *   const { url, headers, body, anthropic, responses } = upstream('openai', { model, messages, stream: true })
  *   readable.pipe(anthropicToOpenAI())   // Claude SSE    -> OpenAI-style SSE chunks
@@ -47,8 +53,180 @@ export function configure(read: (name: string) => string): void {
   lookup = read
 }
 
+/** A named provider instance (`plugins.config.llm.instances.<id>`). */
+export interface Instance {
+  id: string
+  api: Api
+  endpoint: string
+  key: string
+  models: string[]
+  label: string
+  /** maxOutputTokens, reasoningSummary, maxTokens, version, cache, cacheTtl, thinkingDisplay, includeThoughts */
+  opts: Record<string, string>
+}
+
+/** The upstream APIs. */
+export type Api = 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'gemini-generate'
+
+/** Provider ids the plugin knows by shell variable. */
+export const BUILTIN = ['azure', 'openai', 'gemini', 'anthropic']
+const APIS: readonly string[] = [
+  'openai-chat',
+  'openai-responses',
+  'anthropic-messages',
+  'gemini-generate',
+]
+const INSTANCE_KEYS = [
+  'api',
+  'endpoint',
+  'key',
+  'models',
+  'label',
+  'maxOutputTokens',
+  'reasoningSummary',
+  'maxTokens',
+  'version',
+  'cache',
+  'cacheTtl',
+  'thinkingDisplay',
+  'includeThoughts',
+]
+/** An instance id: lower case, digits and hyphens. */
+export const INSTANCE_ID = /^[a-z][a-z0-9-]{0,30}$/
+
+let instances: Record<string, Instance> = {}
+
+/**
+ * Parse `plugins.config.llm.instances`. Entries with a problem are left out and named in `errors`.
+ *
+ * Example: parseInstances({ v: { api: 'openai-chat', endpoint: 'https://x/v1', models: ['a'] } })
+ */
+export function parseInstances(raw: unknown): {
+  instances: Record<string, Instance>
+  errors: string[]
+} {
+  const out: Record<string, Instance> = {}
+  const errors: string[] = []
+  if (raw === undefined || raw === null || raw === '') {
+    return { instances: out, errors }
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { instances: out, errors: ['llm.instances must be a map of id to settings'] }
+  }
+  for (const [id, v] of Object.entries(raw)) {
+    const bad = (m: string) => errors.push(`llm.instances.${id}: ${m}`)
+    if (!INSTANCE_ID.test(id) || BUILTIN.includes(id)) {
+      bad(`the id must match ${INSTANCE_ID} and not be one of ${BUILTIN.join(', ')}`)
+      continue
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      bad('must be a map')
+      continue
+    }
+    const o = v as Record<string, unknown>
+    const unknown = Object.keys(o).filter((k) => !INSTANCE_KEYS.includes(k))
+    if (unknown.length) {
+      bad(`unknown setting ${unknown.join(', ')}`)
+      continue
+    }
+    if (typeof o['api'] !== 'string' || !APIS.includes(o['api'])) {
+      bad(`api must be one of ${APIS.join(', ')}`)
+      continue
+    }
+    /** A string or number setting as trimmed text ('' for anything else). */
+    const text = (x: unknown) =>
+      typeof x === 'string' || typeof x === 'number' ? String(x).trim() : ''
+    const models = (
+      Array.isArray(o['models']) ? o['models'].map(text) : text(o['models']).split(',')
+    )
+      .map((x) => x.trim())
+      .filter(Boolean)
+    const opts: Record<string, string> = {}
+    for (const k of INSTANCE_KEYS.slice(5)) {
+      if (o[k] !== undefined && o[k] !== null) {
+        opts[k] = text(o[k])
+      }
+    }
+    out[id] = {
+      id,
+      api: o['api'] as Api,
+      endpoint: text(o['endpoint']).replace(/\/+$/, ''),
+      key: text(o['key']),
+      models: [...new Set(models)],
+      label: text(o['label']) || id,
+      opts,
+    }
+  }
+  return { instances: out, errors }
+}
+
+/**
+ * Install the named instances (`plugins.config.llm.instances`); returns what was wrong with them.
+ */
+export function setInstances(raw: unknown): string[] {
+  const r = parseInstances(raw)
+  instances = r.instances
+  return r.errors
+}
+
+/** The instance with this id, if any (own keys only: "constructor" is not a provider). */
+export const instanceOf = (id: string): Instance | undefined =>
+  Object.hasOwn(instances, id) ? instances[id] : undefined
+
+/** Every provider id: the built-in ones, then the named instances. */
+export const providerIds = (): string[] => [...BUILTIN, ...Object.keys(instances)]
+
+/** The variable-name prefix of a provider: AZURE, OPENAI, … or X_<ID> for an instance. */
+export const prefixOf = (p: string): string =>
+  instanceOf(p) ? `X_${p.toUpperCase().replace(/-/g, '_')}` : p.toUpperCase()
+
+/**
+ * The value of a virtual variable (`X_<ID>_…`) of a named instance, or undefined when the name is
+ * not one.
+ */
+function virtual(name: string): string | undefined {
+  for (const inst of Object.values(instances)) {
+    const pre = prefixOf(inst.id) + '_'
+    if (!name.startsWith(pre)) {
+      continue
+    }
+    const o = inst.opts
+    switch (name.slice(pre.length)) {
+      case 'API_ENDPOINT':
+        return inst.endpoint
+      case 'API_KEY':
+        return inst.key
+      case 'API_MODEL':
+        return inst.models[0] ?? ''
+      case 'API_MODELS':
+        return inst.models.join(',')
+      case 'API_STYLE':
+        return inst.api === 'openai-responses' ? 'responses' : ''
+      case 'REASONING_SUMMARY':
+        return o['reasoningSummary'] ?? ''
+      case 'MAX_OUTPUT_TOKENS':
+        return o['maxOutputTokens'] ?? ''
+      case 'MAX_TOKENS':
+        return o['maxTokens'] ?? ''
+      case 'VERSION':
+        return o['version'] ?? ''
+      case 'CACHE':
+        return o['cache'] ?? ''
+      case 'CACHE_TTL':
+        return o['cacheTtl'] ?? ''
+      case 'THINKING_DISPLAY':
+        return o['thinkingDisplay'] ?? ''
+      case 'INCLUDE_THOUGHTS':
+        return o['includeThoughts'] ?? ''
+      default:
+        return ''
+    }
+  }
+  return undefined
+}
+
 /** A setting by its variable name, trimmed ('' when unset). */
-export const setting = (name: string): string => String(lookup(name) ?? '').trim()
+export const setting = (name: string): string => virtual(name) ?? String(lookup(name) ?? '').trim()
 const env = setting
 
 /**
@@ -59,16 +237,18 @@ export const REQUIRED: Record<string, string[]> = {
   azure: ['AZURE_API_ENDPOINT', 'AZURE_API_KEY', 'AZURE_API_VERSION', 'AZURE_API_MODEL'],
   openai: ['OPENAI_API_ENDPOINT', 'OPENAI_API_KEY', 'OPENAI_API_MODEL'],
   gemini: ['GEMINI_API_KEY', 'GEMINI_API_MODEL'], // GEMINI_API_ENDPOINT is optional
+  anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_API_MODEL'], // ANTHROPIC_API_ENDPOINT is optional
 }
 
 /** Endpoints used when <P>_API_ENDPOINT is unset. */
 const DEFAULT_ENDPOINT: Record<string, string> = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  anthropic: 'https://api.anthropic.com',
 }
 
 /** Base URL of a provider (env, else its default), without a trailing slash. */
 const endpointFor = (p: string): string =>
-  (env(`${p.toUpperCase()}_API_ENDPOINT`) || DEFAULT_ENDPOINT[p] || '').replace(/\/+$/, '')
+  (env(`${prefixOf(p)}_API_ENDPOINT`) || DEFAULT_ENDPOINT[p] || '').replace(/\/+$/, '')
 
 /** Comma-separated environment variable as a trimmed, non-empty list. */
 const list = (name: string) =>
@@ -78,16 +258,33 @@ const list = (name: string) =>
     .filter(Boolean)
 
 /**
- * Names of required environment variables that are not set.
+ * What a provider still needs: names of required environment variables that are not set, or for
+ * a named instance the settings (`instances.<id>.key`, …) it lacks.
  */
-export const missing = (p: string): string[] => (REQUIRED[p] || []).filter((n) => !env(n))
+export function missing(p: string): string[] {
+  const inst = instanceOf(p)
+  if (!inst) {
+    return (Object.hasOwn(REQUIRED, p) ? REQUIRED[p] || [] : []).filter((n) => !env(n))
+  }
+  const need: string[] = []
+  if (!inst.endpoint && !(inst.api === 'gemini-generate' || inst.api === 'anthropic-messages')) {
+    need.push('endpoint')
+  }
+  if (!inst.key && inst.api !== 'openai-chat') {
+    need.push('key')
+  }
+  if (!inst.models.length) {
+    need.push('models')
+  }
+  return need.map((n) => `instances.${p}.${n}`)
+}
 
 /**
  * Models the UI may pick: <P>_API_MODEL (default, first) plus optional comma-separated
  * <P>_API_MODELS. For Azure these are deployment names.
  */
 const modelsFor = (p: string): string[] => {
-  const P = p.toUpperCase()
+  const P = prefixOf(p)
   return [...new Set([env(`${P}_API_MODEL`), ...list(`${P}_API_MODELS`)].filter(Boolean))]
 }
 
@@ -102,6 +299,9 @@ export interface ProviderInfo {
   endpoint: string
   model: string
   models: string[]
+  /** named instances only: its label and upstream API */
+  label?: string
+  api?: Api
 }
 
 /**
@@ -109,14 +309,16 @@ export interface ProviderInfo {
  */
 export function status(): Record<string, ProviderInfo> {
   const out: Wire = {}
-  for (const p of Object.keys(REQUIRED)) {
+  for (const p of providerIds()) {
     const m = missing(p)
+    const inst = instanceOf(p)
     out[p] = {
       ok: m.length === 0,
       missing: m,
       endpoint: endpointFor(p),
-      model: env(`${p.toUpperCase()}_API_MODEL`),
+      model: env(`${prefixOf(p)}_API_MODEL`),
       models: modelsFor(p),
+      ...(inst ? { label: inst.label, api: inst.api } : {}),
     }
   }
   return out
@@ -128,14 +330,18 @@ export function status(): Record<string, ProviderInfo> {
 const isAnthropicModel = (model: string): boolean =>
   /^claude/i.test(model) || list('AZURE_ANTHROPIC_MODELS').includes(model)
 
-/** The upstream APIs. */
-export type Api = 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'gemini-generate'
-
 /**
  * Which upstream API serves this provider/model.
  */
 export function apiFor(provider: string, model: string): Api {
-  const P = provider.toUpperCase()
+  const P = prefixOf(provider)
+  const inst = instanceOf(provider)
+  if (inst) {
+    return inst.api
+  }
+  if (provider === 'anthropic') {
+    return 'anthropic-messages'
+  }
   if (provider === 'gemini') {
     return 'gemini-generate'
   }
@@ -232,11 +438,19 @@ function sseTransform(
 const isLegacyThinking = (model: string): boolean =>
   /^claude-(?:opus|sonnet|haiku)-4(?:-[015])?(?:-\d{8})?$|^claude-3/i.test(model)
 
+/** The variable-name prefix of a provider's Claude settings (AZURE_ANTHROPIC, ANTHROPIC, X_<ID>). */
+const anthropicPrefix = (provider: string): string =>
+  provider === 'azure' ? 'AZURE_ANTHROPIC' : prefixOf(provider)
+
 /**
- * Base URL of the Anthropic-compatible endpoint (derived from AZURE_API_ENDPOINT unless
- * AZURE_ANTHROPIC_ENDPOINT overrides it).
+ * Base URL of the Messages API: Anthropic and named instances use their endpoint (without a
+ * trailing `/v1` or `/v1/messages`); Azure's is derived from AZURE_API_ENDPOINT unless
+ * AZURE_ANTHROPIC_ENDPOINT overrides it.
  */
-function anthropicBase() {
+function anthropicBase(provider = 'azure') {
+  if (provider !== 'azure') {
+    return endpointFor(provider).replace(/\/v1(\/messages)?$/, '')
+  }
   const override = env('AZURE_ANTHROPIC_ENDPOINT')
   let u =
     override ||
@@ -269,7 +483,7 @@ function convertPart(p: any) {
 /**
  * Translate an OpenAI-style request into an Anthropic Messages API body.
  */
-function toAnthropic(input: any, model: any) {
+function toAnthropic(input: any, model: any, A = 'AZURE_ANTHROPIC') {
   const system = []
   const messages: any[] = []
   /** Append content blocks, merging into the previous message when the role repeats. */
@@ -287,7 +501,7 @@ function toAnthropic(input: any, model: any) {
     }
   }
 
-  let maxTokens = Number(env('AZURE_ANTHROPIC_MAX_TOKENS')) || 16000
+  let maxTokens = Number(env(`${A}_MAX_TOKENS`)) || 16000
   const body: Wire = { model, stream: true }
   let thinkingOn = false
   if (EFFORTS.includes(input.reasoning_effort)) {
@@ -306,7 +520,7 @@ function toAnthropic(input: any, model: any) {
         // unless overridden; AZURE_ANTHROPIC_THINKING_DISPLAY=omitted restores the old behaviour.
         body.thinking = {
           type: 'adaptive',
-          display: env('AZURE_ANTHROPIC_THINKING_DISPLAY') || 'summarized',
+          display: env(`${A}_THINKING_DISPLAY`) || 'summarized',
         }
         thinkingOn = true
       }
@@ -376,7 +590,7 @@ function toAnthropic(input: any, model: any) {
     }))
   }
   body.max_tokens = maxTokens
-  addCacheBreakpoints(body)
+  addCacheBreakpoints(body, A)
   return body
 }
 
@@ -390,11 +604,11 @@ function toAnthropic(input: any, model: any) {
  * AZURE_ANTHROPIC_CACHE=off disables it; AZURE_ANTHROPIC_CACHE_TTL=1h asks for the 1-hour cache
  * (writes cost 2x instead of 1.25x; worth it for agent runs with long tool waits).
  */
-function addCacheBreakpoints(body: any) {
-  if (/^(off|0|false|no)$/i.test(env('AZURE_ANTHROPIC_CACHE'))) {
+function addCacheBreakpoints(body: any, A = 'AZURE_ANTHROPIC') {
+  if (/^(off|0|false|no)$/i.test(env(`${A}_CACHE`))) {
     return
   }
-  const ttl = env('AZURE_ANTHROPIC_CACHE_TTL')
+  const ttl = env(`${A}_CACHE_TTL`)
   const mark = () => ({ type: 'ephemeral', ...(ttl === '1h' ? { ttl: '1h' } : {}) })
   if (body.tools?.length) {
     body.tools.at(-1).cache_control = mark()
@@ -732,13 +946,13 @@ const geminiGen = (model: any) => {
 }
 
 /** generationConfig.thinkingConfig for an effort ('' = model default, thoughts still shown). */
-function geminiThinking(model: any, effort: any) {
+function geminiThinking(model: any, effort: any, P = 'GEMINI') {
   const gen = geminiGen(model)
   if (gen < 2.5) {
     return undefined
   }
   const out: Wire = {}
-  if (!/^(off|0|false|no)$/i.test(env('GEMINI_INCLUDE_THOUGHTS'))) {
+  if (!/^(off|0|false|no)$/i.test(env(`${P}_INCLUDE_THOUGHTS`))) {
     out.includeThoughts = true
   }
   if (EFFORTS.includes(effort)) {
@@ -788,7 +1002,7 @@ function toolResponse(content: any, isError: any) {
 /**
  * Translate an OpenAI-style request into a Gemini generateContent body.
  */
-function toGemini(input: any, model: any) {
+function toGemini(input: any, model: any, P = 'GEMINI') {
   const system = []
   const contents: any[] = []
   const names: Wire = {} // tool_call_id -> function name (functionResponse needs the name)
@@ -883,7 +1097,7 @@ function toGemini(input: any, model: any) {
     ]
   }
   const gc: Wire = {}
-  const thinking = geminiThinking(model, input.reasoning_effort)
+  const thinking = geminiThinking(model, input.reasoning_effort, P)
   if (thinking) {
     gc.thinkingConfig = thinking
   }
@@ -891,7 +1105,7 @@ function toGemini(input: any, model: any) {
   if (!EFFORTS.includes(input.reasoning_effort) && typeof input.temperature === 'number') {
     gc.temperature = Math.min(2, Math.max(0, input.temperature))
   }
-  const max = Number(env('GEMINI_MAX_OUTPUT_TOKENS'))
+  const max = Number(env(`${P}_MAX_OUTPUT_TOKENS`))
   if (max > 0) {
     gc.maxOutputTokens = max
   }
@@ -1022,7 +1236,8 @@ export interface Upstream {
  * @throws {Error} (status 400) when the model is not in the allowed list
  */
 export function upstream(provider: string, input: Wire): Upstream {
-  const P = provider.toUpperCase()
+  const P = prefixOf(provider)
+  const inst = instanceOf(provider)
   const base = env(`${P}_API_ENDPOINT`).replace(/\/+$/, '')
   const key = env(`${P}_API_KEY`)
   const models = modelsFor(provider)
@@ -1039,26 +1254,29 @@ export function upstream(provider: string, input: Wire): Upstream {
       gemini: true,
       model, // the model actually used (the default when none was asked for)
       // key in a header, not ?key=, so it never shows up in logged URLs
-      url: `${endpointFor('gemini')}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      url: `${endpointFor(provider)}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: toGemini(input, model),
+      body: toGemini(input, model, P),
     }
   }
-  const authHeaders =
+  const authHeaders: Record<string, string> =
     provider === 'azure'
       ? { 'Content-Type': 'application/json', 'api-key': key }
-      : { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }
+      : {
+          'Content-Type': 'application/json',
+          ...(key || !inst ? { Authorization: `Bearer ${key}` } : {}),
+        }
 
   if (api === 'anthropic-messages') {
     return {
       anthropic: true,
-      url: `${anthropicBase()}/v1/messages`,
+      url: `${anthropicBase(provider)}/v1/messages`,
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': key,
-        'anthropic-version': env('AZURE_ANTHROPIC_VERSION') || '2023-06-01',
+        'anthropic-version': env(`${anthropicPrefix(provider)}_VERSION`) || '2023-06-01',
       },
-      body: toAnthropic(input, model),
+      body: toAnthropic(input, model, anthropicPrefix(provider)),
     }
   }
 

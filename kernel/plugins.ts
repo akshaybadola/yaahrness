@@ -40,6 +40,7 @@ import {
   optionsOf,
   withShell,
 } from './options.ts'
+import { managedProblems } from './managed.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The kernel object (kernel/index.js, still JS): orchestration code here touches most of it. */
@@ -180,6 +181,14 @@ export function discover(
         if ((m.runtime || 'node') === 'process' && !Array.isArray(m.command)) {
           throw new Error('process plugins need "command": [...]')
         }
+        if (m.tenancy !== undefined && m.tenancy !== 'user' && m.tenancy !== 'operator') {
+          throw new Error(
+            `"tenancy" must be "user" or "operator", not ${JSON.stringify(m.tenancy)}`,
+          )
+        }
+        if (m.network !== undefined && m.network !== 'host') {
+          throw new Error(`"network" must be "host" when given, not ${JSON.stringify(m.network)}`)
+        }
         if (m.entry !== undefined && (typeof m.entry !== 'string' || !inside(sub, m.entry))) {
           throw new Error(
             `"entry" must be a file inside the plugin folder, not ${JSON.stringify(m.entry)}`,
@@ -240,9 +249,15 @@ export function runtimeOf(
   }
   const cfg = kernel.config.plugins || {}
   const chosen = cfg.runtime?.[m.id]
+  const own = path.join(kernel.root, 'plugins')
+  const parent = path.dirname(path.resolve(m.dir ?? '.'))
   if (chosen) {
     if (chosen !== 'inproc' && !/^host:[a-z0-9-]+$/.test(chosen)) {
       throw new Error(`plugins.runtime.${m.id}: "${chosen}" is not "inproc" or "host:<group>"`)
+    }
+    if (chosen === 'inproc' && kernel.managed && parent !== own) {
+      // managedProblems refuses such a config; never run a foreign plugin in a user's kernel anyway
+      return `host:${m.id}`
     }
     return chosen
   }
@@ -250,8 +265,10 @@ export function runtimeOf(
     (cfg.trusted as string[] | undefined) || [path.join(kernel.root, 'plugins')]
   ).map((d) => path.resolve(kernel.root, d))
   // exact parent: a repo copied into plugins/ does not bring its own plugins/ folder in with it
-  const parent = path.dirname(path.resolve(m.dir ?? '.'))
   const inTrusted = trusted.some((d) => parent === d)
+  if (inTrusted && kernel.managed && parent !== own) {
+    return `host:${m.id}` // as above: only the harness's own plugins run in a managed kernel
+  }
   return inTrusted ? 'inproc' : `host:${m.id}`
 }
 
@@ -261,6 +278,16 @@ export function runtimeOf(
  */
 export async function loadPlugins(kernel: Kernel): Promise<void> {
   const cfg = kernel.config.plugins || {}
+  if (kernel.managed) {
+    const problems = managedProblems(kernel)
+    if (problems.length) {
+      // the gateway generated this config: refuse to start rather than run a user's kernel with more privileges
+      throw new Error(`refusing to start in managed mode:\n  ${problems.join('\n  ')}`)
+    }
+    kernel.log.info(
+      'managed mode: settings, logs, folder approvals and plugin grants are the operator’s',
+    )
+  }
   const violations = requireViolations(kernel)
   if (violations.length) {
     // refuse to start rather than run with a weaker set-up than the operator asked for
@@ -313,6 +340,13 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
     }
     const m = entry as Manifest
     const on = enabledList ? enabledList.includes(m.id) : m.default !== false
+    if (on && kernel.managed && m.tenancy !== 'user') {
+      // the gateway refuses these in profiles; a managed kernel never loads one either
+      const why = `an operator plugin (tenancy "${m.tenancy ?? 'unset'}"): not loaded in a managed kernel`
+      log.error(`plugin "${m.id}" is ${why}`)
+      kernel.plugins.set(m.id, { manifest: m, status: 'failed', error: why, rec: newRecord() })
+      continue
+    }
     if (!on) {
       log.debug('plugin disabled', { id: m.id })
       kernel.plugins.set(m.id, { manifest: m, status: 'disabled', rec: newRecord() })

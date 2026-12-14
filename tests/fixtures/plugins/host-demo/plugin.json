@@ -1,6 +1,7 @@
 {
   "id": "host-demo",
   "version": "1.0.0",
+  "tenancy": "user",
   "entry": "index.ts",
   "description": "Test fixture: an async-safe Node plugin exercising the remote k (tools, services, callbacks, policy, context, routes, subscriptions).",
   "default": false,

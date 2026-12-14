@@ -12,6 +12,12 @@ import { pathToFileURL } from 'node:url'
 import { Peer } from '../rpc.ts'
 import { remoteK } from './remote-k.ts'
 import { describeError } from '../errors.ts'
+import { forward, SHIM_PORT } from '../netshim.ts'
+
+/** In its own network namespace the host reaches the egress proxy through this forwarder. */
+if (process.env.HARNESS_NET_SOCKET) {
+  await forward(process.env.HARNESS_NET_SOCKET, SHIM_PORT)
+}
 
 /** Per-plugin host bookkeeping: running tool calls and stop callbacks. */
 const plugins = new Map()

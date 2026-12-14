@@ -86,6 +86,32 @@ test('sandbox: container flags are the hardened ones; network none by default; o
   }
 })
 
+test('sandbox: stopping the kernel removes every container with one podman call inside the deadline, even when podman is slow', async () => {
+  // a slow podman (0.7 s per container): the old kill + rm one by one took 1.4 s each, 7 s for
+  // five, longer than the gateway waits before killing a kernel
+  const b = await bootAllowed({ plugins: P, stub: true, env: { STUB_DELAY_MS: '700' } })
+  const stopped = []
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const s = newSession(b)
+      await run(b, s, 'bash', { command: 'true' })
+    }
+    assert.equal(fs.readdirSync(path.join(b.stubDir, 'containers')).length, 5)
+    const t0 = Date.now()
+    await b.kernel.stop()
+    stopped.push(Date.now() - t0)
+    const rms = b.stubArgv().filter((a) => a[0] === 'rm')
+    assert.equal(rms.length, 1, 'one rm for all containers')
+    assert.deepEqual(rms[0].slice(0, 4), ['rm', '-f', '-t', '0'])
+    assert.equal(rms[0].length, 4 + 5)
+    assert.equal(b.stubArgv().filter((a) => a[0] === 'kill').length, 0)
+    assert.equal(fs.readdirSync(path.join(b.stubDir, 'containers')).length, 0)
+    assert.ok(stopped[0] < 6000, `stop took ${stopped[0]} ms`)
+  } finally {
+    await b.close()
+  }
+})
+
 test('sandbox: timeout kills the container and reports it; the next call still works', async () => {
   const b = await bootAllowed({ plugins: P, stub: true })
   try {

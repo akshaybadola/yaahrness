@@ -24,7 +24,15 @@
  *   withShell(m, k.config).config                         // a plugin's config with shell overrides
  *   parseShell({ key: 'pids', type: 'integer' }, '64')    // { value: 64 }
  */
-import { KERNEL_ENV, getPath, mask, setPath, validEnvKey, validateField } from './settings.ts'
+import {
+  KERNEL_ENV,
+  getPath,
+  mask,
+  safeKey,
+  setPath,
+  validEnvKey,
+  validateField,
+} from './settings.ts'
 import type { Field } from '../sdk/settings.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- config values are whatever the file holds */
@@ -470,7 +478,7 @@ export function optionStates(
  */
 export function maskSecrets(m: OptionManifest, config: Record<string, any>): Record<string, any> {
   const out = structuredClone(config || {})
-  for (const key of secretKeys(m)) {
+  for (const key of secretKeys(m, out)) {
     const v = getPath(out, key)
     if (typeof v === 'string' && v) {
       setPath(out, key, mask(v))
@@ -488,7 +496,7 @@ export function unmaskSecrets(
   next: Record<string, any>,
 ): Record<string, any> {
   const out = structuredClone(next || {})
-  for (const key of secretKeys(m)) {
+  for (const key of secretKeys(m, out)) {
     const now = getPath(current, key)
     const v = getPath(out, key)
     if (typeof now === 'string' && now && typeof v === 'string' && v === mask(now)) {
@@ -498,9 +506,43 @@ export function unmaskSecrets(
   return out
 }
 
-/** Keys (inside the plugin's config) of its secret-typed fields and env entries. */
-function secretKeys(m: OptionManifest): string[] {
-  return (normalizeSettings(m).settings?.fields || [])
-    .filter((f) => f.type === 'secret')
-    .map((f) => f.key)
+/**
+ * Dot paths in `root` that match `base` + `rel`, where a `*` segment of `rel` stands for each key
+ * of the object found so far.
+ *
+ * Example: `expandPaths({ a: { x: {} } }, 'a', '*.key')` → `['a.x.key']`.
+ */
+export function expandPaths(root: unknown, base: string, rel: string): string[] {
+  let paths = [base]
+  for (const seg of rel.split('.')) {
+    const next: string[] = []
+    for (const p of paths) {
+      if (seg !== '*') {
+        next.push(`${p}.${seg}`)
+        continue
+      }
+      const here = getPath(root, p)
+      if (here && typeof here === 'object' && !Array.isArray(here)) {
+        next.push(...Object.keys(here).map((k) => `${p}.${k}`))
+      }
+    }
+    paths = next
+  }
+  return paths.filter(safeKey)
+}
+
+/**
+ * Keys (inside the plugin's config) of its secret-typed fields and env entries, plus the
+ * `secretKeys` of object/json fields expanded against `config`.
+ *
+ * Example:
+ *   secretKeys(llmManifest, { instances: { v: { key: 'sk-x' } } })   // [..., 'instances.v.key']
+ */
+export function secretKeys(m: OptionManifest, config: Record<string, any>): string[] {
+  const fields = normalizeSettings(m).settings?.fields || []
+  const own = fields.filter((f) => f.type === 'secret').map((f) => f.key)
+  const nested = fields.flatMap((f) =>
+    (f.secretKeys || []).flatMap((rel) => expandPaths(config, f.key, rel)),
+  )
+  return [...own, ...nested]
 }
