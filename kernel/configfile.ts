@@ -48,6 +48,7 @@ export function configFileProblem(file: string, home: string): string | null {
     return 'it is not a .yaml/.yml/.json file'
   }
   const inside = (p: string, d: string) => p === d || p.startsWith(d + '/')
+  /** Real path of `p`, or `p` resolved when it does not exist. */
   const real = (p: string) => {
     try {
       return fs.realpathSync(p)
