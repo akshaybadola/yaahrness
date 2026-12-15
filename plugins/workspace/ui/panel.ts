@@ -1,11 +1,14 @@
 /**
  * Side-pane panel "Workspace": pick the open chat's workspace, edit workspaces (one JSON section
- * per plugin, checked by that plugin on save) and save the chat's current setup as a workspace.
+ * per plugin, checked by that plugin on save; each workspace is a collapsed row until opened) and
+ * save the chat's current setup as a workspace. Redraws when this chat picks a workspace.
  *
  * Example (what the user sees):
  *   This chat uses  [lm-scorer ▾] [Use]
- *   lm-scorer  "lm_scorer"                        [Save] [Delete]
- *     { "sandbox-podman": { "mounts": [...], "limits": { "cpus": "4" } }, ... }
+ *   New chats start with  [lm-scorer ▾] [Set]
+ *   ▸ lm-scorer  "lm_scorer"   sandbox-podman, sandbox-git
+ *   ▾ other      "other"       sandbox-files
+ *       { "sandbox-files": { ... } }                        [Save] [Delete]
  */
 import type { Mounted, PanelCtx } from '../../../sdk/ui.ts'
 import { h, get, post, put, del, MONO } from './dom.ts'
@@ -13,18 +16,35 @@ import { h, get, post, put, del, MONO } from './dom.ts'
 /** GET /api/workspace/workspaces */
 interface Listing {
   workspaces: Array<{ id: string; title: string; sections: Record<string, unknown> }>
+  /** the workspace new chats start with */
+  default: string | null
   plugins: Array<{ plugin: string; version?: string; label?: string; ok: boolean; reason?: string }>
 }
 
 /** Mount the panel. */
 export function mount(host: HTMLElement, ctx: PanelCtx): Mounted<PanelCtx> {
   const root = h('div', {
-    style: 'padding:10px;font-size:13px;display:flex;flex-direction:column;gap:14px',
+    style: 'padding:10px;font-size:13px;display:flex;flex-direction:column;gap:10px',
   })
   host.append(root)
   let api = ctx.api
   let session = ctx.session
   let msg = ''
+  /** Workspaces the user has opened (kept across redraws). */
+  const open = new Set<string>()
+  let off: () => void = () => {}
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  /** Redraw when this chat picks (or re-picks) a workspace, or a workspace changed elsewhere. */
+  const listen = () => {
+    off()
+    off = api.onGlobal('session', (e: { session?: string; kind?: string }) => {
+      if (e.kind === 'workspace.select' && e.session === session) {
+        clearTimeout(timer)
+        timer = setTimeout(() => void draw(), 150)
+      }
+    })
+  }
 
   /** Run an action, show its error or `done`, redraw. */
   const act = async (fn: () => Promise<unknown>, done: string) => {
@@ -60,6 +80,14 @@ export function mount(host: HTMLElement, ctx: PanelCtx): Mounted<PanelCtx> {
         h('option', { value: w.id, selected: w.id === current }, `${w.id} — ${w.title}`),
       ),
     ) as HTMLSelectElement
+    const dflt = h(
+      'select',
+      {},
+      h('option', { value: '' }, '(global settings)'),
+      list.workspaces.map((w) =>
+        h('option', { value: w.id, selected: w.id === list.default }, `${w.id} — ${w.title}`),
+      ),
+    ) as HTMLSelectElement
     const newId = h('input', { placeholder: 'new id', size: '14' }) as HTMLInputElement
     const kids: Array<Node | string> = [
       h(
@@ -82,50 +110,93 @@ export function mount(host: HTMLElement, ctx: PanelCtx): Mounted<PanelCtx> {
         ),
       ),
     ]
+    kids.push(
+      h(
+        'div',
+        { style: 'display:flex;gap:8px;align-items:center' },
+        'New chats start with ',
+        dflt,
+        h(
+          'button',
+          {
+            title: 'Chats that already exist keep what they use now',
+            /** Set the workspace new chats start with. */
+            onclick: () =>
+              act(
+                () => put(api, '/api/workspace/default', { workspace: dflt.value || null }),
+                dflt.value
+                  ? `New chats start with ${dflt.value}.`
+                  : 'New chats use the global settings.',
+              ),
+          },
+          'Set',
+        ),
+      ),
+    )
     for (const w of list.workspaces) {
       const ta = h(
         'textarea',
-        { rows: '10', style: `${MONO};width:100%;box-sizing:border-box` },
+        { rows: '10', style: `${MONO};width:100%;box-sizing:border-box;margin-top:6px` },
         JSON.stringify(w.sections, null, 2),
       ) as HTMLTextAreaElement
-      kids.push(
+      const d = h(
+        'details',
+        {
+          open: open.has(w.id),
+          /** Remember whether the row is open across redraws. */
+          ontoggle: (ev: Event) => {
+            const el = ev.currentTarget as HTMLDetailsElement
+            if (el.open) {
+              open.add(w.id)
+            } else {
+              open.delete(w.id)
+            }
+          },
+        },
         h(
-          'section',
-          {},
+          'summary',
+          { style: 'cursor:pointer;display:flex;gap:8px;align-items:baseline' },
+          h('b', {}, w.id),
+          h('span', { style: 'color:var(--muted,#888)' }, w.title),
           h(
-            'div',
-            { style: 'display:flex;gap:8px;align-items:center;margin-bottom:4px' },
-            h('b', {}, w.id),
-            h('span', { style: 'color:var(--muted,#888)' }, w.title),
-            h(
-              'button',
-              {
-                /** Save the edited sections. */
-                onclick: () =>
-                  act(
-                    async () =>
-                      put(api, `/api/workspace/workspaces/${w.id}`, {
-                        title: w.title,
-                        sections: JSON.parse(ta.value),
-                      }),
-                    `Saved ${w.id}.`,
-                  ),
-              },
-              'Save',
-            ),
-            h(
-              'button',
-              {
-                /** Delete the workspace. */
-                onclick: () =>
-                  act(() => del(api, `/api/workspace/workspaces/${w.id}`), `Deleted ${w.id}.`),
-              },
-              'Delete',
-            ),
+            'span',
+            { style: 'color:var(--muted,#888)' },
+            Object.keys(w.sections).join(', ') || 'empty',
           ),
-          ta,
+          w.id === current ? h('span', { style: 'color:var(--accent,#2a7)' }, '● in use') : '',
+        ),
+        ta,
+        h(
+          'div',
+          { style: 'display:flex;gap:8px;margin-top:6px' },
+          h(
+            'button',
+            {
+              /** Save the edited sections. */
+              onclick: () =>
+                act(
+                  async () =>
+                    put(api, `/api/workspace/workspaces/${w.id}`, {
+                      title: w.title,
+                      sections: JSON.parse(ta.value),
+                    }),
+                  `Saved ${w.id}.`,
+                ),
+            },
+            'Save',
+          ),
+          h(
+            'button',
+            {
+              /** Delete the workspace. */
+              onclick: () =>
+                act(() => del(api, `/api/workspace/workspaces/${w.id}`), `Deleted ${w.id}.`),
+            },
+            'Delete',
+          ),
         ),
       )
+      kids.push(d)
     }
     kids.push(
       h(
@@ -172,13 +243,21 @@ export function mount(host: HTMLElement, ctx: PanelCtx): Mounted<PanelCtx> {
     )
     root.replaceChildren(...kids)
   }
+  listen()
   void draw()
   return {
-    /** Show the new chat. */
+    /** The open chat changed. */
     update(c: PanelCtx) {
       api = c.api
       session = c.session
+      listen()
       void draw()
+    },
+    /** Remove the panel and its listener. */
+    destroy() {
+      off()
+      clearTimeout(timer)
+      root.remove()
     },
   }
 }

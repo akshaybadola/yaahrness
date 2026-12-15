@@ -11,8 +11,11 @@
  */
 import type { SessionLimits } from './engine.ts'
 
-/** Raw workspace limits (maxDirMB in MB, like the plugin's own setting). */
-export type RawLimits = Omit<SessionLimits, 'maxDirBytes'> & { maxDirMB?: number }
+/** Raw workspace limits (MB, KB and minutes, like the plugin's own settings). */
+export type RawLimits = Omit<
+  SessionLimits,
+  'maxDirBytes' | 'maxOutput' | 'maxReadBytes' | 'idleMs'
+> & { maxDirMB?: number; maxOutputKB?: number; maxReadMB?: number; idleMin?: number }
 
 const KEYS = [
   'memory',
@@ -24,6 +27,14 @@ const KEYS = [
   'network',
   'image',
   'env',
+  'shmMB',
+  'tmpMB',
+  'maxFileMB',
+  'nofile',
+  'idleMin',
+  'maxOutputKB',
+  'maxReadMB',
+  'gpus',
 ] as const
 
 /** Limits a managed kernel's workspace may not raise (the operator's global value is the ceiling). */
@@ -37,7 +48,17 @@ export interface Ceiling {
     timeoutMs: number
     maxTimeoutMs: number
     maxDirMB: number
+    /** podman's own default /dev/shm (64) and the engine's fixed file and open-file limits */
+    shmMB: number
+    maxFileMB: number
+    nofile: number
+    tmpMB: number
+    idleMin: number
+    maxOutputKB: number
+    maxReadMB: number
   }
+  /** the operator's `gpuDevice` ('' = a workspace cannot ask for a GPU) */
+  gpuDevice?: string
 }
 
 /** podman memory size ("2g", "512m", plain bytes) in bytes. */
@@ -50,6 +71,26 @@ export function memBytes(s: string): number {
     (m[2] ?? '').toLowerCase() as '' | 'k' | 'm' | 'g'
   ]
   return Number(m[1]) * unit
+}
+
+/**
+ * Size in MB of the operator's `--tmpfs` setting (the ceiling for a workspace's `tmpMB`): its
+ * `size=` option, 256 when it has none, 0 when the tmpfs is turned off.
+ *
+ * Example: tmpMBOf('/tmp:rw,size=1g')   // 1024
+ */
+export function tmpMBOf(tmpfs: string): number {
+  if (!tmpfs) {
+    return 0
+  }
+  const m = /size=(\d+)([kKmMgG]?)/.exec(tmpfs)
+  if (!m) {
+    return 256
+  }
+  const unit = { '': 1 / 1024 ** 2, k: 1 / 1024, m: 1, g: 1024 }[
+    (m[2] ?? '').toLowerCase() as '' | 'k' | 'm' | 'g'
+  ]
+  return Math.floor(Number(m[1]) * unit)
 }
 
 /** An integer within [min, max]. */
@@ -76,7 +117,7 @@ export function normalizeLimits(v: unknown, ceil: Ceiling): RawLimits {
     if (!(KEYS as readonly string[]).includes(key)) {
       throw new Error(`unknown limit "${key}" (allowed: ${KEYS.join(', ')})`)
     }
-    if (ceil.managed && ['image', 'env', 'network'].includes(key)) {
+    if (ceil.managed && ['image', 'env', 'network', 'gpus'].includes(key)) {
       throw new Error(`limit "${key}" is set by the operator in a managed kernel`)
     }
   }
@@ -120,6 +161,40 @@ export function normalizeLimits(v: unknown, ceil: Ceiling): RawLimits {
   }
   if (o['maxDirMB'] !== undefined) {
     out.maxDirMB = down('maxDirMB', int(o['maxDirMB'], 'maxDirMB', 1, 1_000_000), g?.maxDirMB)
+  }
+  if (o['shmMB'] !== undefined) {
+    out.shmMB = down('shmMB', int(o['shmMB'], 'shmMB', 16, 262_144), g?.shmMB)
+  }
+  if (o['tmpMB'] !== undefined) {
+    out.tmpMB = down('tmpMB', int(o['tmpMB'], 'tmpMB', 16, 1_048_576), g?.tmpMB)
+  }
+  if (o['maxFileMB'] !== undefined) {
+    out.maxFileMB = down('maxFileMB', int(o['maxFileMB'], 'maxFileMB', 1, 1_048_576), g?.maxFileMB)
+  }
+  if (o['nofile'] !== undefined) {
+    out.nofile = down('nofile', int(o['nofile'], 'nofile', 64, 1_048_576), g?.nofile)
+  }
+  if (o['idleMin'] !== undefined) {
+    out.idleMin = down('idleMin', int(o['idleMin'], 'idleMin', 1, 10_080), g?.idleMin)
+  }
+  if (o['maxOutputKB'] !== undefined) {
+    out.maxOutputKB = down(
+      'maxOutputKB',
+      int(o['maxOutputKB'], 'maxOutputKB', 1, 8192),
+      g?.maxOutputKB,
+    )
+  }
+  if (o['maxReadMB'] !== undefined) {
+    out.maxReadMB = down('maxReadMB', int(o['maxReadMB'], 'maxReadMB', 1, 2048), g?.maxReadMB)
+  }
+  if (o['gpus'] !== undefined) {
+    if (o['gpus'] !== 'all' && o['gpus'] !== 'none') {
+      throw new Error('gpus must be "all" or "none"')
+    }
+    if (o['gpus'] === 'all' && !ceil.gpuDevice) {
+      throw new Error('gpus "all": the operator has not configured a GPU device (gpuDevice)')
+    }
+    out.gpus = o['gpus']
   }
   if (o['network'] !== undefined) {
     if (!['auto', 'none', 'egress'].includes(String(o['network']))) {
@@ -167,8 +242,14 @@ export function normalizeLimits(v: unknown, ceil: Ceiling): RawLimits {
   return out
 }
 
-/** Engine form of workspace limits (maxDirMB becomes bytes). */
+/** Engine form of workspace limits (MB, KB and minutes become bytes and ms). */
 export function toSession(l: RawLimits): SessionLimits {
-  const { maxDirMB, ...rest } = l
-  return { ...rest, ...(maxDirMB !== undefined ? { maxDirBytes: maxDirMB * 1024 * 1024 } : {}) }
+  const { maxDirMB, maxOutputKB, maxReadMB, idleMin, ...rest } = l
+  return {
+    ...rest,
+    ...(maxDirMB !== undefined ? { maxDirBytes: maxDirMB * 1024 * 1024 } : {}),
+    ...(maxOutputKB !== undefined ? { maxOutput: maxOutputKB * 1024 } : {}),
+    ...(maxReadMB !== undefined ? { maxReadBytes: maxReadMB * 1024 * 1024 } : {}),
+    ...(idleMin !== undefined ? { idleMs: idleMin * 60_000 } : {}),
+  }
 }

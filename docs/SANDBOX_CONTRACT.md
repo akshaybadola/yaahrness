@@ -106,11 +106,11 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 - The proxy (`egress_proxy.py`, stdlib asyncio) is one process for all sessions. It allows only allowlisted hosts on ports 80/443, refuses IP literals,
   resolves DNS itself and refuses hosts that resolve to non-global addresses (loopback, RFC1918, link-local/metadata, CGNAT, ULA), and connects to the
   validated address. One request per plain-HTTP connection (no keep-alive host smuggling). It logs ALLOW/DENY lines to the kernel log.
-- Service contract: `egress.proxy(session?)` (with the workspace plugin on, the proxy URLs carry that chat's credential `http://s:<token>@host:port`; a backend that rewrites the proxy address must keep the userinfo, see `loopbackNetwork`) → `{ host, addr|null, port, env: {HTTP(S)_PROXY…} }` (starts the proxy on first use), `list()`, `add(domain)`,
+- Service contract: `egress.proxy(session?)` (with the workspace plugin on, the proxy URLs carry that chat's credential `http://s:<token>@host:port`; a backend that rewrites the proxy address must keep the userinfo, see `loopbackNetwork`, and must not put the proxy variables' values in a command line: sandbox-podman passes `--env=NAME` and sets the value in the `podman` process's environment) → `{ host, addr|null, port, env: {HTTP(S)_PROXY…} }` (starts the proxy on first use), `list()`, `add(domain)`,
   `isAllowed(host)`, `health()`. Nothing in it is Podman-specific.
 - The allowlist is `harness-data/plugins/sandbox-egress/allow.txt` (default: pypi.org, files.pythonhosted.org, registry.npmjs.org); the proxy reads the same
   file and reloads it on SIGHUP, which the plugin sends after `egress_allow` and when the file is edited by hand. The agent can *request* a domain with the
-  `egress_allow` tool, which is `APPROVE` tier: a human must click Approve each time.
+  `egress_allow` tool, which is `APPROVE` tier: a human must click Approve each time. In a chat that uses a workspace the domain goes to that workspace (plugins/workspace/README.md), not to this file.
 - Host notes: neither network reaches the host's loopback by default. pasta (podman ≥ 5.3) maps `host.containers.internal` (169.254.1.2) to the
   host's *external* address, resolved once at start (a laptop that changes network loses it); slirp4netns maps it to the LAN address. With the
   proxy on loopback (the default) and no `SANDBOX_EGRESS_PROXY_ADDR`, the backend (`loopbackNetwork()`) adds `--map-guest-addr none

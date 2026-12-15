@@ -523,15 +523,21 @@ before a backup hold returns. `workspace: bind` folders are generated under the 
 
 - Workspaces are written only through `PUT /api/workspace/workspaces/:id` (token) and read by in-process plugins; no tool or model-visible text
   reaches them, and the service has no `serviceMethods`, so a process plugin cannot read other chats' workspaces (K-8 class).
-- `workspace.select` counts only with actor `user` and no `origin` (the kernel lets only the UI and the workspace plugin write the kind).
+- `workspace.select` counts only with actor `user` and no `origin` (the UI), or actor and `origin` `workspace` (the plugin's default pick for a new chat, see below). The kernel stamps `origin` and lets only the plugin named by the kind's prefix write it, so no other plugin can make either.
+- The default pick is written only for a `session` event with actor `user` and no `origin` (not a fork, a feed or a plugin's session), and only for a workspace that exists; it gives a new chat what the user already saved, nothing a plugin chose.
 - A section never carries what decides code on the host: sandbox limits are a fixed, checked list (`limits.ts`); `runArgs`, `envFile`, `podman`,
-  `nft`, `nsenter`, `workdir`, `mountDir` and every `handEdit` field are refused by name. Mounts and repos are `root:path` and go through the same
+  `nft`, `nsenter`, `workdir`, `mountDir`, `gpuDevice` and every `handEdit` field are refused by name. `gpus: "all"` only switches on the
+  device the operator set in `gpuDevice` (a CDI name; empty means no workspace can ask for a GPU): a workspace never names a device, and a
+  GPU is access to host hardware, so a managed kernel refuses the key. Mounts and repos are `root:path` and go through the same
   realpath checks as when picked in a chat. In a managed kernel limits only go down and `image`, `env`, `network` are refused.
+- `egress_allow` in a chat with a workspace saves the approved domain into that workspace (`workspace.amend`, which changes only the calling plugin's own section and only for in-process callers), so it is allowed for every chat using it, not for all chats; the approval card is the same. Without a workspace it adds to the global list.
 - A workspace can add egress domains without the approval card `egress_allow` shows, because it is saved by the user in the panel. Code with the
   API token can therefore also add them (the same trust as any config write; K-3/K-21 fixes keep it out of reach of plugin and model text).
 - Per-chat proxy credential: HMAC of the session id under a key made at kernel start, stored only as sha256 in `overlay.json` (0600), sent by the
-  container on every request. It is visible to anyone who can read that container's environment, or the `podman run` arguments of this user's
-  processes (the token only adds that chat's workspace domains). Unknown or missing credentials get the base allowlist.
+  container on every request. It reaches the container as `--env=HTTP_PROXY` (no value) with the value in the environment of the `podman`
+  process, so it is not in `podman run`'s arguments (`/proc/<pid>/cmdline` is readable by other local users; `/proc/<pid>/environ` is
+  not). It is still visible to code in that container, and to `podman inspect` and processes of the same user (the token only adds that chat's
+  workspace domains). Unknown or missing credentials get the base allowlist.
 
 ## Open gaps
 

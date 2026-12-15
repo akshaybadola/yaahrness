@@ -17,7 +17,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { boot, newSession, events, until, allowAll, REPO } from './helpers.mjs'
 import { layer } from '../sdk/workspace.ts'
-import { normalizeLimits, memBytes } from '../plugins/sandbox-podman/limits.ts'
+import { normalizeLimits, memBytes, tmpMBOf } from '../plugins/sandbox-podman/limits.ts'
+import { runKey, tmpfsFor } from '../plugins/sandbox-podman/engine.ts'
 import { createStore } from '../plugins/workspace/store.ts'
 
 const P = [
@@ -422,6 +423,14 @@ test('workspace egress: a per-chat credential adds the workspace domains, 407 as
       'i',
     ).exec(env)?.[1]
     assert.ok(token, env)
+    // the credential reaches the container through podman's environment, never through its argv
+    const argv = b.stubArgv().filter((x) => x[0] === 'run')
+    assert.ok(argv.length >= 1)
+    assert.ok(
+      argv.every((x) => !x.join(' ').includes(token)),
+      'token in podman run argv',
+    )
+    assert.ok(argv.some((x) => x.includes('--env=HTTPS_PROXY')))
     const otherEnv = await bash(b, other, 'env | grep -i https_proxy')
     const otherToken = new RegExp('https_proxy=http://s:([0-9a-f]{32})@', 'i').exec(otherEnv)?.[1]
     assert.ok(otherToken && otherToken !== token, 'each chat has its own credential')
@@ -453,6 +462,318 @@ test('workspace egress: a per-chat credential adds the workspace domains, 407 as
       'overlay cleared',
     )
     assert.equal((await connect(port, 'hf.example:443', `s:${token}`)).status, 403)
+  } finally {
+    await b.close()
+  }
+})
+
+test('store: the default workspace is saved, survives a reload and goes away with its workspace', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-default-'))
+  const s = createStore(dir)
+  assert.equal(s.getDefault(), null)
+  assert.throws(() => s.setDefault('nope'), /no workspace/)
+  s.put('a', { sections: {} })
+  s.setDefault('a')
+  assert.equal(createStore(dir).getDefault(), 'a')
+  assert.equal(s.delete('a'), true)
+  assert.equal(s.getDefault(), null)
+  assert.equal(createStore(dir).getDefault(), null)
+})
+
+test('workspace: new chats start with the default workspace; forks, system chats and a later pick are respected', async () => {
+  const root = hostFixture()
+  const b = await bootWith(root)
+  try {
+    assert.equal(
+      (await save(b, 'lm', { 'sandbox-podman': { mounts: [{ root: 'data', path: 'sandi' }] } }))
+        .status,
+      200,
+    )
+    assert.equal((await b.api('PUT', '/workspace/default', { workspace: 'nope' })).status, 400)
+    assert.equal((await b.api('PUT', '/workspace/default', { workspace: 'lm' })).status, 200)
+    assert.equal((await b.api('GET', '/workspace/default')).json.workspace, 'lm')
+    assert.equal((await b.api('GET', '/workspace/workspaces')).json.default, 'lm')
+    // a chat the user starts gets the pick, written by the plugin and trusted
+    const made = await b.api('POST', '/sessions', { title: 'x' })
+    const s = made.json.id
+    await until(() => b.kernel.store.open(s).latest('workspace.select'), 5000, 'default pick')
+    const ev = b.kernel.store.open(s).latest('workspace.select')
+    assert.deepEqual(ev.payload, { workspace: 'lm' })
+    assert.equal(ev.origin, 'workspace')
+    assert.match(await bash(b, s, 'cat /data/sandi/x.csv'), /a,b/)
+    assert.equal((await b.api('GET', `/workspace/sessions/${s}`)).json.workspace, 'lm')
+    // a session made by the system (or another plugin) is left alone
+    const sys = newSession(b)
+    await bash(b, sys, 'true')
+    assert.equal(b.kernel.store.open(sys).latest('workspace.select'), null)
+    // a fork gets no pick of its own: it follows its parent's
+    const f = b.kernel.store.fork(s, b.kernel.store.open(s).lastSeq).id
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(
+      b.kernel.store.open(f).events.filter((e) => e.kind === 'workspace.select').length,
+      0,
+    )
+    assert.equal((await b.api('GET', `/workspace/sessions/${f}`)).json.workspace, 'lm')
+    // the user can still choose the global settings in that chat
+    await post(b, s, 'workspace.select', { workspace: null })
+    assert.equal((await b.api('GET', `/workspace/sessions/${s}`)).json.workspace, null)
+    // clearing the default, or deleting the workspace, stops it for new chats
+    assert.equal((await b.api('PUT', '/workspace/default', { workspace: null })).status, 200)
+    const s2 = (await b.api('POST', '/sessions', { title: 'y' })).json.id
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(b.kernel.store.open(s2).latest('workspace.select'), null)
+    await b.api('PUT', '/workspace/default', { workspace: 'lm' })
+    await b.api('DELETE', '/workspace/workspaces/lm')
+    assert.equal((await b.api('GET', '/workspace/default')).json.workspace, null)
+    const s3 = (await b.api('POST', '/sessions', { title: 'z' })).json.id
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(b.kernel.store.open(s3).latest('workspace.select'), null)
+  } finally {
+    await b.close()
+  }
+})
+
+test('workspace egress: egress_allow in a chat with a workspace saves the domain in that workspace only', async () => {
+  const port = await freePort()
+  const root = hostFixture()
+  const b = await bootWith(
+    root,
+    ['workspace', 'sandbox-egress', 'sandbox-podman', 'code-exec', 'approvals'],
+    {
+      env: {
+        SANDBOX_NETWORK: 'auto',
+        SANDBOX_EGRESS_PORT: String(port),
+        SANDBOX_EGRESS_PROXY_ADDR: '127.0.0.1',
+        SANDBOX_NFT: path.join(REPO, 'tests/bin/nsenter'),
+      },
+    },
+  )
+  /** Call egress_allow and approve it. */
+  const allow = async (s, domain, id) => {
+    const p = b.kernel.tools.dispatch(s, {
+      id,
+      name: 'egress_allow',
+      args: { domain, reason: 'test' },
+    })
+    await until(() => b.kernel.tools.pending.has(`${s}:${id}`), 2000)
+    b.kernel.tools.resolveApproval(s, id, { granted: true, by: 'user' })
+    return p
+  }
+  /** The chat's proxy credential, read from inside its container. */
+  const tokenOf = async (s) =>
+    new RegExp('https_proxy=http://s:([0-9a-f]{32})@', 'i').exec(
+      await bash(b, s, 'env | grep -i https_proxy'),
+    )?.[1]
+  try {
+    await save(b, 'hf', { 'sandbox-egress': { allow: ['a.example'] } })
+    const s = newSession(b)
+    const mate = newSession(b)
+    const plain = newSession(b)
+    await post(b, s, 'workspace.select', { workspace: 'hf' })
+    await post(b, mate, 'workspace.select', { workspace: 'hf' })
+    const [ts, tm, tp] = [await tokenOf(s), await tokenOf(mate), await tokenOf(plain)]
+    const eg = b.kernel.services.get('egress').impl
+    // in a chat with a workspace: saved there, not in the global list
+    const r = await allow(s, 'https://New.Example/x', 'g1')
+    assert.ok(r.ok, JSON.stringify(r))
+    assert.match(r.content, /workspace "hf"/)
+    const ws = (await b.api('GET', '/workspace/workspaces')).json.workspaces.find(
+      (w) => w.id === 'hf',
+    )
+    assert.deepEqual(ws.sections['sandbox-egress'].allow, ['a.example', 'new.example'])
+    assert.ok(!eg.isAllowed('new.example'))
+    assert.ok(
+      !fs
+        .readFileSync(path.join(b.home, 'plugins/sandbox-egress/allow.txt'), 'utf8')
+        .includes('new.example'),
+    )
+    // the proxy: chats of that workspace reach it, a chat without one does not
+    const reach = async (t) => (await connect(port, 'new.example:443', `s:${t}`)).status
+    await until(async () => ![403, 407].includes(await reach(ts)), 5000, 'overlay')
+    assert.ok(![403, 407].includes(await reach(tm)), 'another chat of the workspace')
+    assert.equal(await reach(tp), 403)
+    assert.match(
+      await run(b, s, 'egress_list', {}).then((x) => x.content),
+      /new\.example \(workspace hf\)/,
+    )
+    assert.ok(
+      !(await run(b, plain, 'egress_list', {}).then((x) => x.content)).includes('new.example'),
+    )
+    // a chat without a workspace still adds to the global list
+    assert.ok((await allow(plain, 'global.example', 'g2')).ok)
+    assert.ok(eg.isAllowed('global.example'))
+    assert.ok(![403, 407].includes((await connect(port, 'global.example:443', `s:${tp}`)).status))
+    // a bad domain is refused and saves nothing
+    const bad = await allow(s, '10.0.0.1', 'g3')
+    assert.ok(!bad.ok)
+    assert.deepEqual(
+      (await b.api('GET', '/workspace/workspaces')).json.workspaces.find((w) => w.id === 'hf')
+        .sections['sandbox-egress'].allow,
+      ['a.example', 'new.example'],
+    )
+    // the service lets a plugin change only its own section: no caller, no change
+    assert.throws(
+      () => b.kernel.services.get('workspace').impl.amend(s, () => ({})),
+      /calling plugin/,
+    )
+  } finally {
+    await b.close()
+  }
+})
+
+test('limits for compute: shm, tmp, file size, open files, idle, output, read size, gpus are checked', () => {
+  const open = { managed: false, gpuDevice: 'nvidia.com/gpu=all' }
+  const good = {
+    shmMB: 8192,
+    tmpMB: 4096,
+    maxFileMB: 20480,
+    nofile: 65536,
+    idleMin: 720,
+    maxOutputKB: 512,
+    maxReadMB: 200,
+    gpus: 'all',
+  }
+  assert.deepEqual(normalizeLimits(good, open), good)
+  for (const bad of [
+    { shmMB: 1 },
+    { tmpMB: 0 },
+    { maxFileMB: 0 },
+    { nofile: 10 },
+    { idleMin: 0 },
+    { idleMin: 20000 },
+    { maxOutputKB: 0 },
+    { maxOutputKB: 100000 },
+    { maxReadMB: 5000 },
+    { gpus: 'some' },
+    { gpus: true },
+    { shmMB: '64' },
+  ]) {
+    assert.throws(() => normalizeLimits(bad, open), Error, JSON.stringify(bad))
+  }
+  // no GPU device configured by the operator: a workspace cannot ask for one; "none" is fine
+  assert.throws(() => normalizeLimits({ gpus: 'all' }, { managed: false, gpuDevice: '' }), /GPU/)
+  assert.deepEqual(normalizeLimits({ gpus: 'none' }, { managed: false, gpuDevice: '' }), {
+    gpus: 'none',
+  })
+  // managed: only down from the operator's values, and no gpus
+  const managed = {
+    managed: true,
+    gpuDevice: 'nvidia.com/gpu=all',
+    global: {
+      memory: '2g',
+      cpus: '2',
+      pids: 512,
+      timeoutMs: 60000,
+      maxTimeoutMs: 600000,
+      maxDirMB: 500,
+      shmMB: 64,
+      maxFileMB: 1024,
+      nofile: 1024,
+      tmpMB: 256,
+      idleMin: 30,
+      maxOutputKB: 64,
+      maxReadMB: 20,
+    },
+  }
+  assert.deepEqual(normalizeLimits({ shmMB: 64, idleMin: 10, nofile: 512 }, managed), {
+    shmMB: 64,
+    idleMin: 10,
+    nofile: 512,
+  })
+  for (const bad of [
+    { shmMB: 128 },
+    { maxFileMB: 2048 },
+    { nofile: 4096 },
+    { tmpMB: 512 },
+    { idleMin: 60 },
+    { maxOutputKB: 128 },
+    { maxReadMB: 50 },
+    { gpus: 'all' },
+    { gpus: 'none' },
+  ]) {
+    assert.throws(() => normalizeLimits(bad, managed), /operator/, JSON.stringify(bad))
+  }
+})
+
+test('podman helpers: tmpfs size, tmpfs ceiling, which limits restart the container', () => {
+  assert.equal(tmpfsFor('/tmp:rw,size=256m', 2048), '/tmp:rw,size=2048m')
+  assert.equal(tmpfsFor('/tmp:rw,noexec', 512), '/tmp:rw,noexec,size=512m')
+  assert.equal(tmpfsFor('', 512), '/tmp:rw,size=512m')
+  assert.equal(tmpfsFor('/tmp:rw,size=256m', undefined), '/tmp:rw,size=256m')
+  assert.equal(tmpMBOf('/tmp:rw,size=1g'), 1024)
+  assert.equal(tmpMBOf('/tmp:rw,size=256m'), 256)
+  assert.equal(tmpMBOf('/tmp:rw'), 256)
+  assert.equal(tmpMBOf(''), 0)
+  assert.equal(runKey({ cpus: '4', timeoutMs: 5, idleMs: 9 }), runKey({ cpus: '4' }))
+  assert.notEqual(runKey({ cpus: '4' }), runKey({ cpus: '3' }))
+  assert.notEqual(runKey({ gpus: 'all' }), runKey({}))
+  assert.equal(runKey({ timeoutMs: 5, maxOutput: 7 }), '')
+})
+
+test('workspace: compute limits reach podman run; run-level edits restart, runtime ones do not', async () => {
+  const root = hostFixture()
+  const b = await bootWith(root)
+  try {
+    const lim = {
+      cpus: '8',
+      memory: '16g',
+      shmMB: 2048,
+      tmpMB: 4096,
+      maxFileMB: 4096,
+      nofile: 65536,
+      gpus: 'all',
+      idleMin: 600,
+      maxOutputKB: 512,
+      maxReadMB: 100,
+      timeoutMs: 3600000,
+      maxTimeoutMs: 7200000,
+    }
+    assert.equal((await save(b, 'gpu', { 'sandbox-podman': { limits: lim } })).status, 200)
+    const s = newSession(b)
+    const plain = newSession(b)
+    await post(b, s, 'workspace.select', { workspace: 'gpu' })
+    await bash(b, s, 'true')
+    await bash(b, plain, 'true')
+    const a = runs(b, s)[0]
+    assert.ok(a.includes('--shm-size=2048m'), a.join(' '))
+    assert.ok(a.includes('--tmpfs=/tmp:rw,size=4096m'))
+    assert.ok(a.includes(`--ulimit=fsize=${4096 * 1048576}`))
+    assert.ok(a.includes('--ulimit=nofile=65536'))
+    assert.ok(a.includes('--device=nvidia.com/gpu=all'))
+    // the chat without a workspace keeps today's flags: no GPU, no shm option, fixed ulimits
+    const p = runs(b, plain)[0]
+    assert.ok(!p.some((x) => x.startsWith('--device=') || x.startsWith('--shm-size')))
+    assert.ok(p.includes('--tmpfs=/tmp:rw,size=256m'))
+    assert.ok(p.includes(`--ulimit=fsize=${1024 * 1048576}`) && p.includes('--ulimit=nofile=1024'))
+    // runtime limits: a bigger output cap and read cap than the global ones
+    const sb = b.kernel.services.get('sandbox').impl
+    const big = ['sh', '-c', 'head -c 200000 /dev/zero | tr "\\0" a']
+    assert.equal((await sb.exec({ session: s, argv: big })).stdout.length, 200000)
+    const cut = await sb.exec({ session: plain, argv: big })
+    assert.equal(cut.truncated, true)
+    assert.equal(cut.stdout.length, 64 * 1024)
+    // changing only runtime limits does not restart the container (background jobs survive)
+    const before = runs(b, s).length
+    await save(b, 'gpu', {
+      'sandbox-podman': { limits: { ...lim, timeoutMs: 1800000, idleMin: 300 } },
+    })
+    await bash(b, s, 'true')
+    assert.equal(runs(b, s).length, before)
+    // a run-level change (shm) restarts it with the new flag; so does turning the GPU off
+    await save(b, 'gpu', { 'sandbox-podman': { limits: { ...lim, shmMB: 4096, gpus: 'none' } } })
+    await bash(b, s, 'true')
+    const c = runs(b, s).at(-1)
+    assert.equal(runs(b, s).length, before + 1)
+    assert.ok(c.includes('--shm-size=4096m') && !c.some((x) => x.startsWith('--device=')))
+    // the API refuses what the checks refuse
+    assert.equal(
+      (await save(b, 'bad', { 'sandbox-podman': { limits: { gpus: 'nvidia.com/gpu=0' } } })).status,
+      400,
+    )
+    assert.equal(
+      (await save(b, 'bad', { 'sandbox-podman': { limits: { shmMB: 2, runArgs: [] } } })).status,
+      400,
+    )
   } finally {
     await b.close()
   }

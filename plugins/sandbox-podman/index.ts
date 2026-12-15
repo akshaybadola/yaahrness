@@ -19,7 +19,7 @@ import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.ts'
 import { refusedFolder } from '../../sdk/roots.ts'
 import { layer, ownVersion } from '../../sdk/workspace.ts'
 import type { MountSpec } from './mounts.ts'
-import { normalizeLimits, toSession } from './limits.ts'
+import { normalizeLimits, tmpMBOf, toSession } from './limits.ts'
 import type { RawLimits } from './limits.ts'
 
 /** The `sandbox-podman` section of a workspace. */
@@ -154,7 +154,15 @@ export default {
         timeoutMs: cfg.timeoutMs,
         maxTimeoutMs: cfg.maxTimeoutMs,
         maxDirMB: cfg.maxDirBytes / 1048576,
+        shmMB: 64,
+        maxFileMB: 1024,
+        nofile: 1024,
+        tmpMB: tmpMBOf(cfg.tmpfs),
+        idleMin: cfg.idleMs / 60_000,
+        maxOutputKB: cfg.maxOutput / 1024,
+        maxReadMB: cfg.maxReadBytes / 1048576,
       },
+      gpuDevice: cfg.gpuDevice,
     })
     const registered = workspace?.register('sandbox-podman', {
       version: ownVersion(import.meta.url),

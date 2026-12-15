@@ -411,6 +411,13 @@ export interface WorkspaceService {
   resolve<T = unknown>(session: string, plugin: string): WorkspaceResolved<T> | null
   /** called after a workspace was saved or deleted: `(workspaceId)` */
   onChange(fn: (id: string) => void): () => void
+  /**
+   * Change the calling plugin's own section of the chat's workspace (saved for every chat that uses
+   * it). `change` gets the current section (or null) and returns the new one, which the plugin's
+   * `normalize` checks. Returns null, changing nothing, when the chat has no workspace. Only the
+   * caller's own section can be changed (the kernel tells the service who is calling).
+   */
+  amend<T = unknown>(session: string, change: (current: T | null) => T): { id: string } | null
 }
 
 // ---------------------------------------------------------------- the registry

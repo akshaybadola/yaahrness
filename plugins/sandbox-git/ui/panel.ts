@@ -18,6 +18,8 @@ interface Mounts {
   dir: string
   roots: string[]
   mounts: Array<{ root: string; path: string; as: string; ok: boolean; error?: string }>
+  /** set when the list comes from the chat's workspace (no newer list of its own) */
+  workspace?: string
 }
 
 type Ctx = PanelCtx
@@ -33,6 +35,28 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
   let session = ctx.session
   let api = ctx.api
   let msg = ''
+  let off: () => void = () => {}
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  /**
+   * Redraw when this chat's folders, repos or workspace pick change (a workspace import lands a
+   * moment after the pick, so its result line triggers one more).
+   */
+  const listen = () => {
+    off()
+    off = api.onGlobal('session', (e: { session?: string; kind?: string }) => {
+      const kinds = [
+        'workspace.select',
+        'sandbox-podman.mounts',
+        'sandbox-git.repo',
+        'sandbox-git.workspace',
+      ]
+      if (e.session === session && e.kind && kinds.includes(e.kind)) {
+        clearTimeout(timer)
+        timer = setTimeout(() => void draw(), 150)
+      }
+    })
+  }
 
   /** Show a message under the panel. */
   const say = (text: string) => {
@@ -80,6 +104,15 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
         ),
       )
       return box
+    }
+    if (m.workspace) {
+      box.append(
+        h(
+          'div',
+          { style: 'color:var(--muted,#888)' },
+          `From workspace "${m.workspace}". Changing the list here gives this chat its own list.`,
+        ),
+      )
     }
     /** Save the data folders (the sandbox restarts on its next use). */
     const save = async (mounts: Array<{ root: string; path: string; as?: string }>) => {
@@ -302,16 +335,20 @@ export function mount(host: HTMLElement, ctx: Ctx): Mounted<Ctx> {
     )
   }
 
+  listen()
   void draw()
   return {
     /** Props or chat changed. */
     update(c: Ctx) {
       session = c.session
       api = c.api
+      listen()
       draw()
     },
     /** Remove the panel. */
     destroy() {
+      off()
+      clearTimeout(timer)
       root.remove()
     },
   }

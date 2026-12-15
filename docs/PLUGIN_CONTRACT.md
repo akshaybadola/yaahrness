@@ -247,6 +247,8 @@ section < the chat's own event when it is newer than the chat's last `workspace.
 and again on every `resolve`); nothing a user could not already set in that plugin may become settable through it, and settings that decide
 what runs on the host stay out. The workspace plugin lists the plugin versions it works with (`SUPPORTED`); a plugin outside its range does not
 register and keeps using its own config. The service is in process only. Plugins do not write each other's `<plugin>.*` events, so a workspace is always a layer to read, never a copy.
+A plugin that must save something into the chat's workspace (sandbox-egress: an approved domain) calls `workspace.amend(session, change)` (service 1.1.0, declare `^1.1.0`): it changes only the caller's own section, runs `normalize` on the result and returns `null` when the chat has no workspace, so the caller falls back to its global setting.
+The workspace plugin itself may set a default workspace for new chats: it subscribes `session` and appends `workspace.select` (actor and `origin` `workspace`; `trusted()` in `plugins/workspace/index.ts` accepts only that and the UI's own pick), so managed plugins need nothing extra to follow it.
 
 ## Dependencies (`provides`, `requires`, `optional`, `engines`)
 

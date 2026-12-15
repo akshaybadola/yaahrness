@@ -1,6 +1,6 @@
 {
   "id": "sandbox-podman",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "tenancy": "user",
   "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
   "runtime": "node",
@@ -384,6 +384,18 @@
         "default": "/tmp:rw,size=256m",
         "help": "tmpfs mount (podman --tmpfs syntax); empty disables it.",
         "label": "tmpfs"
+      },
+      {
+        "key": "gpuDevice",
+        "group": "Podman",
+        "handEdit": true,
+        "default": "nvidia.com/gpu=all",
+        "type": "string",
+        "label": "GPU device for workspaces",
+        "apply": "sandbox",
+        "help": "CDI device passed (podman --device) to a chat whose workspace sets limits.gpus to \"all\". Needs the host's CDI spec (nvidia-ctk cdi generate). Empty: no workspace can ask for a GPU.",
+        "env": "SANDBOX_GPU_DEVICE",
+        "placeholder": "nvidia.com/gpu=all"
       },
       {
         "key": "tenant",

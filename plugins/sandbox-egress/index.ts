@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
 import { num } from '../../kernel/util.ts'
 import type { EgressService } from '../../sdk/services.ts'
-import type { PluginApi } from '../../sdk/types.ts'
+import type { PluginApi, ToolContext } from '../../sdk/types.ts'
 import { ownVersion } from '../../sdk/workspace.ts'
 import { createAllowlist, normalizeDomain } from './allowlist.ts'
 
@@ -285,7 +285,8 @@ export default {
       description:
         'Ask the user to allow the sandbox to reach an additional internet domain ' +
         '(e.g. "huggingface.co" or "*.githubusercontent.com"). The user must approve. ' +
-        'Allowed domains stay allowed.',
+        'Allowed domains stay allowed. In a chat that uses a workspace the domain is added to that ' +
+        'workspace (every chat using it); otherwise it is allowed for all chats.',
       parameters: {
         type: 'object',
         required: ['domain', 'reason'],
@@ -298,7 +299,22 @@ export default {
         },
       },
       /** Add the domain after the human approved this call. */
-      run: async ({ domain }: { domain?: unknown }) => {
+      run: async ({ domain }: { domain?: unknown }, ctx: ToolContext) => {
+        // a chat with a workspace: the domain is saved in that workspace (its other chats get it,
+        // chats without it do not); no workspace: the global list, as before
+        const scoped = workspace ? normalizeDomain(domain) : null
+        const w =
+          workspace && scoped
+            ? workspace.amend<{ allow?: string[] }>(ctx.session, (cur) => ({
+                allow: [...(cur?.allow ?? []), scoped],
+              }))
+            : null
+        if (w && scoped) {
+          return {
+            content: `Allowed ${scoped} for workspace "${w.id}" (every chat that uses it). It is reachable from the sandbox now (use proxy-aware tools: pip, npm, curl, git).`,
+            data: { domain: scoped, workspace: w.id, allowlist: allowlist.list() },
+          }
+        }
         const added = allowlist.add(domain)
         reload()
         return {
@@ -314,7 +330,14 @@ export default {
       description: 'List the internet domains the sandbox may reach.',
       parameters: { type: 'object', properties: {} },
       /** Return the allowlist, one host per line. */
-      run: async () => ({ content: allowlist.list().join('\n') || '(none)' }),
+      run: async (_args: unknown, ctx: ToolContext) => {
+        const w = workspace?.resolve<{ allow?: string[] }>(ctx.session, 'sandbox-egress')
+        const lines = [
+          ...allowlist.list(),
+          ...(w?.value.allow ?? []).map((d) => `${d} (workspace ${w!.id})`),
+        ]
+        return { content: lines.join('\n') || '(none)' }
+      },
     })
 
     // older sessions contain x.egress events from the previous per-session proxy

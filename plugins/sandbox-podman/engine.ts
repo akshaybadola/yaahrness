@@ -278,6 +278,8 @@ export interface EngineConfig {
   runArgs: string[]
   readOnly: boolean
   tmpfs: string
+  /** CDI device a workspace's `gpus: "all"` passes (podman --device); '' = no GPU for anyone */
+  gpuDevice: string
   memory: string
   cpus: string
   pids: number
@@ -325,6 +327,7 @@ export function configFrom(
     runArgs: parseRunArgs(env.SANDBOX_RUN_ARGS), // extra `podman run` arguments
     readOnly: (env.SANDBOX_READ_ONLY ?? '1') !== '0', // --read-only root filesystem
     tmpfs: env.SANDBOX_TMPFS ?? '/tmp:rw,size=256m', // '' disables
+    gpuDevice: env.SANDBOX_GPU_DEVICE ?? 'nvidia.com/gpu=all', // '' = a workspace cannot ask for a GPU
     memory: env.SANDBOX_MEMORY || '2g',
     cpus: env.SANDBOX_CPUS || '2',
     pids: num(env.SANDBOX_PIDS, 512),
@@ -353,6 +356,11 @@ export function configFrom(
   }
   if (maxReadMB !== undefined) {
     cfg.maxReadBytes = num(maxReadMB, 20) * 1024 * 1024
+  }
+  if (cfg.gpuDevice && !/^[A-Za-z0-9._/-]+=[A-Za-z0-9._-]+$/.test(cfg.gpuDevice)) {
+    throw new Error(
+      `SANDBOX_GPU_DEVICE must be a CDI device like nvidia.com/gpu=all (got "${cfg.gpuDevice}")`,
+    )
   }
   cfg.baseDir = path.resolve(cfg.baseDir)
   cfg.runArgs = parseRunArgs(cfg.runArgs)
@@ -414,6 +422,71 @@ export interface SessionLimits {
   network?: 'auto' | 'none' | 'egress'
   image?: string
   env?: Record<string, string>
+  /** /dev/shm size in MB (podman --shm-size) */
+  shmMB?: number
+  /** size of the /tmp tmpfs in MB */
+  tmpMB?: number
+  /** largest single file a process may write, MB (ulimit fsize) */
+  maxFileMB?: number
+  /** open files per process (ulimit nofile) */
+  nofile?: number
+  /** idle time before the container is stopped, ms */
+  idleMs?: number
+  /** stdout/stderr bytes kept per command */
+  maxOutput?: number
+  /** largest file read back out of the sandbox, bytes */
+  maxReadBytes?: number
+  /** pass the operator's GPU device (`gpuDevice`) */
+  gpus?: 'all' | 'none'
+}
+
+/** The fields of a session's limits that are arguments of `podman run` (a change restarts the container). */
+const RUN_FIELDS = [
+  'memory',
+  'cpus',
+  'pids',
+  'network',
+  'image',
+  'env',
+  'shmMB',
+  'tmpMB',
+  'maxFileMB',
+  'nofile',
+  'gpus',
+] as const
+
+/**
+ * Key of the limits that need a new container; the others (timeouts, output, idle...) apply to
+ * the running one, so changing them does not stop background jobs.
+ *
+ * Example: runKey({cpus: '4', timeoutMs: 5}) === runKey({cpus: '4'})   // true
+ */
+export function runKey(lim: SessionLimits): string {
+  const picked: Record<string, unknown> = {}
+  for (const f of RUN_FIELDS) {
+    if (lim[f] !== undefined) {
+      picked[f] = lim[f]
+    }
+  }
+  return Object.keys(picked).length ? JSON.stringify(picked) : ''
+}
+
+/**
+ * The `--tmpfs` value with a workspace's size: the global setting's mount and options, its size
+ * replaced (`/tmp:rw,size=256m` + 2048 → `/tmp:rw,size=2048m`).
+ *
+ * Example: tmpfsFor('/tmp:rw,size=256m', 2048)   // '/tmp:rw,size=2048m'
+ */
+export function tmpfsFor(global: string, mb: number | undefined): string {
+  if (!mb) {
+    return global
+  }
+  if (!global) {
+    return `/tmp:rw,size=${mb}m`
+  }
+  return /size=[^,]*/.test(global)
+    ? global.replace(/size=[^,]*/, `size=${mb}m`)
+    : `${global},size=${mb}m`
 }
 
 export interface EngineDeps {
@@ -545,7 +618,14 @@ export function createEngine(
       timeout = 15_000,
       input,
       maxBytes = 64 * 1024 * 1024,
-    }: { timeout?: number; input?: string | Buffer | undefined; maxBytes?: number } = {},
+      env,
+    }: {
+      timeout?: number
+      input?: string | Buffer | undefined
+      maxBytes?: number
+      /** extra variables for the podman process only (never put in its argv) */
+      env?: Record<string, string>
+    } = {},
   ): Promise<PodmanResult> =>
     new Promise((resolve0) => {
       const t0 = Date.now()
@@ -570,6 +650,7 @@ export function createEngine(
       let err = ''
       const c = spawn(cfg.podman, args, {
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+        ...(env ? { env: { ...process.env, ...env } } : {}),
       })
       const t = setTimeout(() => c.kill('SIGKILL'), timeout)
       c.stdout!.on('data', (d: Buffer) => {
@@ -598,8 +679,8 @@ export function createEngine(
       }
     })
   /** Backwards-compatible short form: podmanOnce(args, timeout). */
-  const podmanOnce = (args: string[], timeout?: number) =>
-    podman(args, timeout === undefined ? {} : { timeout })
+  const podmanOnce = (args: string[], timeout?: number, env?: Record<string, string>) =>
+    podman(args, { ...(timeout === undefined ? {} : { timeout }), ...(env ? { env } : {}) })
 
   /**
    * Validate a session id.
@@ -792,17 +873,27 @@ export function createEngine(
   ): Promise<{
     net: string
     env: string[]
+    /** values of `env`, given to the podman process (so they are not in its argv) */
+    inherit: Record<string, string>
     proxy: EgressProxy | null
     warning?: string
   }> {
-    const none = { net: 'none', env: [] as string[], proxy: null }
+    const none = { net: 'none', env: [] as string[], inherit: {}, proxy: null }
     if (mode === 'none' || !egress) {
       return none
     }
     try {
       const { net, proxy } = loopbackNetwork(cfg.egressNetwork, await egress.proxy(session))
-      const env = Object.entries(proxy.env || {}).map(([key, value]) => `--env=${key}=${value}`)
-      return { net, env, proxy }
+      // `--env=NAME` (no value) makes podman copy NAME from its own environment: the proxy URL
+      // carries the chat's credential and /proc/<pid>/cmdline is readable by other local users
+      const inherit: Record<string, string> = {}
+      for (const [key, value] of Object.entries(proxy.env || {})) {
+        if (!ENV_NAME_RE.test(key)) {
+          throw new Error(`invalid proxy variable name: ${key}`)
+        }
+        inherit[key] = String(value)
+      }
+      return { net, env: Object.keys(inherit).map((k) => `--env=${k}`), inherit, proxy }
     } catch (error) {
       if (mode === 'egress') {
         throw new Error(`Sandbox egress unavailable: ${(error as Error).message}`)
@@ -893,7 +984,7 @@ export function createEngine(
       const mounts = await mountsOf(session)
       const lim = limitsOf(session)
       // mounts and limits are fixed at `run`: a change restarts the container (files stay)
-      const key = JSON.stringify(mounts) + (Object.keys(lim).length ? JSON.stringify(lim) : '')
+      const key = JSON.stringify(mounts) + runKey(lim)
       const e = await podmanOnce(['container', 'exists', name])
       if (e.code === 0) {
         if ((mountKeys.get(session) ?? '[]') === key) {
@@ -926,6 +1017,10 @@ export function createEngine(
     lim: SessionLimits,
   ): Promise<{ started: boolean }> {
     const network = await networkFor(session, lim.network ?? cfg.network)
+    if (lim.gpus === 'all' && !cfg.gpuDevice) {
+      throw new Error('This workspace asks for a GPU, but no GPU device is configured (gpuDevice).')
+    }
+    const gpuArgs = lim.gpus === 'all' ? [`--device=${cfg.gpuDevice}`] : []
     const user = cfg.tenant && USER_RE.test(cfg.tenant) ? cfg.tenant : ''
     const args = [
       'run',
@@ -938,15 +1033,17 @@ export function createEngine(
       ...(user ? [`--label=${USER_LABEL}=${user}`] : []), // the operator lists one user's containers
       '--entrypoint=', // ignore the image's ENTRYPOINT (CUDA/ML images wrap or break our command)
       ...(cfg.readOnly ? ['--read-only'] : []),
-      ...(cfg.tmpfs ? [`--tmpfs=${cfg.tmpfs}`] : []),
+      ...(cfg.tmpfs || lim.tmpMB ? [`--tmpfs=${tmpfsFor(cfg.tmpfs, lim.tmpMB)}`] : []),
+      ...(lim.shmMB ? [`--shm-size=${lim.shmMB}m`] : []),
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges',
       `--pids-limit=${lim.pids ?? cfg.pids}`,
       `--memory=${lim.memory ?? cfg.memory}`,
       `--memory-swap=${lim.memory ?? cfg.memory}`,
       `--cpus=${lim.cpus ?? cfg.cpus}`,
-      '--ulimit=fsize=1073741824',
-      '--ulimit=nofile=1024',
+      `--ulimit=fsize=${(lim.maxFileMB ?? 1024) * 1048576}`,
+      `--ulimit=nofile=${lim.nofile ?? 1024}`,
+      ...gpuArgs,
       ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
       ...(cfg.user ? [`--user=${cfg.user}`] : []),
       ...(cfg.init === 'podman' ? ['--init'] : []),
@@ -963,7 +1060,7 @@ export function createEngine(
       'sleep',
       'infinity',
     ]
-    const r = await podmanOnce(args, 60_000)
+    const r = await podmanOnce(args, 60_000, network.inherit)
     if (r.code !== 0) {
       throw new Error(`Could not start the sandbox container: ${r.out.trim().split('\n').pop()}`)
     }
@@ -1070,21 +1167,12 @@ export function createEngine(
     rel: string,
   ): Promise<{ data: Buffer; size: number; mime: string }> {
     const full = inWorkdir(cfg.workdir, rel)
+    const maxRead = limitsOf(session).maxReadBytes ?? cfg.maxReadBytes
     return locked(session, async () => {
       await ensure(session)
       const r = await podman(
-        [
-          'exec',
-          cname(session),
-          'sh',
-          '-c',
-          READ_SH,
-          'sh',
-          full,
-          cfg.workdir,
-          String(cfg.maxReadBytes),
-        ],
-        { timeout: 60_000, maxBytes: cfg.maxReadBytes },
+        ['exec', cname(session), 'sh', '-c', READ_SH, 'sh', full, cfg.workdir, String(maxRead)],
+        { timeout: 60_000, maxBytes: maxRead },
       )
       const status = ({ 3: 403, 4: 404, 5: 413 } as Record<number, number>)[r.code]
       if (r.code !== 0) {
@@ -1246,7 +1334,7 @@ export function createEngine(
           if (!text) {
             return
           }
-          const room = cfg.maxOutput - res[key].length
+          const room = (lim.maxOutput ?? cfg.maxOutput) - res[key].length
           if (room > 0) {
             const kept = text.slice(0, room)
             res[key] += kept
@@ -1364,7 +1452,11 @@ export function createEngine(
   /** Every minute: stop containers that have been idle longer than the configured time. */
   const reaper = setInterval(() => {
     for (const [s, t] of lastUsed) {
-      if (Date.now() - t > cfg.idleMs && !busy.has(s) && !ptys.get(s)?.size) {
+      if (
+        Date.now() - t > (limitsOf(s).idleMs ?? cfg.idleMs) &&
+        !busy.has(s) &&
+        !ptys.get(s)?.size
+      ) {
         lastUsed.delete(s)
         killContainer(s).catch(() => {})
       }

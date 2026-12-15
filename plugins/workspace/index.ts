@@ -22,10 +22,10 @@ import { PLUGIN_RE, checkId, createStore } from './store.ts'
  * does not register: it keeps its own config, and the panel says why.
  */
 export const SUPPORTED: Record<string, string> = {
-  'sandbox-podman': '>=1.2.0 <2.0.0',
+  'sandbox-podman': '>=1.3.0 <2.0.0',
   'sandbox-files': '>=1.1.0 <2.0.0',
   'sandbox-git': '>=0.2.0 <1.0.0',
-  'sandbox-egress': '>=3.1.0 <4.0.0',
+  'sandbox-egress': '>=3.2.0 <4.0.0',
   'agent-loop': '>=1.1.0 <2.0.0',
 }
 
@@ -35,9 +35,23 @@ const sendJson = (res: ServerResponse, body: unknown, status = 200) => {
   res.end(JSON.stringify(body))
 }
 
-/** A `workspace.select` event the UI (the user) posted; the kernel only lets the UI or us write one. */
+/**
+ * A `workspace.select` event the UI (the user) posted, or one this plugin wrote for a new chat (the
+ * default workspace). The kernel stamps `origin` and only lets the plugin named by the kind's prefix
+ * write it, so no other plugin can make either.
+ */
 const trusted = (e: PluginEvent | null): e is PluginEvent =>
-  !!e && e.actor === 'user' && !e['origin']
+  !!e &&
+  ((e.actor === 'user' && !e['origin']) || (e.actor === 'workspace' && e['origin'] === 'workspace'))
+
+/**
+ * Is this `session` event a chat the user started (the "New chat" button, not a fork, an import,
+ * a feed or another plugin's session)?
+ */
+const newUserChat = (e: PluginEvent): boolean => {
+  const p = (e.payload ?? {}) as { fork?: unknown; feed?: unknown }
+  return e.actor === 'user' && !e['origin'] && !p.fork && !p.feed
+}
 
 export default {
   /** Plugin entry point. */
@@ -67,7 +81,44 @@ export default {
       return typeof id === 'string' ? { id, since: e.seq } : null
     }
 
-    const service: WorkspaceService = {
+    /** `amend` for one plugin: change its section of the chat's workspace. */
+    const amendFor = (plugin: string, session: string, change: (cur: unknown) => unknown) => {
+      const section = sections.get(plugin)
+      if (!section) {
+        throw new Error(`${plugin} has no registered workspace section`)
+      }
+      const sel = selected(session)
+      const w = sel ? store.get(sel.id) : null
+      if (!sel || !w) {
+        return null
+      }
+      const current = plugin in w.sections ? section.normalize(w.sections[plugin]) : null
+      const next = section.normalize(change(current))
+      store.put(sel.id, { title: w.title, sections: { ...w.sections, [plugin]: next } })
+      changed(sel.id)
+      return { id: sel.id }
+    }
+
+    const service: WorkspaceService & {
+      forCaller(caller: { plugin: string; inproc: boolean }): WorkspaceService
+    } = {
+      /** Never called without a caller (the kernel gives plugins the `forCaller` view). */
+      amend() {
+        throw new Error('amend needs a calling plugin')
+      },
+      /** The service as one plugin sees it: `amend` changes only that plugin's own section. */
+      forCaller(caller) {
+        return {
+          ...service,
+          /** Change the caller's own section (in-process callers only). */
+          amend(session, change) {
+            if (!caller.inproc) {
+              throw new Error('workspace.amend is for plugins in the kernel process')
+            }
+            return amendFor(caller.plugin, session, change as (cur: unknown) => unknown)
+          },
+        }
+      },
       /** Register a plugin's section if its version is supported. */
       register(plugin, section) {
         const range = SUPPORTED[plugin]
@@ -116,6 +167,22 @@ export default {
     }
     k.services.provide('workspace', service)
 
+    // new chats start with the default workspace (the pick is an ordinary workspace.select, so the
+    // chat can change it, and its own later events still win over it)
+    k.events.on('session', (e: PluginEvent) => {
+      const id = store.getDefault()
+      if (!id || !newUserChat(e)) {
+        return
+      }
+      try {
+        k.log.append(e.session, 'workspace.select', { workspace: id })
+      } catch (err) {
+        k.logger.warn(
+          `default workspace "${id}" not applied to ${e.session}: ${(err as Error).message}`,
+        )
+      }
+    })
+
     // the user's pick: {workspace: id|null} (null: none)
     k.events.acceptUser('workspace.select', {
       /** Only a saved workspace id, or null. */
@@ -161,6 +228,7 @@ export default {
     k.http.route('GET', '/workspaces', (req, res) => {
       sendJson(res, {
         workspaces: store.list().map(([id, w]) => ({ id, ...w })),
+        default: store.getDefault(),
         plugins: [
           ...[...sections].map(([plugin, s]) => ({
             plugin,
@@ -231,6 +299,26 @@ export default {
         }
       },
     )
+
+    // GET -> {workspace: id|null}: the workspace new chats start with
+    k.http.route('GET', '/default', (req, res) => {
+      sendJson(res, { workspace: store.getDefault() })
+    })
+
+    // PUT {workspace: id|null} -> {workspace}: set or clear it (chats that already exist keep theirs)
+    k.http.route('PUT', '/default', async (req, res, { json }) => {
+      try {
+        const body = (await json()) || {}
+        const id = body.workspace ?? null
+        if (id !== null && typeof id !== 'string') {
+          throw new Error('workspace must be an id or null')
+        }
+        store.setDefault(id)
+        sendJson(res, { workspace: store.getDefault() })
+      } catch (e) {
+        sendJson(res, { error: (e as Error).message }, 400)
+      }
+    })
 
     // GET -> {workspace: id|null, since}: the chat's pick
     k.http.route('GET', '/sessions/:id', (req, res, { params }) => {

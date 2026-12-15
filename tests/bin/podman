@@ -57,13 +57,19 @@ function flagValue(flags, prefix) {
   return flag ? flag.slice(prefix.length) : undefined
 }
 
-/** The --env=K=V flags as an object. */
+/** The --env=K=V flags as an object (`--env=K` copies K from this process's environment, as podman does). */
 function envOf(flags) {
   const env = {}
   for (const flag of flags.filter((f) => f.startsWith('--env='))) {
     const text = flag.slice(6)
     const eq = text.indexOf('=')
-    env[text.slice(0, eq)] = text.slice(eq + 1)
+    if (eq < 0) {
+      if (process.env[text] !== undefined) {
+        env[text] = process.env[text]
+      }
+    } else {
+      env[text.slice(0, eq)] = text.slice(eq + 1)
+    }
   }
   return env
 }

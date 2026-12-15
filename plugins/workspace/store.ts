@@ -31,6 +31,10 @@ export interface Store {
   get(id: string): Workspace | null
   put(id: string, w: { title?: string; sections: Record<string, unknown> }): Workspace
   delete(id: string): boolean
+  /** The workspace new chats start with, or null (also null when it was deleted). */
+  getDefault(): string | null
+  /** Set it (a saved workspace id) or clear it (null). */
+  setDefault(id: string | null): void
 }
 
 /** Is it a plain object? */
@@ -55,6 +59,7 @@ export function checkId(id: unknown): string {
 export function createStore(dir: string, warn: (msg: string) => void = () => {}): Store {
   const file = path.join(dir, 'workspaces.json')
   let data = new Map<string, Workspace>()
+  let dflt: string | null = null
 
   /** Read the file into `data`. */
   const load = () => {
@@ -69,6 +74,10 @@ export function createStore(dir: string, warn: (msg: string) => void = () => {})
       const ws = isObj(j) && isObj(j['workspaces']) ? j['workspaces'] : null
       if (!ws) {
         throw new Error('no "workspaces" object')
+      }
+      const d = isObj(j) ? j['default'] : null
+      if (typeof d === 'string' && ID_RE.test(d)) {
+        dflt = d
       }
       for (const [id, w] of Object.entries(ws)) {
         if (!ID_RE.test(id) || !isObj(w) || !isObj(w['sections'])) {
@@ -95,13 +104,18 @@ export function createStore(dir: string, warn: (msg: string) => void = () => {})
         // ignore: the next save replaces it
       }
       data = new Map()
+      dflt = null
     }
   }
   load()
 
   /** Write the file (tmp + rename, 0600). */
   const save = () => {
-    const body = JSON.stringify({ version: 1, workspaces: Object.fromEntries(data) }, null, 2)
+    const body = JSON.stringify(
+      { version: 1, ...(dflt ? { default: dflt } : {}), workspaces: Object.fromEntries(data) },
+      null,
+      2,
+    )
     if (body.length > MAX_BYTES) {
       throw new Error(`workspaces are over ${MAX_BYTES / 1024} KB in total`)
     }
@@ -145,14 +159,37 @@ export function createStore(dir: string, warn: (msg: string) => void = () => {})
       if (!prev) {
         return false
       }
+      const wasDefault = dflt === id
       data.delete(id)
+      if (wasDefault) {
+        dflt = null
+      }
       try {
         save()
       } catch (e) {
         data.set(id, prev)
+        if (wasDefault) {
+          dflt = id
+        }
         throw e
       }
       return true
+    },
+    /** The default workspace, if it still exists. */
+    getDefault: () => (dflt && data.has(dflt) ? dflt : null),
+    /** Set or clear the default workspace (the file is written before the change counts). */
+    setDefault(id) {
+      if (id !== null && !data.has(checkId(id))) {
+        throw new Error(`no workspace "${id}"`)
+      }
+      const prev = dflt
+      dflt = id
+      try {
+        save()
+      } catch (e) {
+        dflt = prev
+        throw e
+      }
     },
   }
 }
