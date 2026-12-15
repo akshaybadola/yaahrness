@@ -319,6 +319,66 @@ test('notes over notesTokens: the oldest segments are merged, the newest stays',
   }
 })
 
+test('a user message cut by compaction names read_message; it pages the rest from the log', async () => {
+  const b = await bootWith({ hideToolResults: { enabled: false } })
+  try {
+    const s = newSession(b)
+    // tools are offered only when some plugin tool is on
+    b.kernel.tools.register({ name: 'noop', tier: 'READ', run: () => 'ok' }, 'tester')
+    /** Notes for a summary call, else a short answer. */
+    const reply = (req) =>
+      /^Write notes on/.test(req.messages.at(-1).content) ? { content: 'NOTES' } : { content: 'ok' }
+    globalThis.__llm.script.length = 0
+    globalThis.__llm.requests.length = 0
+    for (let i = 0; i < 4; i += 1) {
+      globalThis.__llm.script.push(reply)
+    }
+    await send(b, s, 'D'.repeat(12000) + 'E'.repeat(3000))
+    await finished(b, s)
+    const names = (req) => (req.tools || []).map((t) => t.function.name)
+    assert.ok(!names(globalThis.__llm.requests.at(-1)).includes('read_message'), 'no summary yet')
+    const first = events(b, s, 'user')[0].seq
+    await send(b, s, 'second')
+    await finished(b, s)
+    const r = await b.api('POST', `/agent-loop/sessions/${s}/compact`, { keep: 2 })
+    assert.equal(r.status, 200, JSON.stringify(r.json))
+    const asst = events(b, s, 'assistant')[0].seq
+
+    globalThis.__llm.script.length = 0
+    globalThis.__llm.script.push(tc('m1', 'read_message', { seq: first, offset: 12000 }))
+    globalThis.__llm.script.push(tc('m2', 'read_message', { seq: first, offset: 0, length: 5 }))
+    globalThis.__llm.script.push(tc('m3', 'read_message', { seq: asst }))
+    globalThis.__llm.script.push(tc('m4', 'read_message', { seq: 'x' }))
+    globalThis.__llm.script.push({ content: 'done' })
+    await send(b, s, 'go on')
+    await finished(b, s)
+    const req = globalThis.__llm.requests.at(-1)
+    assert.ok(names(req).includes('read_message'), 'offered once a summary exists')
+    const marker = `…[3000 more characters. read_message {"seq":${first},"offset":12000} shows the rest]`
+    assert.ok(
+      req.messages.some((m) => String(m.content).includes(marker)),
+      'the cut marker names the call',
+    )
+    const [rest, head, notUser, bad] = req.messages
+      .filter((m) => m.role === 'tool')
+      .map((m) => m.content)
+    assert.equal(
+      rest,
+      `[#${first}, as the user wrote it; characters 12000–15000 of 15000]\n${'E'.repeat(3000)}`,
+    )
+    assert.equal(
+      head,
+      `[#${first}, as the user wrote it; characters 0–5 of 15000]\nDDDDD\n` +
+        `…[14995 more characters; read_message {"seq":${first},"offset":5}]`,
+    )
+    assert.match(notUser, /is not a user message in this session/)
+    assert.match(bad, /"seq" must be an integer/, 'the kernel checks the schema')
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
 test('a log with an old summary keeps working; the next summary stacks on it', async () => {
   const b = await bootWith({ hideToolResults: { enabled: false } })
   try {

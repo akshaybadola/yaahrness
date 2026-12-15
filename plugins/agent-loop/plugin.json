@@ -213,6 +213,7 @@
       ],
       "register": [
         "read_result",
+        "read_message",
         "load_tools",
         "switch_mode"
       ]

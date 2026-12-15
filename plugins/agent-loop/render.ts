@@ -209,7 +209,8 @@ export interface UserBlockOptions {
 
 /**
  * What the user wrote in the summarized part of a log (every `user` event up to `upto` except the
- * pinned ones, which are shown whole), copied from the log in code, never by the model. One
+ * pinned ones, which are shown whole), copied from the log in code, never by the model (a cut
+ * message ends with a marker naming the read_message call that shows the rest). One
  * message of text (with how many messages it holds and how many were left out), or null when there
  * is nothing to show. A long message is cut with a marker. The first message and the `protect`
  * ones (the messages the goal cites) are cut only at USER_PROTECTED_CHARS and keep their place
@@ -239,7 +240,8 @@ export function userBlockOf(
     if (text.length > limit) {
       text =
         text.slice(0, limit) +
-        `\n…[${text.length - limit} more characters, in event #${e.seq} of the log]`
+        `\n…[${text.length - limit} more characters. read_message ` +
+        `{"seq":${e.seq},"offset":${limit}} shows the rest]`
     }
     const n = e.payload?.images?.length ?? 0
     if (n) {
@@ -263,7 +265,9 @@ export function userBlockOf(
     let used = 0
     for (const l of kept) {
       if (l.size > share) {
-        l.text = `${l.text.slice(0, Math.floor(share * 3.5))}\n…[cut here; the whole message is event #${l.seq} of the log]`
+        l.text =
+          `${l.text.slice(0, Math.floor(share * 3.5))}\n…[cut here. read_message ` +
+          `{"seq":${l.seq}} shows the whole message]`
         l.size = Math.ceil(l.text.length / 3.5)
       }
       used += l.size

@@ -20,6 +20,7 @@ import {
   notesOf,
   notesParts,
   userBlockOf,
+  fence,
   goalOf,
   fixGoal,
   MASK_MIN_CHARS,
@@ -123,7 +124,7 @@ const SHA_RE = /^[a-f0-9]{64}$/
 export const estTokens = (x: unknown): number =>
   Math.ceil((typeof x === 'string' ? x : JSON.stringify(x ?? '')).length / 3.5)
 /** The agent loop's own tools (offered depending on config, never switched off per session). */
-const OWN_TOOLS = ['read_result', 'load_tools', 'switch_mode']
+const OWN_TOOLS = ['read_result', 'read_message', 'load_tools', 'switch_mode']
 import { fail, sendJson } from '../../kernel/util.ts'
 import { describeError } from '../../kernel/errors.ts'
 
@@ -547,6 +548,8 @@ export default {
           (t) =>
             // always: long results are truncated (kernel) and their stubs/notes point to it
             t.name === 'read_result' ||
+            // once a summary stands in for older events: cut user messages name it
+            (t.name === 'read_message' && summaryCover(k.log.readAll(session)).upto >= 0) ||
             (t.name === 'load_tools' && dynConf().enabled) ||
             (t.name === 'switch_mode' && !!modeState(session).id && !modeState(session).pinned),
         )
@@ -1683,6 +1686,67 @@ export default {
             ? `\n…[${rest} more characters; read_result with offset ${offset + page.length}]`
             : '')
         )
+      },
+    })
+
+    k.tools.register({
+      name: 'read_message',
+      tier: 'READ',
+      description:
+        'Show a message of the user that is cut or left out in your context; the cut names the ' +
+        'call, e.g. read_message {"seq":3,"offset":12000}. offset/length page through long messages.',
+      parameters: {
+        type: 'object',
+        properties: {
+          seq: { type: 'integer', minimum: 0, description: 'the message number (#N)' },
+          offset: { type: 'integer', minimum: 0, description: 'start character (default 0)' },
+          length: { type: 'integer', minimum: 1, maximum: 16000, description: 'default 12000' },
+        },
+        required: ['seq'],
+      },
+      /**
+       * Return (a page of) the text of a `user` event of this session's log. Only `user` events:
+       * no other kind (tool results have read_result) and nothing outside this session. A `user`
+       * event not written by the user (actor) is fenced as outside text (K-6).
+       *
+       * Example: run({seq: 3, offset: 12000}) // '[#3, as the user wrote it; characters 12000–24000 of 130724]\n…'
+       */
+      run: async (
+        { seq, offset = 0, length = 12000 }: { seq: number; offset?: number; length?: number },
+        ctx: ToolContext,
+      ) => {
+        if (!Number.isInteger(seq) || seq < 0) {
+          return { isError: true, content: 'seq must be a message number (#N).' }
+        }
+        if (!Number.isInteger(offset) || offset < 0) {
+          return { isError: true, content: 'offset must be an integer >= 0.' }
+        }
+        if (!Number.isInteger(length) || length < 1) {
+          return { isError: true, content: 'length must be an integer >= 1.' }
+        }
+        const len = Math.min(length, 16000)
+        const e = k.log.readAll(ctx.session).find((x: any) => x.seq === seq) as any
+        if (!e || e.kind !== 'user') {
+          return { isError: true, content: `#${seq} is not a user message in this session.` }
+        }
+        const full = String(e.payload?.text ?? '')
+        if (offset > full.length) {
+          return { isError: true, content: `#${seq} has ${full.length} characters.` }
+        }
+        const page = full.slice(offset, offset + len)
+        const rest = full.length - offset - page.length
+        const n = Array.isArray(e.payload?.images) ? e.payload.images.length : 0
+        const own = e.actor === 'user'
+        const head =
+          `[#${seq}, ${own ? 'as the user wrote it' : `written by ${String(e.actor).replace(/[^\w.-]/g, '')}, not the user`}` +
+          `${e.payload?.steer ? ' (added while you were working)' : ''}; ` +
+          `characters ${offset}–${offset + page.length} of ${full.length}` +
+          `${n ? `; ${n} image${n === 1 ? '' : 's'} not shown` : ''}]`
+        const more =
+          rest > 0
+            ? `\n…[${rest} more characters; read_message {"seq":${seq},"offset":${offset + page.length}}]`
+            : ''
+        return `${head}\n${own ? page : fence(page, `log #${seq}`)}${more}`
       },
     })
 

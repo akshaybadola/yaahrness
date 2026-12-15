@@ -221,7 +221,11 @@ test('userMessagesOf: a long message is cut; over the budget the oldest and newe
     log.push(ev('user', { text: `m${i} ` + 'y'.repeat(200) }))
   }
   const cut = userMessagesOf(log, 99, [], 100000)
-  assert.ok(cut.includes(`…[2006 more characters, in event #${first} of the log]`))
+  assert.ok(
+    cut.includes(
+      `…[2006 more characters. read_message {"seq":${first},"offset":12000} shows the rest]`,
+    ),
+  )
   const small = userMessagesOf(log, 99, [], 1200)
   assert.match(small, /#2: FIRST/)
   assert.match(small, /m39 /)
