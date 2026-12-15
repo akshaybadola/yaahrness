@@ -690,12 +690,50 @@ export default {
     }
 
     /**
-     * Run the tool calls of one reply. After a cancel, the remaining calls still get a logged
-     * call and result so the log stays consistent (every call has a result).
+     * Why a call of this step is refused before dispatch, or null. Only tools of the request run
+     * (`allowed`: the names offered, null when tools were off): a provider may return calls the
+     * request did not offer (a buggy server, a hostile endpoint), and policies alone would let READ
+     * tools and allowed ACT tools run in a chat whose tools are off. Per call, after that: an
+     * earlier call of this step (switch_mode) may have taken a tool away.
+     *
+     * Example: refusalOf(s, {name: 'bash'}, null)  // 'Tools are off in this chat: "bash" did not run.'
      */
-    async function runTools(session: string, parsed: ParsedCall[], signal: AbortSignal) {
+    function refusalOf(
+      session: string,
+      call: { name: string },
+      info: ToolInfo | undefined,
+      allowed: ReadonlySet<string> | null,
+    ): string | null {
+      if (!allowed) {
+        return `Tools are off in this chat: "${call.name}" did not run.`
+      }
+      const view = viewOf(session)
+      const why = info ? unavailableWhy(info, view) : null
+      if (why) {
+        return why
+      }
+      if (!allowed.has(call.name)) {
+        return info && info.owner !== k.id && toolOffered(info, view)
+          ? `Tool "${call.name}" was not offered in this step; it is offered from your next step.`
+          : `Tool "${call.name}" was not offered to you.`
+      }
+      return null
+    }
+
+    /**
+     * Run the tool calls of one reply; `offeredNames` are the tools of the request (null: tools
+     * off). After a cancel, the remaining calls still get a logged call and result so the log
+     * stays consistent (every call has a result).
+     */
+    async function runTools(
+      session: string,
+      parsed: ParsedCall[],
+      signal: AbortSignal,
+      offeredNames: readonly string[] | null,
+    ) {
       const infos = new Map(k.tools.list().map((t) => [t.name, t]))
-      if (dynConf().enabled) {
+      const allowed = offeredNames ? new Set(offeredNames) : null
+      if (allowed && dynConf().enabled) {
         // a call to a known tool that was not loaded yet (some models guess from the index): load it
         const loaded = loadedOf(session)
         const missing = activeTools(session)
@@ -703,13 +741,12 @@ export default {
           .map((t) => t.name)
         if (missing.length) {
           loadTools(session, { tools: missing })
+          missing.forEach((n) => allowed.add(n))
         }
       }
       for (const call of parsed) {
         if (!signal.aborted) {
-          const info = infos.get(call.name)
-          // per call: an earlier call of this step (switch_mode) may have changed what is offered
-          const why = info ? unavailableWhy(info, viewOf(session)) : null
+          const why = refusalOf(session, call, infos.get(call.name), allowed)
           const refused = why ? { ...call, unavailable: why } : call
           await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
@@ -1366,7 +1403,12 @@ export default {
             break
           }
           const modeSeq = modeState(session).seq
-          await runTools(session, parsed, signal)
+          await runTools(
+            session,
+            parsed,
+            signal,
+            tools ? tools.map((t: any) => String(t.function.name)) : null,
+          )
           if (signal.aborted) {
             break
           }

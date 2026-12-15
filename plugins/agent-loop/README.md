@@ -88,3 +88,7 @@ modes:
 - **Not a security boundary.** Toolsets and modes decide what the model is shown. Policies,
   approvals and the sandbox judge every call exactly as before; a call to a tool the mode hides is
   refused with a message naming the mode.
+- **Only tools of the request run.** A call the provider returns for a tool the request did not
+  offer is refused before dispatch (no policy, no approval card): every call when the chat's tools
+  are `off`, otherwise any name outside that step's tool list (agent-loop's own tools included).
+  With `dynamicTools`, a call to an active tool that is not loaded yet still loads and runs it.

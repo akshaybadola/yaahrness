@@ -319,6 +319,65 @@ test('notes over notesTokens: the oldest segments are merged, the newest stays',
   }
 })
 
+test('only tools of the request run: none with tools off, none outside the offered set', async () => {
+  const b = await boot({
+    plugins: P,
+    config: { plugins: { config: { approvals: { alwaysAllow: ['act_ok'] } } } },
+  })
+  try {
+    const s = newSession(b)
+    const ran = []
+    b.kernel.tools.register(
+      { name: 'peek', tier: 'READ', run: () => (ran.push('peek'), 'p') },
+      'tester',
+    )
+    b.kernel.tools.register(
+      { name: 'act_ok', tier: 'ACT', run: () => (ran.push('act_ok'), 'a') },
+      'tester',
+    )
+    const calls = (...names) => ({
+      toolCalls: names.map((name, i) => ({
+        id: `${name}-${i}-${Math.random()}`,
+        name,
+        arguments: '{}',
+      })),
+    })
+    globalThis.__llm.script.length = 0
+    globalThis.__llm.requests.length = 0
+    // a provider that returns calls although the request offered no tools
+    globalThis.__llm.script.push(calls('peek', 'act_ok'))
+    globalThis.__llm.script.push({ content: 'end' })
+    await b.api('POST', `/agent-loop/sessions/${s}/message`, {
+      text: 'hi',
+      settings: { tools: 'off' },
+    })
+    await finished(b, s)
+    assert.equal(globalThis.__llm.requests[0].tools, undefined)
+    assert.deepEqual(ran, [], 'nothing ran with tools off')
+    const off = events(b, s, 'tool_result').map((e) => e.payload)
+    assert.equal(off.length, 2, 'every call still has a result')
+    assert.ok(off.every((r) => !r.ok && /Tools are off in this chat/.test(r.content)))
+    assert.equal(events(b, s, 'approval_request').length, 0, 'no card for a call never offered')
+
+    // tools on: read_message is not offered before a summary; peek is
+    globalThis.__llm.script.push(calls('read_message', 'peek'))
+    globalThis.__llm.script.push({ content: 'end' })
+    await send(b, s, 'again')
+    await finished(b, s)
+    const offered = globalThis.__llm.requests.at(-1).tools.map((t) => t.function.name)
+    assert.ok(!offered.includes('read_message') && offered.includes('peek'))
+    assert.deepEqual(ran, ['peek'])
+    const on = events(b, s, 'tool_result')
+      .slice(2)
+      .map((e) => e.payload)
+    assert.match(on[0].content, /Tool "read_message" was not offered to you\./)
+    assert.equal(on[1].ok, true)
+    assertRebuildable(b, s)
+  } finally {
+    await b.close()
+  }
+})
+
 test('a user message cut by compaction names read_message; it pages the rest from the log', async () => {
   const b = await bootWith({ hideToolResults: { enabled: false } })
   try {
