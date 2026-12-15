@@ -9,7 +9,7 @@ Core plugins (`plugins/`):
 | plugin | what it does |
 |---|---|
 | `llm` | model providers (Azure OpenAI, OpenAI, Anthropic, Gemini, named OpenAI-compatible endpoints); every call logged as `llm_call` |
-| `agent-loop` | the agent: system prompt from plugin context blocks, tool loop, queued/steering messages, send-now, per-session settings and **per-session plugin switches** |
+| `agent-loop` | the agent: system prompt from plugin context blocks, tool loop, queued/steering messages, send-now, per-session settings and **per-session plugin and toolset switches**, **modes** (router, header chip, `switch_mode`, Agent view) |
 | `approvals` | asks before `ACT` tools (Ask / Auto / Always allow), always before `APPROVE` tools |
 | `sandbox-podman` | the `sandbox` service: rootless Podman, one container per chat, persistent workspace, read-only **data folders** per chat |
 | `sandbox-egress` | per-chat domain allowlist proxy (the agent can only *ask* for a domain) |
