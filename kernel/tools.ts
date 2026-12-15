@@ -11,6 +11,7 @@
  */
 import { validateArgs } from './util.ts'
 import { describeError } from './errors.ts'
+import { ID_RE } from './toolsets.ts'
 import type { EnvelopeSpec } from './mandates.ts'
 import type {
   ApprovalDecision,
@@ -39,6 +40,8 @@ export interface ToolInput {
   tier?: string
   timeoutMs?: number
   private?: boolean
+  /** a slice of the owner's tools the model is shown or not (kernel/toolsets.ts); display only */
+  toolset?: string
   /**
    * How a mandate may cover calls of this tool (kernel/mandates.ts `EnvelopeSpec`): `check`
    * accepts or refuses a call against a rule's envelope, `pin` snapshots state at approval,
@@ -248,6 +251,12 @@ export class Tools {
     if (!isTier(tier)) {
       throw new Error(`tool "${spec.name}": tier must be READ, ACT or APPROVE`)
     }
+    if (
+      spec.toolset !== undefined &&
+      !(typeof spec.toolset === 'string' && ID_RE.test(spec.toolset))
+    ) {
+      throw new Error(`tool "${spec.name}": toolset must be lower case letters, digits and dashes`)
+    }
     this.specs.set(spec.name, {
       description: '',
       parameters: { type: 'object', properties: {} },
@@ -272,12 +281,13 @@ export class Tools {
   list({ all = false }: { all?: boolean } = {}) {
     return [...this.specs.values()]
       .filter((spec) => all || !spec.private)
-      .map(({ name, description, parameters, tier, owner }) => ({
+      .map(({ name, description, parameters, tier, owner, toolset }) => ({
         name,
         description,
         parameters,
         tier,
         owner,
+        ...(toolset ? { toolset } : {}),
       }))
   }
 

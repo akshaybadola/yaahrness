@@ -1317,6 +1317,10 @@ aside .session-plugins label {
 aside .session-plugins input {
   width: auto;
 }
+aside .session-plugins label.toolset {
+  padding-left: 24px;
+  font-size: 12px;
+}
 aside .session-plugins .name {
   flex: 1;
   overflow: hidden;

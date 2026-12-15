@@ -265,6 +265,7 @@ export async function startProcessPlugin({
       parameters: t.parameters || { type: 'object', properties: {} },
       tier: t.tier || 'READ',
       timeoutMs: t.timeoutMs || 0,
+      ...(t.toolset !== undefined ? { toolset: t.toolset } : {}),
       /** Forward the tool call to the plugin process. */
       run: async (a: any, ctx: any) => {
         /** Tell the plugin process that the user cancelled this call. */
@@ -298,6 +299,8 @@ export async function startProcessPlugin({
       id: c.id,
       requiresTools: !!c.requiresTools,
       order: c.order,
+      ...(c.toolset !== undefined ? { toolset: c.toolset } : {}),
+      ...(c.playbook !== undefined ? { playbook: c.playbook } : {}),
       /** Context text is fixed by the plugin at initialize time. */
       system: () => c.text,
     })

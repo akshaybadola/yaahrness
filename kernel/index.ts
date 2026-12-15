@@ -32,6 +32,7 @@ import { createLogger, redact } from './logger.ts'
 import { describeError } from './errors.ts'
 import { startNetProxy } from './netproxy.ts'
 import { PluginHosts } from './hosts.ts'
+import { ID_RE, MAX_PLAYBOOK_CHARS, cleanToolsets, toolsetsOf } from './toolsets.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Auth } from './auth.ts'
 import type { StoredEvent } from './log.ts'
@@ -603,7 +604,20 @@ export class Kernel {
       list.map(async (c) => {
         this.markInvoked(c.plugin, session) // the block may read the session it describes
         try {
-          return { id: c.id, plugin: c.plugin, text: await c.system(session) }
+          let text = await c.system(session)
+          if (c.playbook && typeof text === 'string' && text.length > MAX_PLAYBOOK_CHARS) {
+            this.log.warn(
+              `playbook "${c.id}" of "${c.plugin}" is cut to ${MAX_PLAYBOOK_CHARS} characters`,
+            )
+            text = text.slice(0, MAX_PLAYBOOK_CHARS)
+          }
+          return {
+            id: c.id,
+            plugin: c.plugin,
+            text,
+            ...(c.toolset ? { toolset: c.toolset } : {}),
+            ...(c.playbook ? { playbook: c.playbook } : {}),
+          }
         } catch (e) {
           this.log.error(`context block "${c.id}" of "${c.plugin}" failed; it is left out`, e)
           return { id: c.id, plugin: c.plugin, text: '' }
@@ -646,6 +660,20 @@ export class Kernel {
     const gate = (cap: string, value?: string) => kernel.caps.gate(pluginId, manifest, cap, value)
     /** Check that the plugin may reach a session (its own, invoked in, or "all"). */
     const scope = (session: string) => kernel.checkSession(pluginId, manifest, session)
+    /** A tool or context block may name only a toolset its plugin's manifest declares. */
+    const undeclaredToolset = (toolset: unknown, what: string) => {
+      if (toolset === undefined) {
+        return
+      }
+      if (typeof toolset !== 'string' || !ID_RE.test(toolset)) {
+        throw new Error(`${what}: toolset must be lower case letters, digits and dashes`)
+      }
+      if (!(toolset in cleanToolsets(manifest.toolsets).toolsets)) {
+        throw new Error(
+          `${what}: toolset "${toolset}" is not declared in ${pluginId}'s plugin.json "toolsets"`,
+        )
+      }
+    }
     /** Like scope, for reads (an out-of-process subscriber may read where it was notified). */
     const scopeRead = (session: string) => kernel.checkSession(pluginId, manifest, session, 'read')
     /**
@@ -878,6 +906,7 @@ export class Kernel {
         /** Register a tool owned by this plugin. */
         register: (spec: any) => {
           gate('tools.register', spec.name)
+          undeclaredToolset(spec.toolset, `tool "${spec.name}"`)
           note(rec.tools, spec.name)
           reg('tool', { name: spec.name, tier: spec.tier })
           return kernel.tools.register(spec, pluginId)
@@ -886,6 +915,15 @@ export class Kernel {
         list: () => {
           gate('inspect', 'tools')
           return kernel.tools.list()
+        },
+        /** The toolsets running plugins declare in their manifests (capability inspect: "tools"). */
+        toolsets: () => {
+          gate('inspect', 'tools')
+          return toolsetsOf(
+            [...kernel.plugins.values()]
+              .filter((p) => p.status !== 'failed' && p.status !== 'disabled')
+              .map((p) => p.manifest),
+          )
         },
         /** Run a tool call through the full dispatcher (policies and approvals apply). */
         dispatch: (session: string, call: any, opts: any) => {
@@ -958,6 +996,17 @@ export class Kernel {
             throw new Error('context needs {id, system(session)}')
           }
           gate('context')
+          if (c.toolset !== undefined) {
+            undeclaredToolset(c.toolset, `context block "${c.id}"`)
+          }
+          if (
+            c.playbook !== undefined &&
+            !(typeof c.playbook === 'string' && ID_RE.test(c.playbook))
+          ) {
+            throw new Error(
+              `context block "${c.id}": playbook must be lower case letters, digits and dashes`,
+            )
+          }
           note(rec.context, c.id)
           reg('context block', { id: c.id, order: c.order })
           kernel.contexts.push({ ...c, plugin: pluginId })
@@ -976,6 +1025,8 @@ export class Kernel {
             plugin: c.plugin,
             order: c.order ?? 100,
             requiresTools: !!c.requiresTools,
+            ...(c.toolset ? { toolset: c.toolset } : {}),
+            ...(c.playbook ? { playbook: c.playbook } : {}),
           }))
         },
       },

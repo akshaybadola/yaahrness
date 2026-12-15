@@ -90,17 +90,29 @@ export interface AgentStatus {
   queued?: QueuedMessage[]
 }
 
+/** A named slice of a plugin's tools a chat can switch (agent-loop). */
+export interface SessionToolset {
+  id: string
+  about: string
+  enabled: boolean
+  tools: string[]
+}
+
 /** A plugin a chat can switch (agent-loop). */
 export interface SessionPlugin {
   id: string
   enabled: boolean
   tools: string[]
   context: string[]
+  /** present only for a plugin that declares toolsets */
+  toolsets?: SessionToolset[]
 }
 
 export interface SessionPlugins {
   plugins: SessionPlugin[]
   disabled: string[]
+  /** `<plugin>.<toolset>` switched off */
+  disabledToolsets?: string[]
 }
 
 /** Rough size of what the model sees, by part (estimates in tokens). */
@@ -281,9 +293,15 @@ export const postEvent = (id: string, kind: string, payload: unknown) =>
 export const sessionPlugins = (id: string): Promise<SessionPlugins> =>
   fetch(`/api/agent-loop/sessions/${id}/plugins`).then(json)
 
-/** Switch plugins off for one session ({disabled: [ids]}; the latest wins). */
-export const setSessionPlugins = (id: string, disabled: string[]) =>
-  postEvent(id, 'agent-loop.plugins', { disabled })
+/**
+ * Switch plugins and toolsets off for one session ({disabled: [plugin ids], disabledToolsets:
+ * ["<plugin>.<toolset>"]}; the latest event wins, so both lists are always sent).
+ */
+export const setSessionPlugins = (
+  id: string,
+  disabled: string[],
+  disabledToolsets: string[] = [],
+) => postEvent(id, 'agent-loop.plugins', { disabled, disabledToolsets })
 
 /** Fork a session at an event and return the new session id. */
 export const forkSession = (id: string, at: number, title?: string): Promise<string> =>

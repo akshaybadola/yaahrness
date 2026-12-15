@@ -21,6 +21,8 @@ and every plugin's README must list it (a test enforces that).
 | `capabilities` | what the plugin may use (see **Capabilities** below). Checked on every `k` call |
 | `permissions` | legacy: `["http:root"]` = `capabilities.http.root`; `["llm"]` = `capabilities.llm` |
 | `settings` | `{section?: string, sectionOrder?: number, fields?: Field[], env?: Field[], reload?: 'kernel'\|'page', confirmDisable?: string}`: the plugin's settings for the web UI's Settings dialog (see "Settings schema" below). `fields` are the plugin's options, keys of `plugins.config[id]`; a field's `env` names the shell variable that overrides it (the kernel applies it to `k.config` and `k.env(NAME)`: the plugin reads no environment itself; `envScale` multiplies a numeric one, e.g. minutes → ms). `env` lists process variables only: names some process must find in its environment (a process plugin's cloud credentials), held under the config file's `env:` and exported to the kernel's environment. Everything is in the one config file (`harness.config.yaml`); default < file < shell. `section` puts all the plugin's options in that Config tab section (an existing one such as `Provider` or `Sandbox`, or a new name; `sectionOrder` orders plugins sharing one, lower first); without it they are in its Plugins card. `reload: 'page'` also reloads the browser after a restart (UI plugins). A field may declare `apply: 'live'` (takes effect when saved) or `apply: 'sandbox'` (takes effect for sandbox containers started after saving; the editor offers "Restart sandbox"); with `settings.onChange` registered, a save that only changes such fields needs no kernel restart. Without `apply` a field needs a restart |
+| `toolsets` | `{"<id>": "about"}`: named slices of the plugin's tools (`^[a-z][a-z0-9-]{0,31}$`, `about` at most 200 characters, 32 at most). A tool registers with `toolset: "<id>"` and a context block may carry `toolset` or `playbook`; a toolset a tool or block names must be declared here. A chat can switch each one off (`agent-loop.plugins` `disabledToolsets`) and a mode selects among them (agent-loop `modes`). They decide what the model is **shown**, not what it may do: policies and approvals judge every call. Invalid entries are dropped with a warning in the kernel log |
+| `modes` | `{"<id>": {when, toolsets, playbook?}}`: modes the plugin suggests for agent-loop's `modes` setting (used only for ids the operator's config does not define, and only when the config names a `default`). A suggestion may name only this plugin's own toolsets (`"base"` = `<id>.base`) and playbook, and cannot turn another plugin off (`off` is for the operator's config); entries that do are dropped with a warning |
 | `default` | `false` = not enabled unless listed in config |
 | `network` | `"host"`: the plugin needs the machine's own network (it listens, or connects around the egress proxy). Confined plugins otherwise get an empty network namespace and reach the egress proxy only (`capabilities.net`). The multi-user gateway refuses `"host"` plugins in a profile unless they are the harness's own; `confine.require: "strict"` too. Any other value fails discovery |
 | `tenancy` | `"user"` (may run in a user's managed kernel behind the multi-user gateway) or `"operator"` (host folders, messaging, the operator's own tools: only in the operator's kernel). Unset counts as operator in a managed kernel, which does not load such a plugin; the gateway refuses it in profiles (docs/MULTIUSER.md). Any other value fails discovery |
@@ -75,10 +77,11 @@ Kinds are open (`^[a-z][\w.:-]*$`); plugins must namespace their own (`x.egress`
 ### Tools — `k.tools`
 ```js
 k.tools.register({
-  name, description, parameters /* JSON schema subset */, tier: 'READ' | 'ACT' | 'APPROVE', timeoutMs?,
+  name, description, parameters /* JSON schema subset */, tier: 'READ' | 'ACT' | 'APPROVE', timeoutMs?, toolset?,
   async run(args, ctx) { return { content, isError?, data?, aborted? } }   // or just a string
 })
-k.tools.list()
+k.tools.list()        // [{name, description, parameters, tier, owner, toolset?}]
+k.tools.toolsets()    // [{plugin, id, about}]: what running plugins declare in `toolsets` (capability inspect: "tools")
 await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload: {call_id, ok, content, denied?, aborted?} (sdk DispatchResult; no isError)
 ```
 `private: true` in a spec makes a user-only entry point of the plugin (the sandbox console's tools):
@@ -102,9 +105,9 @@ Tier semantics, enforced in the dispatcher (a plugin cannot opt out):
 `check({ session, call, spec, actor, kernel })` → `'allow'` | `{ deny: reason }` | `{ approve: reason }` (sync or async). Any `deny` wins; any `approve`
 triggers the approval flow (`approval_request` event → a human answers via `POST /api/approvals/:callId` → `approval` event). A throwing policy denies.
 
-### Context — `k.context.add({ id, system(session) → string, requiresTools?, order? })`
+### Context — `k.context.add({ id, system(session) → string, requiresTools?, order?, toolset?, playbook? })`
 Fragments appended to the system prompt by the agent loop (and logged as a `system` event, so the model's context stays reproducible from the log).
-`k.context.collect(session, {tools})` → `[{id, plugin, text}]`; `k.context.list()` → `[{id, plugin, order, requiresTools}]` without evaluating them. The agent loop leaves out blocks of plugins switched off for the session (`agent-loop.plugins`).
+`k.context.collect(session, {tools})` → `[{id, plugin, text, toolset?, playbook?}]`; `k.context.list()` → `[{id, plugin, order, requiresTools, toolset?, playbook?}]` without evaluating them. `toolset` (declared in the manifest) shows the block only while that toolset is offered in the chat; `playbook` (`^[a-z][a-z0-9-]{0,31}$`) shows it only while the chat's mode names `<plugin>.<playbook>` (text over 8000 characters is cut). The agent loop leaves out blocks of plugins switched off for the session (`agent-loop.plugins`).
 
 ### Services — `k.services`
 `provide(name, impl)`, `get(name)` (throws if absent), `optional(name)` (null if absent), `has(name)`. Contracts of the shipped services:

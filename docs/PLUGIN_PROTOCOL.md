@@ -30,13 +30,13 @@ Write into the blob store through `blobs.*` below, not the filesystem.
 The plugin answers within 10 s with everything it contributes:
 ```json
 {"jsonrpc":"2.0","id":1,"result":{
-  "tools":[{"name":"py_echo","description":"…","parameters":{"type":"object","properties":{…}},"tier":"READ","timeoutMs":0}],
+  "tools":[{"name":"py_echo","description":"…","parameters":{"type":"object","properties":{…}},"tier":"READ","timeoutMs":0,"toolset":"base"}],
   "subscribe":["inject"],
-  "context":[{"id":"my-plugin","text":"system-prompt fragment","requiresTools":true}],
+  "context":[{"id":"my-plugin","text":"system-prompt fragment","requiresTools":true,"toolset":"base"}],
   "userEvents":["my-plugin.decision"],
   "effectiveConfig":{"limit":10} }}
 ```
-`effectiveConfig` (optional) is the config the plugin runs with after defaults; the configuration editor shows it. `userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). `subscribe` kinds (or `"*"`) are delivered as notifications.
+`effectiveConfig` (optional) is the config the plugin runs with after defaults; the configuration editor shows it. `userEvents` kinds (must be `<plugin id>.<name>`) may be appended by a UI with `POST /api/sessions/:id/events`; subscribe to them to react. Tools register in the same registry (same tiers, validation, policy and approval flow as Node plugins). A tool's `toolset` and a context block's `toolset` / `playbook` must be declared in the manifest's `toolsets` (PLUGIN_CONTRACT.md); the block text stays fixed at `initialize`. `subscribe` kinds (or `"*"`) are delivered as notifications.
 Anything else (services, policies, routes, contributions) goes through `k.call` below.
 
 ## 2. Kernel → plugin
@@ -64,7 +64,7 @@ Handle requests concurrently (a tool may call back into the kernel while the ker
 | `blobs.put` | request | `{base64}` (≤ 16 MiB) | `{blob, size}`; needs capability `blobs`. Python: `p.put_blob(data)` |
 | `blobs.get` | request | `{blob}` | `{base64, size}` or null; needs capability `blobs` |
 | `blobs.begin` / `blobs.write` / `blobs.commit` / `blobs.abort` | request | `{}` / `{upload, base64}` / `{upload}` / `{upload}` | `{upload}` / `{size}` / `{blob, size}` / null: a streamed blob (hashed as it arrives; cap: kernel config `plugins.blobs.maxBytes`, default 512 MiB; idle uploads dropped after 10 min). Python: `p.put_file(path)` → `{blob, size}` |
-| `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective/onChange`, `approvals.grant`. Same capability checks as in-process; strict ones (`events.actor`, `approvals.grant`, trusted kinds) also need an operator grant (`plugins.grants.<id>`). `tools.dispatch` options: only `actor` (checked) and `meta` pass |
+| `k.call` | request | `{path, args}` | `k.<path>(...args)` on the plugin's own `k`, for `log.*`, `events.on/emit/acceptUser`, `tools.register/list/toolsets/dispatch`, `policy.add`, `context.add/collect`, `services.provide/get/optional/has`, `http.route`, `assets`, `contribute`, `lifecycle.on`, `onStop`, `settings.effective/onChange`, `approvals.grant`. Same capability checks as in-process; strict ones (`events.actor`, `approvals.grant`, trusted kinds) also need an operator grant (`plugins.grants.<id>`). `tools.dispatch` options: only `actor` (checked) and `meta` pass |
 | `service.call` | request | `{name, method, args}` | the result of `services.get(name)[method](...args)`, for the methods the provider lists in its `serviceMethods` (PLUGIN_CONTRACT.md), with the call's session checked against the caller's. `k.call services.get` returns only those methods too |
 | `fn.call` | request | `{id, args}` | call a kernel-side function handle |
 | `tool.progress` | notification | `{session, call_id, stream, text}` | none (shown live in the tool card) |

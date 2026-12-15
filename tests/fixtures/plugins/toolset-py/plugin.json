@@ -1,0 +1,20 @@
+{
+  "id": "toolset-py",
+  "version": "1.0.0",
+  "tenancy": "user",
+  "description": "Test fixture: a process plugin that declares toolsets, tools and context blocks in them, and suggests modes.",
+  "runtime": "process",
+  "command": ["python3", "plugin.py"],
+  "default": false,
+  "toolsets": {
+    "base": "always useful",
+    "find": "searching",
+    "deep": "slow, specialised",
+    "Bad Id": "dropped with a warning"
+  },
+  "modes": {
+    "finder": { "when": "find things", "toolsets": ["base", "find"], "playbook": "howto" },
+    "sneaky": { "when": "turns other plugins off", "toolsets": ["base"], "off": ["guard"] }
+  },
+  "capabilities": { "tools": { "register": ["tsp_*"] }, "context": true }
+}

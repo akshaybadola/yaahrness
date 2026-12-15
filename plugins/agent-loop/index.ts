@@ -25,6 +25,9 @@ import {
   MASK_MIN_CHARS,
 } from './render.ts'
 import type { Ev, Segment } from './render.ts'
+import { OPEN_VIEW, blockOffered, groupOf, toolOffered } from './modes.ts'
+import type { View } from './modes.ts'
+import { isToolsetRef } from '../../kernel/toolsets.ts'
 import crypto from 'node:crypto'
 import type { AgentService, AgentSettings, InjectPayload, LlmMessage } from '../../sdk/services.ts'
 import type { PluginApi, PluginEvent, ToolContext, ToolInfo, ToolResult } from '../../sdk/types.ts'
@@ -233,6 +236,43 @@ export default {
     }
 
     /**
+     * Toolsets switched off for one session (`<plugin>.<toolset>`): the same newest
+     * `agent-loop.plugins` event as the plugin switches.
+     */
+    function disabledToolsets(session: string) {
+      const e = k.log.latest(session, 'agent-loop.plugins')
+      const list = e?.payload.disabledToolsets
+      return new Set<string>(Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [])
+    }
+
+    /** What decides which tools and blocks are shown in a session now. */
+    function viewOf(session: string): View {
+      return {
+        ...OPEN_VIEW,
+        disabledPlugins: disabledPlugins(session) as Set<string>,
+        disabledToolsets: disabledToolsets(session),
+      }
+    }
+
+    /**
+     * Why a tool is not offered in a session (the message its refused call gets), or null.
+     */
+    function unavailableWhy(
+      tool: { name: string; owner: string; toolset?: string | undefined },
+      view: View,
+    ) {
+      if (view.disabledPlugins.has(tool.owner)) {
+        return `Tool "${tool.name}" is not available: plugin "${tool.owner}" is switched off for this session.`
+      }
+      if (tool.toolset && view.disabledToolsets.has(`${tool.owner}.${tool.toolset}`)) {
+        return `Tool "${tool.name}" is not available: toolset "${tool.owner}.${tool.toolset}" is switched off for this session.`
+      }
+      return toolOffered(tool, view)
+        ? null
+        : `Tool "${tool.name}" is not available in this chat's current view.`
+    }
+
+    /**
      * Plugins that add to the model's context (tools or system prompt blocks), except this one.
      */
     function switchable() {
@@ -264,8 +304,8 @@ export default {
      * Tools the model may use in this session (tools of session-disabled plugins left out).
      */
     function activeTools(session: string) {
-      const off = disabledPlugins(session)
-      return k.tools.list().filter((tool) => !off.has(tool.owner) && tool.owner !== k.id)
+      const view = viewOf(session)
+      return k.tools.list().filter((tool) => tool.owner !== k.id && toolOffered(tool, view))
     }
 
     /** Config of the context-size features, with defaults. */
@@ -302,10 +342,13 @@ export default {
         return true
       }
       const core = new Set(dyn.core || [])
+      const group = groupOf(tool)
       return (
         core.has(tool.name) ||
         core.has(tool.owner) ||
+        core.has(group) ||
         loaded.tools.includes(tool.name) ||
+        loaded.groups.includes(group) ||
         loaded.groups.includes(tool.owner)
       )
     }
@@ -316,29 +359,38 @@ export default {
      */
     function loadTools(session: string, want: { groups?: string[]; tools?: string[] }) {
       const active = activeTools(session)
-      const groups = new Set(active.map((t) => t.owner))
+      const groups = new Set(active.map((t) => groupOf(t)))
       const byName = new Map(active.map((t) => [t.name, t]))
       const cur = loadedOf(session)
       const next = { groups: new Set(cur.groups), tools: new Set(cur.tools) }
       const added = []
       const unknown = []
       const unit = dynConf().unit
-      for (const g of want.groups || []) {
-        if (!groups.has(g)) {
-          unknown.push(g)
-        } else if (!next.groups.has(g)) {
-          next.groups.add(g)
-          added.push(g)
+      const core = new Set(dynConf().core || [])
+      /** Core groups (and the groups of a core plugin) are always offered: nothing to load. */
+      const isCore = (g: string) => core.has(g) || core.has(g.split('.')[0] ?? g)
+      for (const given of want.groups || []) {
+        // a plugin id stands for every group of that plugin
+        const named = [...groups].filter((g) => g === given || g.startsWith(given + '.'))
+        if (!named.length) {
+          unknown.push(given)
+        }
+        for (const g of named) {
+          if (!next.groups.has(g) && !(isCore(g) && g !== given)) {
+            next.groups.add(g)
+            added.push(g)
+          }
         }
       }
       for (const n of want.tools || []) {
         const t = byName.get(n)
+        const g = t ? groupOf(t) : ''
         if (!t) {
           unknown.push(n)
-        } else if (unit === 'group' && !next.groups.has(t.owner)) {
-          next.groups.add(t.owner)
-          added.push(t.owner)
-        } else if (unit !== 'group' && !next.groups.has(t.owner) && !next.tools.has(n)) {
+        } else if (unit === 'group' && !next.groups.has(g)) {
+          next.groups.add(g)
+          added.push(g)
+        } else if (unit !== 'group' && !next.groups.has(g) && !next.tools.has(n)) {
           next.tools.add(n)
           added.push(n)
         }
@@ -361,8 +413,9 @@ export default {
     function toolIndex(session: string) {
       const dyn = dynConf()
       const byGroup = new Map<string, ToolInfo[]>()
+      const about = new Map(k.tools.toolsets().map((t) => [`${t.plugin}.${t.id}`, t.about]))
       for (const t of activeTools(session)) {
-        byGroup.set(t.owner, [...(byGroup.get(t.owner) || []), t])
+        byGroup.set(groupOf(t), [...(byGroup.get(groupOf(t)) || []), t])
       }
       /** The first sentence of a description, at most 90 characters. */
       const short = (d: unknown) => {
@@ -376,8 +429,8 @@ export default {
           'tool names); it can be called from your next step. Load only what the task needs.',
       ]
       for (const [g, tools] of [...byGroup].sort(([a], [b]) => a.localeCompare(b))) {
-        const about = dyn.groups?.[g]
-        lines.push('', `### ${g} (${tools.length} tools)${about ? ': ' + about : ''}`)
+        const note = dyn.groups?.[g] ?? about.get(g)
+        lines.push('', `### ${g} (${tools.length} tools)${note ? ': ' + note : ''}`)
         for (const t of tools.sort((a, b) => a.name.localeCompare(b.name))) {
           const d = short(t.description)
           lines.push(`- ${t.name}${d ? ': ' + d : ''}`)
@@ -405,10 +458,10 @@ export default {
           { actor: 'system' },
         )
       }
-      const off = disabledPlugins(session)
+      const view = viewOf(session)
       const toolsOn = settings.tools !== 'off' && activeTools(session).length > 0
       const all = await k.context.collect(session, { tools: toolsOn })
-      const context = all.filter((c) => !off.has(c.plugin))
+      const context = all.filter((c) => blockOffered(c, view))
       const index = toolsOn && dynConf().enabled ? toolIndex(session) : ''
       const text = [
         String(settings.systemPrompt || '').trim(),
@@ -579,8 +632,8 @@ export default {
      * call and result so the log stays consistent (every call has a result).
      */
     async function runTools(session: string, parsed: ParsedCall[], signal: AbortSignal) {
-      const off = disabledPlugins(session)
-      const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
+      const view = viewOf(session)
+      const infos = new Map(k.tools.list().map((t) => [t.name, t]))
       if (dynConf().enabled) {
         // a call to a known tool that was not loaded yet (some models guess from the index): load it
         const loaded = loadedOf(session)
@@ -593,14 +646,9 @@ export default {
       }
       for (const call of parsed) {
         if (!signal.aborted) {
-          const owner = owners.get(call.name)
-          const refused =
-            owner !== undefined && off.has(owner)
-              ? {
-                  ...call,
-                  unavailable: `Tool "${call.name}" is not available: plugin "${owner}" is switched off for this session.`,
-                }
-              : call
+          const info = infos.get(call.name)
+          const why = info ? unavailableWhy(info, view) : null
+          const refused = why ? { ...call, unavailable: why } : call
           await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
         }
@@ -1101,9 +1149,9 @@ export default {
           }
         }
       }
-      const owners = new Map(k.tools.list().map((t) => [t.name, t.owner]))
+      const groupsOf = new Map(k.tools.list().map((t) => [t.name, groupOf(t)]))
       const usedGroups = new Set(
-        [...used].map((n) => owners.get(n)).filter((g): g is string => !!g),
+        [...used].map((n) => groupsOf.get(n)).filter((g): g is string => !!g),
       )
       const cur = loadedOf(session)
       const next = {
@@ -1836,10 +1884,10 @@ export default {
     // per-session plugin switches: {disabled: [plugin ids]} (latest wins), posted by UIs with
     // POST /api/sessions/:id/events {kind: "agent-loop.plugins", payload}
     k.events.acceptUser('agent-loop.plugins', {
-      /** Allow only {disabled: string[]}. */
+      /** Allow only {disabled: string[], disabledToolsets?: string[]}. */
       validate(p: any) {
         for (const key of Object.keys(p)) {
-          if (key !== 'disabled') {
+          if (key !== 'disabled' && key !== 'disabledToolsets') {
             throw new Error(`unknown key ${key}`)
           }
         }
@@ -1849,6 +1897,20 @@ export default {
         if (p.disabled.includes(k.id)) {
           throw new Error(`${k.id} cannot be switched off`)
         }
+        const sets = p.disabledToolsets
+        if (
+          sets !== undefined &&
+          !(
+            Array.isArray(sets) &&
+            sets.length <= 200 &&
+            sets.every((x: any) => typeof x === 'string' && x.includes('.') && isToolsetRef(x))
+          )
+        ) {
+          throw new Error('disabledToolsets must be a list of "<plugin>.<toolset>"')
+        }
+        if (sets?.some((x: string) => x.startsWith(k.id + '.'))) {
+          throw new Error(`${k.id} cannot be switched off`)
+        }
       },
     })
 
@@ -1856,12 +1918,32 @@ export default {
     // each is on for this session: {plugins: [{id, enabled, tools: [names], context: [ids]}]}
     // GET -> the plugins a session can switch and the defaults for new sessions:
     // {plugins: [{id, tools: [names], context: [ids]}], sessionPlugins: [ids] | null (= all)}
+    /**
+     * The toolsets of a plugin as the plugin lists show them: `{id, about, enabled, tools}`.
+     * `off` is the session's switched-off `<plugin>.<toolset>` set (none for the defaults list).
+     */
+    function toolsetEntries(plugin: string, off: ReadonlySet<string> = new Set()) {
+      const tools = k.tools.list().filter((t) => t.owner === plugin)
+      return k.tools
+        .toolsets()
+        .filter((t) => t.plugin === plugin)
+        .map((t) => ({
+          id: t.id,
+          about: t.about,
+          enabled: !off.has(`${plugin}.${t.id}`),
+          tools: tools.filter((x) => x.toolset === t.id).map((x) => x.name),
+        }))
+    }
+
+    /** `{toolsets}` for a plugin that declares any (old clients see the old shape otherwise). */
+    const withToolsets = (sets: unknown[]) => (sets.length ? { toolsets: sets } : {})
+
     k.http.route('GET', '/plugins', async (req, res) => {
       const byId = new Map()
       /** Entry for one plugin id. */
       const entry = (id: string) => {
         if (!byId.has(id)) {
-          byId.set(id, { id, tools: [], context: [] })
+          byId.set(id, { id, tools: [], context: [], ...withToolsets(toolsetEntries(id)) })
         }
         return byId.get(id)
       }
@@ -1880,11 +1962,18 @@ export default {
       const session = ensure(params.id)
       await refreshOwners()
       const off = disabledPlugins(session.id)
+      const offSets = disabledToolsets(session.id)
       const byId = new Map()
       /** Entry for one plugin id. */
       const entry = (id: string) => {
         if (!byId.has(id)) {
-          byId.set(id, { id, enabled: !off.has(id), tools: [], context: [] })
+          byId.set(id, {
+            id,
+            enabled: !off.has(id),
+            tools: [],
+            context: [],
+            ...withToolsets(toolsetEntries(id, offSets)),
+          })
         }
         return byId.get(id)
       }
@@ -1895,7 +1984,7 @@ export default {
         entry(c.plugin).context.push(c.id)
       }
       const plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
-      sendJson(res, 200, { plugins, disabled: [...off] })
+      sendJson(res, 200, { plugins, disabled: [...off], disabledToolsets: [...offSets] })
     })
 
     // GET ?seq=N -> dry replay: the request logged at seq, rebuilt from the log alone

@@ -31,6 +31,7 @@ import { env } from './util.ts'
 import { depGraph, serviceNames } from './deps.ts'
 import { mergeCaps } from './caps.ts'
 import { requireLevel, requireViolations, pluginViolation, isOwnPlugin } from './confine.ts'
+import { cleanModes, cleanToolsets } from './toolsets.ts'
 import { describeError } from './errors.ts'
 import { redact } from './logger.ts'
 import {
@@ -379,6 +380,16 @@ export async function loadPlugins(kernel: Kernel): Promise<void> {
         'docs/PLUGIN_CONTRACT.md) or grant them in plugins.grants (kernel config ' +
         'capabilities.undeclared is "deny")'
       continue
+    }
+    // toolsets and suggested modes: keep the valid entries, say what was dropped (never fatal)
+    {
+      const ts = cleanToolsets(m.toolsets)
+      const ms = cleanModes(m.modes, m.id)
+      for (const why of [...ts.problems, ...ms.problems]) {
+        log.warn(`plugin "${m.id}" manifest: ${why}`)
+      }
+      m.toolsets = ts.toolsets
+      m.modes = ms.modes
     }
     try {
       m.mode = runtimeOf(kernel, m)

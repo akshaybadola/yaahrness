@@ -6,7 +6,16 @@
  * Example:
  *   createRoot(document.getElementById('root')).render(<App />)   // see main.tsx
  */
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { ChangeEvent, UIEvent } from 'react'
 import Markdown from './Markdown.tsx'
 import * as api from './api.ts'
@@ -490,13 +499,38 @@ function SessionPlugins({
     return null
   }
   const off = list.filter((p) => !p.enabled).map((p) => p.id)
+  /** `<plugin>.<toolset>` of every toolset that is switched off. */
+  const offSets = list.flatMap((p) =>
+    (p.toolsets || []).filter((t) => !t.enabled).map((t) => `${p.id}.${t.id}`),
+  )
 
-  /** Flip one plugin and post the new disabled list. */
+  /** Flip one plugin and post the new disabled lists. */
   const toggle = (id: string) => {
     const next = off.includes(id) ? off.filter((x) => x !== id) : [...off, id]
     setList((l) => l && l.map((p) => (p.id === id ? { ...p, enabled: !next.includes(id) } : p)))
     onChange?.(next)
-    api.setSessionPlugins(session, next).catch((e: Error) => onNotice(e.message))
+    api.setSessionPlugins(session, next, offSets).catch((e: Error) => onNotice(e.message))
+  }
+
+  /** Flip one toolset of a plugin and post the new disabled lists. */
+  const toggleSet = (plugin: string, set: string) => {
+    const key = `${plugin}.${set}`
+    const next = offSets.includes(key) ? offSets.filter((x) => x !== key) : [...offSets, key]
+    setList(
+      (l) =>
+        l &&
+        l.map((p) =>
+          p.id === plugin
+            ? {
+                ...p,
+                toolsets: (p.toolsets || []).map((t) =>
+                  t.id === set ? { ...t, enabled: !next.includes(key) } : t,
+                ),
+              }
+            : p,
+        ),
+    )
+    api.setSessionPlugins(session, off, next).catch((e: Error) => onNotice(e.message))
   }
 
   return (
@@ -518,19 +552,38 @@ function SessionPlugins({
       {open && (
         <div className="rows">
           {list.map((p) => (
-            <label
-              key={p.id}
-              title={[
-                p.tools.length ? `tools: ${p.tools.join(', ')}` : '',
-                p.context.length ? `context: ${p.context.join(', ')}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n')}
-            >
-              <input type="checkbox" checked={p.enabled} onChange={() => toggle(p.id)} />
-              <span className="name">{p.id}</span>
-              <span className="muted count">{p.tools.length || ''}</span>
-            </label>
+            <Fragment key={p.id}>
+              <label
+                title={[
+                  p.tools.length ? `tools: ${p.tools.join(', ')}` : '',
+                  p.context.length ? `context: ${p.context.join(', ')}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n')}
+              >
+                <input type="checkbox" checked={p.enabled} onChange={() => toggle(p.id)} />
+                <span className="name">{p.id}</span>
+                <span className="muted count">{p.tools.length || ''}</span>
+              </label>
+              {p.enabled &&
+                (p.toolsets || []).map((t) => (
+                  <label
+                    key={t.id}
+                    className="toolset"
+                    title={[t.about, t.tools.length ? `tools: ${t.tools.join(', ')}` : '']
+                      .filter(Boolean)
+                      .join('\n')}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={t.enabled}
+                      onChange={() => toggleSet(p.id, t.id)}
+                    />
+                    <span className="name">{t.id}</span>
+                    <span className="muted count">{t.tools.length || ''}</span>
+                  </label>
+                ))}
+            </Fragment>
           ))}
           {running && <div className="muted note">Applies from the next model call</div>}
         </div>

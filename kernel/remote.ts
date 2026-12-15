@@ -88,6 +88,7 @@ export const REMOTE_PATHS: ReadonlySet<string> = new Set([
   'events.acceptUser',
   'tools.register',
   'tools.list',
+  'tools.toolsets',
   'tools.dispatch',
   'approvals.grant',
   'policy.add',

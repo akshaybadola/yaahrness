@@ -147,6 +147,13 @@ export interface ToolSpec {
   /** Only callable by the owning plugin (`caller` check). */
   private?: boolean
   timeoutMs?: number
+  /**
+   * A named slice of the owning plugin's tools (`<plugin>.<toolset>`): the unit a chat can switch
+   * on or off and a mode selects. Declared in the plugin's manifest `toolsets`; a tool without
+   * one belongs to the plugin as a whole. It decides what the model is shown, not what it may do:
+   * approvals and policies apply to every call.
+   */
+  toolset?: string
   run: ToolRun
 }
 
@@ -158,6 +165,26 @@ export interface ToolInfo {
   readonly owner: string
   readonly parameters: Record<string, unknown>
   readonly private?: boolean | undefined
+  readonly toolset?: string | undefined
+}
+
+/** A toolset a plugin's manifest declares (`toolsets: {id: about}`). */
+export interface ToolsetInfo {
+  readonly plugin: string
+  readonly id: string
+  readonly about: string
+}
+
+/**
+ * A mode: which toolsets the model is shown, which plugins are left out and which playbook is
+ * added. `toolsets` entries are `<plugin>.<toolset>`; `off` entries are plugin ids. A mode only
+ * narrows what the chat's own plugin and toolset switches leave on.
+ */
+export interface ModeDef {
+  readonly when: string
+  readonly toolsets: readonly string[]
+  readonly off: readonly string[]
+  readonly playbook?: string | undefined
 }
 
 /**
@@ -316,6 +343,10 @@ export interface ContextBlock {
   system(session: string): Awaitable<string | null | undefined>
   order?: number
   requiresTools?: boolean
+  /** shown only while this toolset (`<id>` of the plugin's own toolsets) is offered */
+  toolset?: string
+  /** a playbook (a procedure): shown only while a mode names it (`<plugin>.<playbook>`) */
+  playbook?: string
 }
 
 /** Tool spec as plugins register it (the run context's session is a plain string). */
@@ -371,6 +402,8 @@ export interface PluginApi<C = Record<string, unknown>> {
   tools: {
     register(spec: PluginToolSpec): void
     list(): ToolInfo[]
+    /** the toolsets running plugins declare in their manifests */
+    toolsets(): ToolsetInfo[]
     dispatch(
       session: string,
       call: {
@@ -397,7 +430,14 @@ export interface PluginApi<C = Record<string, unknown>> {
       session: string,
       opts?: { tools?: boolean },
     ): Awaitable<Array<{ id: string; plugin: string; text: string | null | undefined }>>
-    list(): Array<{ id: string; plugin: string; order: number; requiresTools: boolean }>
+    list(): Array<{
+      id: string
+      plugin: string
+      order: number
+      requiresTools: boolean
+      toolset?: string | undefined
+      playbook?: string | undefined
+    }>
   }
   services: {
     /** publish a service (one provider per name) */
