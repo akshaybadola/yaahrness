@@ -95,15 +95,11 @@
 #       # passes triggerChars, older results become a one-line stub (read_result shows them again);
 #       # the newest keepChars stay. Moves in batches so prompt caching keeps working.
 #       hideToolResults: {}
-#       # {default (a mode id: modes are on only when it names a defined mode), router ({enabled
-#       # (true), provider, model, timeoutMs (15000)}: the cheap model call that picks a mode for
-#       # each user message; it only keeps or changes the mode), defs ({mode id: {when (one line the
-#       # router and the model read), toolsets (['<plugin>.<toolset>' or '<plugin>']: the only
-#       # toolsets of a plugin the mode offers), off (plugin ids the mode hides), playbook
-#       # ('<plugin>.<playbook>': the playbook text added)}})}. A mode only narrows what the chat's
-#       # plugin and toolset switches leave on; it is not a security boundary. Plugins suggest modes
-#       # in their manifest; defs here win for the same id. The user can pin a mode in the chat
-#       # header.
+#       # Modes narrow what the model is offered in a chat (toolsets and a playbook per mode) and
+#       # show as a chip in the chat header. They are on only when Default mode names a mode;
+#       # plugins suggest modes (discovery: search, citegraph, read, novelty, compare, triage,
+#       # library, power) and the definitions here win for the same id. A mode only narrows what the
+#       # chat's plugin and toolset switches leave on; it is not a security boundary.
 #       modes: {}
 #       # {enabled (false), unit ("group"|"tool"), core ([tool names or group ids always loaded]),
 #       # groups ({group id: description})}. Only loaded tools get full definitions; the rest are

@@ -196,8 +196,11 @@ export default {
   setup(k: PluginApi<AgentConfig>) {
     // plugins on in a new session (ids; null = every plugin); applies live (plugin.json)
     let sessionPlugins = Array.isArray(k.config?.sessionPlugins) ? k.config.sessionPlugins : null
+    // modes setting (default, router, defs); applies live like sessionPlugins
+    let modesConf: any = k.config?.modes
     k.settings.onChange((config: AgentConfig) => {
       sessionPlugins = Array.isArray(config.sessionPlugins) ? config.sessionPlugins : null
+      modesConf = config.modes
     })
     k.settings.effective(() => ({
       maxSteps: MAX_STEPS,
@@ -276,7 +279,7 @@ export default {
      * Problems (bad entries are dropped) are logged once per change.
      */
     function modeTab(): ModeTable {
-      const table = modeTable(k.config?.modes, k.tools.modeSuggestions())
+      const table = modeTable(modesConf, k.tools.modeSuggestions())
       const key = table.problems.join('\n')
       if (key !== problemsLogged) {
         problemsLogged = key
@@ -1278,7 +1281,7 @@ export default {
      */
     async function routeMode(session: string, settings: AgentSettings, signal: AbortSignal) {
       const state = modeState(session)
-      const conf = k.config?.modes?.router
+      const conf = modesConf?.router
       if (!state.id || state.pinned || conf?.enabled === false) {
         return
       }

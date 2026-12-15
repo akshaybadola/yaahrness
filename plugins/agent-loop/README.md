@@ -59,7 +59,10 @@ await done
 ## Modes
 
 A mode says which toolsets (of the plugins that declare `toolsets`) and which playbook the model is
-shown, so a chat that searches for papers is not offered the triage tools. Config
+shown, so a chat that searches for papers is not offered the triage tools. Turn them on in the
+web UI under Settings → Config → agent-loop → Modes (set **Default mode**, e.g. `search`; the
+router has its own options and **Mode definitions** takes JSON); it applies when saved, no restart.
+Until a default is set the header shows a muted "modes: off" chip. The same in the config file,
 `plugins.config["agent-loop"].modes`:
 
 ```yaml

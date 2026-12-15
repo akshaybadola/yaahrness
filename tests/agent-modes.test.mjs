@@ -330,3 +330,20 @@ test('GET /view shows what the next request offers, as plain data', async () => 
     await b.close()
   }
 })
+
+test("a saved Modes setting applies live (the kernel calls the plugin's onChange)", async () => {
+  const b = await boot({ plugins: P })
+  try {
+    const s = newSession(b)
+    const before = (await b.api('GET', `/agent-loop/sessions/${s}/view`)).json
+    assert.equal(before.mode, null)
+    assert.ok(before.modes.length > 0, 'a plugin suggests modes even while they are off')
+    const apply = b.kernel.onConfig.get('agent-loop')
+    assert.ok(apply, 'agent-loop registered settings.onChange')
+    await apply({ modes: { default: 'finder', router: { enabled: false } } })
+    const after = (await b.api('GET', `/agent-loop/sessions/${s}/view`)).json
+    assert.equal(after.mode?.id, 'finder')
+  } finally {
+    await b.close()
+  }
+})

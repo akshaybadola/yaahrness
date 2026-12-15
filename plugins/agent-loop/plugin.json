@@ -12,7 +12,17 @@
     "agent": "1.1.0"
   },
   "serviceMethods": {
-    "agent": { "running": { "session": 0 }, "wake": { "session": 0 }, "inject": { "session": 0 } }
+    "agent": {
+      "running": {
+        "session": 0
+      },
+      "wake": {
+        "session": 0
+      },
+      "inject": {
+        "session": 0
+      }
+    }
   },
   "settings": {
     "fields": [
@@ -80,7 +90,61 @@
         "key": "modes",
         "type": "object",
         "label": "Modes",
-        "help": "{default (a mode id: modes are on only when it names a defined mode), router ({enabled (true), provider, model, timeoutMs (15000)}: the cheap model call that picks a mode for each user message; it only keeps or changes the mode), defs ({mode id: {when (one line the router and the model read), toolsets (['<plugin>.<toolset>' or '<plugin>']: the only toolsets of a plugin the mode offers), off (plugin ids the mode hides), playbook ('<plugin>.<playbook>': the playbook text added)}})}. A mode only narrows what the chat's plugin and toolset switches leave on; it is not a security boundary. Plugins suggest modes in their manifest; defs here win for the same id. The user can pin a mode in the chat header."
+        "help": "Modes narrow what the model is offered in a chat (toolsets and a playbook per mode) and show as a chip in the chat header. They are on only when Default mode names a mode; plugins suggest modes (discovery: search, citegraph, read, novelty, compare, triage, library, power) and the definitions here win for the same id. A mode only narrows what the chat's plugin and toolset switches leave on; it is not a security boundary.",
+        "apply": "live",
+        "group": "Modes",
+        "fields": [
+          {
+            "key": "default",
+            "type": "string",
+            "label": "Default mode",
+            "placeholder": "search",
+            "help": "The mode a chat starts in (an id of a suggested mode or one defined below). Unset: modes are off."
+          },
+          {
+            "key": "router",
+            "type": "object",
+            "label": "Router",
+            "help": "The cheap model call that picks a mode for each user message (it only keeps or changes the mode; a mode you pin in the chat header is never changed).",
+            "fields": [
+              {
+                "key": "enabled",
+                "type": "boolean",
+                "label": "Router on",
+                "default": true,
+                "help": "Off: the mode changes only when you pin one or the agent calls switch_mode."
+              },
+              {
+                "key": "provider",
+                "type": "string",
+                "label": "Provider",
+                "help": "Unset: the chat's provider."
+              },
+              {
+                "key": "model",
+                "type": "string",
+                "label": "Model",
+                "help": "Unset: the chat's model. A small, fast model is enough."
+              },
+              {
+                "key": "timeoutMs",
+                "type": "integer",
+                "label": "Timeout (ms)",
+                "min": 1000,
+                "max": 60000,
+                "default": 15000,
+                "help": "The router's answer is awaited this long; on a timeout the mode is kept."
+              }
+            ]
+          },
+          {
+            "key": "defs",
+            "type": "json",
+            "label": "Mode definitions",
+            "placeholder": "{\"mine\": {\"when\": \"one line\", \"toolsets\": [\"discovery.base\", \"discovery.search\"], \"playbook\": \"discovery.survey\"}}",
+            "help": "{mode id: {when (one line the router and the model read), toolsets (['<plugin>.<toolset>' or '<plugin>']: the only toolsets of a plugin the mode offers), off (plugin ids the mode hides), playbook ('<plugin>.<playbook>')}}. Overrides a plugin's suggested mode of the same id."
+          }
+        ]
       },
       {
         "key": "dynamicTools",
@@ -132,8 +196,16 @@
         "watchdog"
       ]
     },
-    "sessions": ["read", "create", "fork", "all"],
-    "inspect": ["tools", "context"],
+    "sessions": [
+      "read",
+      "create",
+      "fork",
+      "all"
+    ],
+    "inspect": [
+      "tools",
+      "context"
+    ],
     "blobs": true,
     "tools": {
       "dispatch": [
