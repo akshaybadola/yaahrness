@@ -489,7 +489,17 @@ function ModeChip({
     }
   }, [session, version])
   if (!view?.mode) {
-    return null
+    // modes off: plugins suggest some, but agent-loop's `modes.default` names none, so say so
+    return view?.modes.length ? (
+      <span
+        className="chip mode-chip"
+        title={`Modes are off. Plugins suggest ${view.modes.length} (${view.modes
+          .map((m) => m.id)
+          .join(', ')}); in Config, agent-loop → Modes, set {"default": "search"} to turn them on.`}
+      >
+        modes: off
+      </span>
+    ) : null
   }
   const mode = view.mode
   return (

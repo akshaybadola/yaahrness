@@ -19,7 +19,7 @@ The browser UI (React + Vite, sources in `web/`). It is a client of the kernel H
 | files | `web/src/*` (TypeScript sources, checked by `tsconfig.web.json`), `dist/` (build output) | |
 
 Plugins (under the chat list) = per-session checkboxes for plugins that add tools or context; posts `agent-loop.plugins` `{disabled}` and applies from the next model call.
-Header: a mode chip (Auto or pin a mode; posts `agent-loop.mode`) and a `view` button (the Agent view: what the model is offered now, plain text).
+Header: a mode chip (or "modes: off" while agent-loop `modes.default` is unset) (Auto or pin a mode; posts `agent-loop.mode`) and a `view` button (the Agent view: what the model is offered now, plain text).
 
 Regenerate = fork at the user message + wake. Stop = `POST …/stop`. Approve/deny/Always allow = `POST /api/approvals/:callId`.
 
