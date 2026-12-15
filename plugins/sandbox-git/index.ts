@@ -16,6 +16,8 @@
  *   repo_export {"name": "lm_scorer"}   -> event sandbox-git.export {repo, base, head, commits, bundle, patch}
  *   POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}   -> branch agent/<s8>-42 in ~/src/lm_scorer
  */
+import { ownVersion } from '../../sdk/workspace.ts'
+import { checkRelative } from '../../sdk/roots.ts'
 import type { ServerResponse } from 'node:http'
 import type { RootsSetting } from '../../sdk/roots.ts'
 import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
@@ -49,6 +51,13 @@ interface RepoPayload {
   update: boolean
   tip?: string
   unchanged?: boolean
+  /** set when a workspace asked for the import: `workspace:<id>` */
+  via?: string
+}
+
+/** The `sandbox-git` section of a workspace: repos imported when a chat picks it. */
+interface WsRepos {
+  repos?: Array<{ root: string; path: string; name?: string; branch?: string; depth?: number }>
 }
 
 /** Import arguments (tool or UI). */
@@ -58,6 +67,8 @@ interface ImportArgs {
   name?: unknown
   branch?: unknown
   depth?: unknown
+  /** set for imports a workspace asks for */
+  via?: unknown
 }
 
 /** Send a JSON response. */
@@ -194,6 +205,9 @@ export default {
           tip: r.stdout.trim(),
         }
       }
+      if (typeof a.via === 'string') {
+        payload.via = a.via
+      }
       k.log.append(session, 'sandbox-git.repo', payload, { actor })
       return payload
     }
@@ -292,6 +306,105 @@ export default {
         }
       },
     })
+
+    // ---- workspaces (optional): the repos of a chat's workspace are imported when it is picked ----
+    const workspace = k.services.optional('workspace')
+    const registered = workspace?.register('sandbox-git', {
+      version: ownVersion(import.meta.url),
+      label: 'Repos to import',
+      /** `{repos: [{root, path, name?, branch?, depth?}]}`, checked against the configured roots. */
+      normalize(v: unknown) {
+        const o = v as WsRepos | null
+        if (!o || typeof o !== 'object' || Array.isArray(o) || !Array.isArray(o.repos)) {
+          throw new Error('expected {repos: [{root, path, name?, branch?, depth?}]}')
+        }
+        if (Object.keys(o).some((key) => key !== 'repos')) {
+          throw new Error('unknown key (only "repos")')
+        }
+        const names = new Set<string>()
+        const repos = o.repos.map((r) => {
+          if (
+            !r ||
+            typeof r.root !== 'string' ||
+            !roots.has(r.root) ||
+            typeof r.path !== 'string'
+          ) {
+            throw new Error(
+              `repo needs a configured root (${[...roots.keys()].join(', ') || 'none'}) and a path`,
+            )
+          }
+          checkRelative(r.path)
+          const name = checkName(r.name || defaultName(r.path, r.root))
+          if (names.has(name)) {
+            throw new Error(`two repos named ${name}; set "name"`)
+          }
+          names.add(name)
+          if (r.branch !== undefined) {
+            checkBranch(r.branch)
+          }
+          if (r.depth !== undefined && !(Number.isInteger(r.depth) && r.depth >= 0)) {
+            throw new Error('depth must be a whole number (0 = full history)')
+          }
+          return {
+            root: r.root,
+            path: r.path,
+            ...(r.name ? { name: r.name } : {}),
+            ...(r.branch ? { branch: r.branch } : {}),
+            ...(r.depth !== undefined ? { depth: r.depth } : {}),
+          }
+        })
+        return { repos }
+      },
+      /** The repos imported into this chat now. */
+      snapshot(session: string) {
+        const seen = new Map<string, RepoPayload>()
+        for (const e of k.log.readAll(session)) {
+          if (e.kind === 'sandbox-git.repo' && own(e)) {
+            seen.set(e.payload.name, e.payload)
+          }
+        }
+        const repos = [...seen.values()].map((p) => ({
+          root: p.root,
+          path: p.path,
+          name: p.name,
+          branch: p.branch,
+          ...(p.depth ? { depth: p.depth } : {}),
+        }))
+        return repos.length ? { repos } : null
+      },
+    })
+    if (registered && !registered.ok) {
+      k.logger.warn(`workspaces do not manage this plugin: ${registered.reason}`)
+    }
+    if (workspace) {
+      // picking a workspace is the user's own act (only the UI can post it): import its repos, one
+      // line in the chat says what arrived and what failed
+      k.events.on('workspace.select', async (e: PluginEvent) => {
+        if (e.actor !== 'user' || e.origin) {
+          return
+        }
+        const want = workspace.resolve<WsRepos>(e.session, 'sandbox-git')
+        if (!want?.value.repos?.length || want.since !== e.seq) {
+          return // none, or a newer pick already replaced this one
+        }
+        const imported: string[] = []
+        const failed: Array<{ repo: string; error: string }> = []
+        for (const r of want.value.repos) {
+          try {
+            const p = await importRepo(e.session, { ...r, via: `workspace:${want.id}` }, 'user')
+            imported.push(p.name)
+          } catch (err) {
+            failed.push({ repo: `${r.root}:${r.path}`, error: (err as Error).message })
+          }
+        }
+        k.log.append(
+          e.session,
+          'sandbox-git.workspace',
+          { workspace: want.id, imported, failed },
+          { actor: 'user' },
+        )
+      })
+    }
 
     // ---- user routes (token): import, export, apply ----
 
@@ -403,6 +516,7 @@ export default {
       also: ['sandbox-git.applied'],
     })
     k.contribute('ui.renderer', { kind: 'sandbox-git.repo', module: 'repo.ts' })
+    k.contribute('ui.renderer', { kind: 'sandbox-git.workspace', module: 'workspace.ts' })
     k.contribute('ui.panel', {
       id: 'sandbox-git',
       title: 'Data & repos',

@@ -1,0 +1,33 @@
+{
+  "id": "workspace",
+  "version": "0.1.0",
+  "tenancy": "user",
+  "description": "Named workspaces: data folders, git repos, sandbox limits, file rules, extra egress domains and plugin switches saved once and picked per chat. Other plugins read their section of the chat's workspace as one more config layer.",
+  "runtime": "node",
+  "entry": "index.ts",
+  "provides": {
+    "workspace": "1.0.0"
+  },
+  "engines": {
+    "harness": ">=0.9.0"
+  },
+  "capabilities": {
+    "events": {
+      "user": [
+        "workspace.select"
+      ]
+    },
+    "sessions": [
+      "read",
+      "all"
+    ],
+    "http": {
+      "routes": true
+    },
+    "contribute": [
+      "ui.panel",
+      "ui.command"
+    ],
+    "assets": true
+  }
+}

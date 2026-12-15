@@ -367,6 +367,8 @@ export interface PluginToolSpec extends Omit<ToolSpec, 'run' | 'tier'> {
 export interface PluginApi<C = Record<string, unknown>> {
   readonly id: string
   readonly kernelVersion: string
+  /** the kernel runs managed (multi-user gateway): settings the operator owns stay out of reach */
+  readonly managed: boolean
   readonly config: C
   readonly root: string
   readonly home: string

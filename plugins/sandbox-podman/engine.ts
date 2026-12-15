@@ -199,11 +199,15 @@ export function loopbackNetwork(
   } else {
     return { net, proxy }
   }
-  const from = `//${proxy.addr || proxy.host}:${proxy.port}`
+  // `//[user:pass@]host:port`: the chat's proxy credential (workspaces) stays in the URL
+  const from = new RegExp(
+    `//((?:[^/@\\s]+@)?)${(proxy.addr || proxy.host).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${proxy.port}`,
+    'g',
+  )
   const env = Object.fromEntries(
     Object.entries(proxy.env || {}).map(([k, v]) => [
       k,
-      v.split(from).join(`//${addr}:${proxy.port}`),
+      v.replace(from, `//$1${addr}:${proxy.port}`),
     ]),
   )
   return { net: out, proxy: { ...proxy, host: addr, addr, env } }
@@ -396,10 +400,28 @@ export interface EngineMount {
   as: string
 }
 
+/**
+ * Overrides of the engine config for one session (a workspace's limits). Only these keys exist:
+ * everything that decides what runs on the host (runArgs, env files, podman, mounts) stays global.
+ */
+export interface SessionLimits {
+  memory?: string
+  cpus?: string
+  pids?: number
+  timeoutMs?: number
+  maxTimeoutMs?: number
+  maxDirBytes?: number
+  network?: 'auto' | 'none' | 'egress'
+  image?: string
+  env?: Record<string, string>
+}
+
 export interface EngineDeps {
   egress?: EgressService | null | undefined
   log?: { debug?(msg: string, f?: object): void; info?(msg: string, f?: object): void } | undefined
   mountsFor?: ((session: string) => Promise<EngineMount[]> | EngineMount[]) | undefined
+  /** per-session overrides of the limits (a container restarts when they change) */
+  limitsFor?: ((session: string) => SessionLimits | undefined) | undefined
   loadPty?: () => Promise<unknown>
   /** limits on running sandboxes (plugins/slots); none: no limit */
   slots?: SlotsService | null | undefined
@@ -460,7 +482,16 @@ function envArgs(env: Record<string, unknown> | undefined): string[] {
  */
 export function createEngine(
   cfg: EngineConfig,
-  { egress, log, mountsFor, loadPty = defaultLoadPty, slots, slotLabel, onBusy }: EngineDeps = {},
+  {
+    egress,
+    log,
+    mountsFor,
+    limitsFor,
+    loadPty = defaultLoadPty,
+    slots,
+    slotLabel,
+    onBusy,
+  }: EngineDeps = {},
 ): Engine {
   const debug = log?.debug || (() => {})
   // node-pty is an optional dependency (npm run pty:install, never vendored): without it the
@@ -493,6 +524,8 @@ export function createEngine(
     }
     return list
   }
+  /** Overrides of this session (a copy: later changes do not reach a running start). */
+  const limitsOf = (session: string): SessionLimits => ({ ...(limitsFor?.(session) ?? {}) })
   debug('engine config', {
     podman: cfg.podman,
     image: cfg.image,
@@ -753,22 +786,25 @@ export function createEngine(
   /**
    * Network settings for a new container. Without egress (or SANDBOX_NETWORK=none): no network.
    */
-  async function networkFor(): Promise<{
+  async function networkFor(
+    session: string,
+    mode: string,
+  ): Promise<{
     net: string
     env: string[]
     proxy: EgressProxy | null
     warning?: string
   }> {
     const none = { net: 'none', env: [] as string[], proxy: null }
-    if (cfg.network === 'none' || !egress) {
+    if (mode === 'none' || !egress) {
       return none
     }
     try {
-      const { net, proxy } = loopbackNetwork(cfg.egressNetwork, await egress.proxy())
+      const { net, proxy } = loopbackNetwork(cfg.egressNetwork, await egress.proxy(session))
       const env = Object.entries(proxy.env || {}).map(([key, value]) => `--env=${key}=${value}`)
       return { net, env, proxy }
     } catch (error) {
-      if (cfg.network === 'egress') {
+      if (mode === 'egress') {
         throw new Error(`Sandbox egress unavailable: ${(error as Error).message}`)
       }
       return { ...none, warning: (error as Error).message }
@@ -855,19 +891,21 @@ export function createEngine(
     }
     const p = (async () => {
       const mounts = await mountsOf(session)
-      const key = JSON.stringify(mounts)
+      const lim = limitsOf(session)
+      // mounts and limits are fixed at `run`: a change restarts the container (files stay)
+      const key = JSON.stringify(mounts) + (Object.keys(lim).length ? JSON.stringify(lim) : '')
       const e = await podmanOnce(['container', 'exists', name])
       if (e.code === 0) {
         if ((mountKeys.get(session) ?? '[]') === key) {
           return { started: false }
         }
         // the session's data folders changed: mounts are fixed at `run`, so restart (files stay)
-        log?.info?.(`restarting the sandbox of ${session}: data folders changed`)
+        log?.info?.(`restarting the sandbox of ${session}: data folders or limits changed`)
         await killContainer(session)
       }
       await takeSlot(session)
       try {
-        return await startContainer(session, name, mounts, key)
+        return await startContainer(session, name, mounts, key, lim)
       } catch (e) {
         await giveSlot(session)
         throw e
@@ -885,8 +923,9 @@ export function createEngine(
     name: string,
     mounts: EngineMount[],
     key: string,
+    lim: SessionLimits,
   ): Promise<{ started: boolean }> {
-    const network = await networkFor()
+    const network = await networkFor(session, lim.network ?? cfg.network)
     const user = cfg.tenant && USER_RE.test(cfg.tenant) ? cfg.tenant : ''
     const args = [
       'run',
@@ -902,10 +941,10 @@ export function createEngine(
       ...(cfg.tmpfs ? [`--tmpfs=${cfg.tmpfs}`] : []),
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges',
-      `--pids-limit=${cfg.pids}`,
-      `--memory=${cfg.memory}`,
-      `--memory-swap=${cfg.memory}`,
-      `--cpus=${cfg.cpus}`,
+      `--pids-limit=${lim.pids ?? cfg.pids}`,
+      `--memory=${lim.memory ?? cfg.memory}`,
+      `--memory-swap=${lim.memory ?? cfg.memory}`,
+      `--cpus=${lim.cpus ?? cfg.cpus}`,
       '--ulimit=fsize=1073741824',
       '--ulimit=nofile=1024',
       ...(cfg.userns ? [`--userns=${cfg.userns}`] : []),
@@ -916,10 +955,10 @@ export function createEngine(
       ...(mounts.length && cfg.mountLabel === 'disable' ? ['--security-opt=label=disable'] : []),
       `--workdir=${cfg.workdir}`,
       ...(cfg.envFile ? [`--env-file=${cfg.envFile}`] : []),
-      ...envArgs(cfg.env),
+      ...envArgs({ ...cfg.env, ...lim.env }),
       ...network.env,
       ...cfg.runArgs,
-      cfg.image,
+      lim.image ?? cfg.image,
       ...(cfg.init === 'tini' ? ['tini', '--'] : []),
       'sleep',
       'infinity',
@@ -1117,12 +1156,17 @@ export function createEngine(
     const c = await ensure(session)
     lastUsed.set(session, Date.now())
     const before = cfg.trackFiles ? await snapshot(session) : null
-    if (before && before.total > cfg.maxDirBytes) {
+    const lim = limitsOf(session)
+    const maxDir = lim.maxDirBytes ?? cfg.maxDirBytes
+    if (before && before.total > maxDir) {
       throw new Error(
-        `This session's workspace is ${(before.total / 1048576).toFixed(0)} MB (limit ${cfg.maxDirBytes / 1048576} MB). Delete files in ${cfg.workdir} to continue.`,
+        `This session's workspace is ${(before.total / 1048576).toFixed(0)} MB (limit ${maxDir / 1048576} MB). Delete files in ${cfg.workdir} to continue.`,
       )
     }
-    const limit = Math.min(timeoutMs || cfg.timeoutMs, cfg.maxTimeoutMs)
+    const limit = Math.min(
+      timeoutMs || lim.timeoutMs || cfg.timeoutMs,
+      lim.maxTimeoutMs ?? cfg.maxTimeoutMs,
+    )
     const started = Date.now()
     busy.add(session)
     try {
@@ -1273,7 +1317,7 @@ export function createEngine(
         '--security-opt=no-new-privileges',
         `--volume=${vname(from)}:/from:ro`,
         `--volume=${vname(to)}:/to`,
-        cfg.image,
+        limitsOf(from).image ?? cfg.image,
         'cp',
         '-a',
         '/from/.',

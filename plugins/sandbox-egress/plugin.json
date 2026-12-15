@@ -1,13 +1,16 @@
 {
   "id": "sandbox-egress",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "tenancy": "user",
   "network": "host",
   "description": "Outbound network for the sandbox through one allowlist proxy on the host (egress_proxy.py). Sandbox containers get nftables rules in their network namespace that allow only the proxy's port; if the rules cannot be applied the container is killed.",
   "runtime": "node",
   "entry": "index.ts",
   "provides": {
-    "egress": "1.0.0"
+    "egress": "1.1.0"
+  },
+  "optional": {
+    "workspace": "^1.0.0"
   },
   "serviceMethods": {
     "egress": {
@@ -95,6 +98,14 @@
     "harness": ">=0.1.0"
   },
   "capabilities": {
+    "events": {
+      "subscribe": [
+        "workspace.select"
+      ]
+    },
+    "lifecycle": [
+      "session.deleted"
+    ],
     "tools": {
       "register": [
         "egress_allow",

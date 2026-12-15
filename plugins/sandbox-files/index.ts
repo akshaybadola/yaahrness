@@ -11,6 +11,7 @@
  * Per session, a UI can append rules: POST /api/sessions/:id/events
  *   {"kind": "sandbox-files.rules", "payload": {"rules": [{"path": "data/**", "access": "r"}]}}
  */
+import { layer, ownVersion } from '../../sdk/workspace.ts'
 import type { IncomingMessage } from 'node:http'
 import type { PluginApi, PluginEvent, ToolContext } from '../../sdk/types.ts'
 import { Access, globMatcher, normalizePath } from './access.ts'
@@ -168,12 +169,52 @@ export default {
     /** Normalize a model-given path (throws outside the workspace). */
     const rel = (p: unknown) => normalizePath(p, wd)
 
+    // workspaces (optional): the chat's workspace rules are one more layer
+    const workspace = k.services.optional('workspace')
+    type Rules = { rules?: unknown[]; default?: unknown }
     /**
-     * Effective rules of a session: config rules, then the latest UI-posted `sandbox-files.rules`.
+     * Effective rules of a session: config rules, then the chat's workspace rules, then the latest
+     * UI-posted `sandbox-files.rules` when it is newer than the chat's workspace pick (the later
+     * layer replaces the earlier one; each extends the config rules).
      */
     const acl = (session: string): Access => {
-      const ev = k.log.latest(session, 'sandbox-files.rules')
-      return ev ? base.extend(ev.payload.rules, ev.payload.default) : base
+      const l = layer<Rules>(
+        k.log.latest(session, 'sandbox-files.rules'),
+        workspace?.resolve<Rules>(session, 'sandbox-files'),
+      )
+      return l.value ? base.extend(l.value.rules, l.value.default) : base
+    }
+    const registered = workspace?.register('sandbox-files', {
+      version: ownVersion(import.meta.url),
+      label: 'File access rules',
+      /** `{default?, rules?: [{path, access, approve?}]}`, compiled once to check it. */
+      normalize(v: unknown) {
+        const o = v as Rules | null
+        if (!o || typeof o !== 'object' || Array.isArray(o)) {
+          throw new Error('expected {default?, rules?}')
+        }
+        for (const key of Object.keys(o)) {
+          if (key !== 'default' && key !== 'rules') {
+            throw new Error(`unknown key ${key}`)
+          }
+        }
+        if (o.rules !== undefined && !Array.isArray(o.rules)) {
+          throw new Error('rules must be a list')
+        }
+        base.extend(o.rules, o.default)
+        return { ...(o.default !== undefined ? { default: o.default } : {}), rules: o.rules ?? [] }
+      },
+      /** The chat's rules as they are now, when it has its own or a workspace's. */
+      snapshot: (session: string) => {
+        const l = layer<Rules>(
+          k.log.latest(session, 'sandbox-files.rules'),
+          workspace?.resolve<Rules>(session, 'sandbox-files'),
+        )
+        return l.value ?? null
+      },
+    })
+    if (registered && !registered.ok) {
+      k.logger.warn(`workspaces do not manage this plugin: ${registered.reason}`)
     }
 
     k.events.acceptUser('sandbox-files.rules', {

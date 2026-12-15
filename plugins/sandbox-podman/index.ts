@@ -17,7 +17,16 @@ import { configFrom, createEngine } from './engine.ts'
 import type { EngineMount, SlotRefusal } from './engine.ts'
 import { checkPayload, mountName, parseRoots, resolveMount } from './mounts.ts'
 import { refusedFolder } from '../../sdk/roots.ts'
+import { layer, ownVersion } from '../../sdk/workspace.ts'
 import type { MountSpec } from './mounts.ts'
+import { normalizeLimits, toSession } from './limits.ts'
+import type { RawLimits } from './limits.ts'
+
+/** The `sandbox-podman` section of a workspace. */
+interface Section {
+  mounts?: MountSpec[]
+  limits?: RawLimits
+}
 
 /** plugins.config["sandbox-podman"]: engine overrides (plugin.json settings) and the data roots. */
 type Config = Record<string, unknown> & { mountRoots?: RootsSetting }
@@ -72,9 +81,22 @@ export default {
       Object.assign(cfg, build(config))
       roots = nextRoots
     })
-    /** The session's requested data folders (newest `sandbox-podman.mounts` event). */
-    const requested = (session: string): MountSpec[] =>
-      k.log.latest(session, 'sandbox-podman.mounts')?.payload.mounts || []
+    // workspaces (optional): data folders and limits of the chat's workspace are one more layer
+    const workspace = k.services.optional('workspace')
+    /** The workspace's section for a chat, or null. */
+    const sectionOf = (session: string) =>
+      workspace?.resolve<Section>(session, 'sandbox-podman') ?? null
+    /**
+     * The session's requested data folders: the chat's newest `sandbox-podman.mounts` event, unless
+     * a workspace was picked after it (sdk/workspace.ts layer).
+     */
+    const requested = (session: string): MountSpec[] => {
+      const l = layer<{ mounts?: MountSpec[] }>(
+        k.log.latest(session, 'sandbox-podman.mounts'),
+        sectionOf(session),
+      )
+      return l.value?.mounts || []
+    }
     /** Resolved data folders; one that no longer resolves is left out (and logged). */
     const mountsFor = async (session: string): Promise<EngineMount[]> => {
       const out: EngineMount[] = []
@@ -109,6 +131,11 @@ export default {
       egress,
       log: k.logger,
       mountsFor,
+      /** The workspace limits of a chat for the engine, or none. */
+      limitsFor: (session) => {
+        const lim = sectionOf(session)?.value.limits
+        return lim ? toSession(lim) : undefined
+      },
       slots,
       slotLabel: titleOf,
       onBusy,
@@ -116,6 +143,56 @@ export default {
     // capabilities().console is known once node-pty has loaded (or failed to)
     await engine.ptyReady
     k.services.provide('sandbox', engine)
+
+    /** Operator's global values: the ceiling of a workspace in a managed kernel. */
+    const ceiling = () => ({
+      managed: k.managed,
+      global: {
+        memory: cfg.memory,
+        cpus: cfg.cpus,
+        pids: cfg.pids,
+        timeoutMs: cfg.timeoutMs,
+        maxTimeoutMs: cfg.maxTimeoutMs,
+        maxDirMB: cfg.maxDirBytes / 1048576,
+      },
+    })
+    const registered = workspace?.register('sandbox-podman', {
+      version: ownVersion(import.meta.url),
+      label: 'Data folders and limits',
+      /** `{mounts?: [{root, path, as?}], limits?: {...}}`, checked against the roots and limits. */
+      normalize(v: unknown) {
+        const o = v as Section | null
+        if (!o || typeof o !== 'object' || Array.isArray(o)) {
+          throw new Error('expected {mounts?, limits?}')
+        }
+        for (const key of Object.keys(o)) {
+          if (key !== 'mounts' && key !== 'limits') {
+            throw new Error(`unknown key ${key}`)
+          }
+        }
+        const out: Section = {}
+        if (o.mounts !== undefined) {
+          checkPayload(roots, { mounts: o.mounts })
+          out.mounts = o.mounts.map((m) => ({
+            root: m.root,
+            path: m.path ?? '',
+            ...(m.as ? { as: m.as } : {}),
+          }))
+        }
+        if (o.limits !== undefined) {
+          out.limits = normalizeLimits(o.limits, ceiling())
+        }
+        return out
+      },
+      /** The chat's data folders (a workspace of the same content). */
+      snapshot: (session: string) => {
+        const mounts = requested(session)
+        return mounts.length ? { mounts } : null
+      },
+    })
+    if (registered && !registered.ok) {
+      k.logger.warn(`workspaces do not manage this plugin: ${registered.reason}`)
+    }
 
     // per-session read-only data folders, chosen by the user (UI or an approved tool of another plugin)
     k.events.acceptUser('sandbox-podman.mounts', { validate: (p) => checkPayload(roots, p) })
@@ -131,7 +208,16 @@ export default {
           mounts.push({ ...m, ok: false, error: (e as Error).message })
         }
       }
-      sendJson(res, { dir: cfg.mountDir, roots: [...roots.keys()], mounts })
+      const from = layer(
+        k.log.latest(params['id'] ?? '', 'sandbox-podman.mounts'),
+        sectionOf(params['id'] ?? ''),
+      )
+      sendJson(res, {
+        dir: cfg.mountDir,
+        roots: [...roots.keys()],
+        mounts,
+        ...(from.from === 'workspace' ? { workspace: from.workspace } : {}),
+      })
     })
 
     // GET ?path= -> sub-folders of a root, for picking a data folder: {root, path, dirs: [name]}

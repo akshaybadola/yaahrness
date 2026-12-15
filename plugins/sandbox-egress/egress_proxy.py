@@ -18,14 +18,24 @@ whitelist (one per line, '#' comments):
   .github.com           github.com and any subdomain
   api.example.com:8443  host restricted to a port (default ports: 80, 443)
 
+Per-chat additions (workspaces): with --overlay FILE, a JSON object {sha256(token): [hosts]} adds
+hosts for connections that send "Proxy-Authorization: Basic base64(user:token)". The file is
+re-read when it changes. A host that is neither whitelisted nor in the sender's overlay gets 403,
+or 407 (with a Basic challenge, for clients that only send credentials when asked) when the
+connection sent no credentials and an overlay is in use.
+
 SIGHUP reloads the whitelist. Hosts that resolve to private, loopback or link-local addresses
 (e.g. the 169.254.169.254 metadata service) are refused unless --allow-private is given.
 """
 
 import argparse
 import asyncio
+import base64
+import hashlib
 import ipaddress
+import json
 import logging
+import os
 import signal
 import socket
 from urllib.parse import urlsplit
@@ -51,37 +61,47 @@ HOP_HEADERS = {
 class Whitelist:
     """Host allowlist read from a file: exact hosts, '.x' (apex + subdomains), '*.x' (subdomains)."""
 
-    def __init__(self, path):
+    def __init__(self, path=None, lines=None):
         self.path = path
         self.exact: dict[str, set[int] | None] = {}
         self.suffix: dict[str, set[int] | None] = {}
         self.wild: dict[str, set[int] | None] = {}
-        self.load()
+        if lines is not None:
+            self.parse(lines)
+        else:
+            self.load()
 
     def load(self):
         """(Re)read the file. Called at start-up and on SIGHUP."""
-        exact, suffix, wild = {}, {}, {}
         with open(self.path) as f:
-            for raw in f:
-                line = raw.split("#", 1)[0].strip().lower()
-                if not line:
-                    continue
-                host, _, port = line.partition(":")
-                ports = {int(port)} if port else None
-                if host.startswith("*."):
-                    target, key = wild, host[2:]
-                elif host.startswith("."):
-                    target, key = suffix, host[1:]
-                else:
-                    target, key = exact, host
-                if key in target and target[key] is not None and ports:
-                    target[key] |= ports
-                else:
-                    target[key] = ports if key not in target else None
-        self.exact, self.suffix, self.wild = exact, suffix, wild
+            self.parse(f)
         log.info(
-            "whitelist loaded: %d exact, %d suffix, %d wildcard", len(exact), len(suffix), len(wild)
+            "whitelist loaded: %d exact, %d suffix, %d wildcard",
+            len(self.exact),
+            len(self.suffix),
+            len(self.wild),
         )
+
+    def parse(self, lines):
+        """Build the host tables from allowlist lines."""
+        exact, suffix, wild = {}, {}, {}
+        for raw in lines:
+            line = raw.split("#", 1)[0].strip().lower()
+            if not line:
+                continue
+            host, _, port = line.partition(":")
+            ports = {int(port)} if port else None
+            if host.startswith("*."):
+                target, key = wild, host[2:]
+            elif host.startswith("."):
+                target, key = suffix, host[1:]
+            else:
+                target, key = exact, host
+            if key in target and target[key] is not None and ports:
+                target[key] |= ports
+            else:
+                target[key] = ports if key not in target else None
+        self.exact, self.suffix, self.wild = exact, suffix, wild
 
     def allowed(self, host: str, port: int) -> bool:
         """True when host:port is allowlisted. Bare IPs are always refused."""
@@ -126,11 +146,12 @@ async def pipe(reader, writer):
             pass
 
 
-async def respond(writer, code, reason):
-    """Send a small plain-text HTTP response and close."""
+async def respond(writer, code, reason, extra=""):
+    """Send a small plain-text HTTP response (with one optional extra header line) and close."""
     body = f"{code} {reason}\n".encode()
+    extra_line = f"{extra}\r\n" if extra else ""
     writer.write(
-        f"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\n"
+        f"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\n{extra_line}"
         f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
     )
     try:
@@ -187,12 +208,72 @@ async def open_any(addrs, port):
     raise error
 
 
+class Overlay:
+    """Per-credential extra hosts: {sha256(token): [hosts]} from a JSON file, re-read when it changes."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stamp = None
+        self.by_token: dict[str, Whitelist] = {}
+        self.refresh()
+
+    def refresh(self):
+        """Re-read the file if its modification time changed (a missing file means no overlay)."""
+        if not self.path:
+            return
+        try:
+            st = os.stat(self.path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self.stamp:
+            return
+        self.stamp = stamp
+        by_token = {}
+        if stamp is not None:
+            try:
+                with open(self.path) as f:
+                    data = json.load(f)
+                for key, hosts in data.items():
+                    if isinstance(key, str) and isinstance(hosts, list):
+                        by_token[key] = Whitelist(lines=[str(h) for h in hosts])
+            except (OSError, ValueError, AttributeError) as e:
+                log.warning("overlay not loaded (%s); only the base whitelist applies", e)
+        self.by_token = by_token
+        log.info("overlay loaded: %d credential(s)", len(by_token))
+
+    @staticmethod
+    def token_of(headers):
+        """The secret from a Basic Proxy-Authorization header as its sha256, or None."""
+        for k, v in headers:
+            if k.strip().lower() == "proxy-authorization":
+                kind, _, rest = v.strip().partition(" ")
+                if kind.lower() != "basic":
+                    return None
+                try:
+                    user_pass = base64.b64decode(rest.strip(), validate=True).decode("latin-1")
+                except ValueError:
+                    return None
+                return hashlib.sha256(user_pass.partition(":")[2].encode("latin-1")).hexdigest()
+        return None
+
+    def allowed(self, key, host, port):
+        """Does the credential's extra list allow host:port?"""
+        wl = self.by_token.get(key) if key else None
+        return bool(wl and wl.allowed(host, port))
+
+    def active(self):
+        """Is any credential known (so a 407 challenge can help)?"""
+        return bool(self.by_token)
+
+
 class Proxy:
     """Connection handler: parse the request line, check the whitelist, tunnel or forward."""
 
-    def __init__(self, wl: Whitelist, allow_private=False):
+    def __init__(self, wl: Whitelist, allow_private=False, overlay=None):
         self.wl = wl
         self.allow_private = allow_private
+        self.overlay = overlay or Overlay(None)
 
     async def handle(self, creader, cwriter):
         """Serve one client connection (one request; CONNECT becomes a tunnel)."""
@@ -227,8 +308,20 @@ class Proxy:
             host, port = u.hostname, u.port or 80
 
         if not self.wl.allowed(host, port):
-            log.warning("DENY %s %s %s:%d", peer, method, host, port)
-            return await respond(cwriter, 403, "Forbidden by egress policy")
+            # not in the base list: the chat's own extra hosts (its credential), if it sent one
+            self.overlay.refresh()
+            key = Overlay.token_of(headers)
+            if not self.overlay.allowed(key, host, port):
+                log.warning("DENY %s %s %s:%d", peer, method, host, port)
+                if key is None and self.overlay.active():
+                    # clients that send credentials only when asked retry with them
+                    return await respond(
+                        cwriter,
+                        407,
+                        "Proxy Authentication Required",
+                        'Proxy-Authenticate: Basic realm="egress"',
+                    )
+                return await respond(cwriter, 403, "Forbidden by egress policy")
 
         try:
             addrs = await resolve(host, port, self.allow_private)
@@ -274,6 +367,7 @@ async def main():
     ap.add_argument("--listen", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=3128)
     ap.add_argument("--whitelist", required=True)
+    ap.add_argument("--overlay", help="JSON {sha256(token): [hosts]}: extra hosts per credential")
     ap.add_argument("--allow-private", action="store_true", help="TESTS ONLY")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
@@ -283,7 +377,7 @@ async def main():
         format="%(asctime)s %(levelname)s %(message)s",
     )
     wl = Whitelist(a.whitelist)
-    proxy = Proxy(wl, allow_private=a.allow_private)
+    proxy = Proxy(wl, allow_private=a.allow_private, overlay=Overlay(a.overlay))
 
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGHUP, wl.load)

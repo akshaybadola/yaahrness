@@ -35,7 +35,7 @@ policies, subscriptions… are removed) and reported as `status:"failed"` with i
 ## The kernel object `k`
 
 ```
-k.id  k.config  k.root  k.home  k.configPath  k.dataDir  k.env(name)  k.kernelVersion  k.logger(...)
+k.id  k.config  k.root  k.home  k.configPath  k.dataDir  k.env(name)  k.kernelVersion  k.managed  k.logger(...)
 
 `k.configPath` is the config file in use (null without one; Node plugins). A plugin that hands host folders to a sandbox
 refuses the ones `refusedFolder(p, {home: k.home, configPath: k.configPath})` (sdk/roots.ts) names: the harness data
@@ -44,6 +44,7 @@ errors as they are (their cause chain and a hint are written). Lines go to stder
 `GET /api/logs`; level from `HARNESS_LOG_LEVEL` or kernel config `log.level`. Every environment variable a plugin reads must be declared: as a field's `env` (an option the shell may override), or in its `settings.env` (`{key, type, group?, help, default?, placeholder?}`: a process variable). `default` = the value the code uses when the option is set nowhere, shown with a "default" badge. A shell variable belongs to one option: a second claim, by another plugin or the same one, is dropped with a warning. Reading `process.env` behind the kernel's back works but is invisible to Settings: declare the field instead. In this repo `tests/env-declared.test.mjs` fails on an undeclared one. (An older manifest's `settings.env` entry with a `path` is read as a field `{key: path, env: key}`, with a deprecation warning.) Debug lines always also go to
 `<home>/logs/kernel.log` (file only), so log start-up detail at debug.
 ```
+`k.managed` is true when the kernel runs managed (behind the gateway; the operator owns the configuration): a plugin that lets a user-posted setting widen something the operator set (workspace limits) refuses it then.
 `k.dataDir` is `<home>/plugins/<id>/` (created on first access): the plugin's private persistent folder.
 `k.config` is `plugins.config[<id>]` from the config file, with the shell overrides of the plugin's options applied (kernel/options.ts).
 
@@ -236,6 +237,16 @@ Example:
   "env": [ { "key": "MY_CLOUD_TOKEN", "type": "secret", "help": "Read by my process plugin's SDK from its environment" } ]
 }
 ```
+
+## Workspaces (service `workspace`, plugins/workspace)
+
+A plugin whose per-chat setup should be saved and reused declares `"optional": {"workspace": "^1.0.0"}`, registers a section with
+`workspace.register(id, {version: ownVersion(import.meta.url), normalize, snapshot?, label?})` and reads its layer with
+`layer(k.log.latest(session, '<own kind>'), workspace.resolve(session, id))` (`sdk/workspace.ts`): global config < the chat's workspace
+section < the chat's own event when it is newer than the chat's last `workspace.select`. `normalize` checks and cleans a section (it runs on save
+and again on every `resolve`); nothing a user could not already set in that plugin may become settable through it, and settings that decide
+what runs on the host stay out. The workspace plugin lists the plugin versions it works with (`SUPPORTED`); a plugin outside its range does not
+register and keeps using its own config. The service is in process only. Plugins do not write each other's `<plugin>.*` events, so a workspace is always a layer to read, never a copy.
 
 ## Dependencies (`provides`, `requires`, `optional`, `engines`)
 

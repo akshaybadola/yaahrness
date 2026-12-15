@@ -144,8 +144,12 @@ export interface EgressService {
   add(domain: string): Awaitable<string>
   isAllowed(host: string): Awaitable<boolean>
   health(): Awaitable<Health>
-  /** start the proxy if needed and describe it for a sandbox backend */
-  proxy(): Promise<EgressProxy>
+  /**
+   * start the proxy if needed and describe it for a sandbox backend. With a `session` (and the
+   * workspace plugin on) the proxy variables carry that chat's credential, so the proxy can add
+   * the chat's workspace domains to the allowlist for its connections.
+   */
+  proxy(session?: string): Promise<EgressProxy>
 }
 
 // ---------------------------------------------------------------- llm
@@ -374,6 +378,41 @@ export interface SlotsService {
   list(kind?: string): Awaitable<SlotLease[]>
 }
 
+// ---------------------------------------------------------------- workspace
+
+/** What a plugin registers with the workspace service: one section of every workspace. */
+export interface WorkspaceSection {
+  /** the plugin's own version (checked against the workspace plugin's supported ranges) */
+  version: string
+  /** check a stored or posted section; returns the normalised value, throws with the reason */
+  normalize(value: unknown): unknown
+  /** the section that would recreate this chat's current setup, or null when it has none */
+  snapshot?(session: string): unknown
+  /** short label for the editor */
+  label?: string
+}
+
+/** A chat's workspace section: the value, and the seq of the `workspace.select` that chose it. */
+export interface WorkspaceResolved<T = unknown> {
+  id: string
+  since: number
+  value: T
+}
+
+/**
+ * Workspace plugin: named bundles of per-plugin settings that chats pick. Plugins register a
+ * section and read their layer with `resolve`; see sdk/workspace.ts for the precedence rule.
+ * In process only (no `serviceMethods`): plugins outside the kernel cannot read other chats.
+ */
+export interface WorkspaceService {
+  /** register a plugin's section; `ok: false` says why it is not used (version, unknown plugin) */
+  register(plugin: string, section: WorkspaceSection): { ok: boolean; reason?: string }
+  /** the section of the chat's workspace for `plugin`, or null (none selected, deleted, no section) */
+  resolve<T = unknown>(session: string, plugin: string): WorkspaceResolved<T> | null
+  /** called after a workspace was saved or deleted: `(workspaceId)` */
+  onChange(fn: (id: string) => void): () => void
+}
+
 // ---------------------------------------------------------------- the registry
 
 export interface Services {
@@ -386,6 +425,7 @@ export interface Services {
   agent: AgentService // agent-loop
   scheduler: SchedulerService // scheduler
   slots: SlotsService // slots
+  workspace: WorkspaceService // workspace
 }
 
 export type ServiceName = keyof Services

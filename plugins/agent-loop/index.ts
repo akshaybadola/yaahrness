@@ -11,6 +11,7 @@
  *   agent.running(sessionId)                     // false
  *   const { done } = agent.wake(sessionId, settings)   // done is a promise for the whole run
  */
+import { layer, ownVersion } from '../../sdk/workspace.ts'
 import {
   render,
   rebuildRequest,
@@ -195,6 +196,8 @@ export default {
    * Plugin entry point: provides the "agent" service and the HTTP routes.
    */
   setup(k: PluginApi<AgentConfig>) {
+    // workspaces (optional): the plugin switches of a chat's workspace are one more layer
+    const workspace = k.services.optional('workspace')
     // plugins on in a new session (ids; null = every plugin); applies live (plugin.json)
     let sessionPlugins = Array.isArray(k.config?.sessionPlugins) ? k.config.sessionPlugins : null
     // modes setting (default, router, defs); applies live like sessionPlugins
@@ -237,29 +240,82 @@ export default {
     const status = (session: string, state: string, extra: object = {}) =>
       k.events.emit(session, 'run', { state, ...extra })
 
+    /** Payload of the plugin switches (`agent-loop.plugins`, or a workspace section). */
+    type Switches = { disabled?: string[]; disabledToolsets?: string[] }
+    /**
+     * The layer that decides the switches of a session: the workspace's section, unless the chat
+     * has its own user-posted `agent-loop.plugins` event newer than the workspace pick. The
+     * defaults agent-loop pins on a first run (actor system) never beat a workspace.
+     */
+    function pluginsLayer(session: string) {
+      const e = k.log.latest(session, 'agent-loop.plugins')
+      const ws = workspace?.resolve<Switches>(session, 'agent-loop') ?? null
+      const chat =
+        e && !(ws && e.actor !== 'user') ? (e as { seq: number; payload: Switches }) : null
+      return layer<Switches>(chat, ws)
+    }
+
     /**
      * Plugins switched off for one session: the newest `agent-loop.plugins` event (latest wins).
      * Their context blocks and tools are left out of the model's context; a call to one of their
      * tools is refused by the dispatcher (still logged).
      */
     function disabledPlugins(session: string) {
-      const e = k.log.latest(session, 'agent-loop.plugins')
-      if (e) {
-        return new Set(e.payload.disabled || [])
+      const l = pluginsLayer(session)
+      if (l.from !== 'none') {
+        return new Set<string>(l.value?.disabled || [])
       }
       // a session that never ran starts with the configured defaults; older ones keep every plugin
       return new Set(k.log.latest(session, 'system') ? [] : defaultDisabled())
     }
 
     /**
-     * Toolsets switched off for one session (`<plugin>.<toolset>`): the same newest
-     * `agent-loop.plugins` event as the plugin switches.
+     * Toolsets switched off for one session (`<plugin>.<toolset>`): the same layer as the plugin
+     * switches.
      */
     function disabledToolsets(session: string) {
-      const e = k.log.latest(session, 'agent-loop.plugins')
-      const list = e?.payload.disabledToolsets
+      const list = pluginsLayer(session).value?.disabledToolsets
       return new Set<string>(Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [])
     }
+
+    workspace?.register('agent-loop', {
+      version: ownVersion(import.meta.url),
+      label: 'Plugin switches',
+      /** `{disabled: [plugin ids], disabledToolsets?: [...]}`; agent-loop itself cannot be off. */
+      normalize(v: unknown) {
+        const o = v as Switches | null
+        /** List of unique ids (each a short plugin or toolset id). */
+        const ids = (x: unknown, what: string) => {
+          if (
+            !Array.isArray(x) ||
+            !x.every((y) => typeof y === 'string' && /^[a-z][\w.-]{0,95}$/.test(y))
+          ) {
+            throw new Error(`${what} must be a list of ids`)
+          }
+          return [...new Set(x as string[])]
+        }
+        if (!o || typeof o !== 'object' || Array.isArray(o)) {
+          throw new Error('expected {disabled: [...]}')
+        }
+        for (const key of Object.keys(o)) {
+          if (key !== 'disabled' && key !== 'disabledToolsets') {
+            throw new Error(`unknown key ${key}`)
+          }
+        }
+        const disabled = ids(o.disabled ?? [], 'disabled')
+        if (disabled.includes(k.id)) {
+          throw new Error(`${k.id} cannot be switched off`)
+        }
+        const sets =
+          o.disabledToolsets === undefined ? [] : ids(o.disabledToolsets, 'disabledToolsets')
+        return { disabled, ...(sets.length ? { disabledToolsets: sets } : {}) }
+      },
+      /** What this chat has switched off now. */
+      snapshot: (session: string) => ({
+        disabled: [...disabledPlugins(session)],
+        disabledToolsets: [...disabledToolsets(session)],
+      }),
+    })
 
     /** What decides which tools and blocks are shown in a session now. */
     function viewOf(session: string): View {
@@ -503,7 +559,8 @@ export default {
       if (
         sessionPlugins &&
         !k.log.latest(session, 'agent-loop.plugins') &&
-        !k.log.latest(session, 'system')
+        !k.log.latest(session, 'system') &&
+        !workspace?.resolve(session, 'agent-loop')
       ) {
         // pin the defaults on the first run, so later config changes leave this session alone
         k.log.append(

@@ -13,6 +13,7 @@
  *   //       env: { HTTP_PROXY: 'http://host.containers.internal:3128', ... } }
  *   egress.add('huggingface.co')   // the proxy reloads its allowlist (SIGHUP)
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -21,7 +22,8 @@ import type { ChildProcess } from 'node:child_process'
 import { num } from '../../kernel/util.ts'
 import type { EgressService } from '../../sdk/services.ts'
 import type { PluginApi } from '../../sdk/types.ts'
-import { createAllowlist } from './allowlist.ts'
+import { ownVersion } from '../../sdk/workspace.ts'
+import { createAllowlist, normalizeDomain } from './allowlist.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROXY_SCRIPT = path.join(HERE, 'egress_proxy.py')
@@ -68,8 +70,10 @@ export function configFrom(
  */
 export function proxyEnv(
   cfg: Pick<EgressConfig, 'proxyAddr' | 'proxyHost' | 'port'>,
+  /** a chat's proxy credential (workspaces): the URL then reads http://s:<token>@host:port */
+  token?: string,
 ): Record<string, string> {
-  const url = `http://${cfg.proxyAddr || cfg.proxyHost}:${cfg.port}`
+  const url = `http://${token ? `s:${token}@` : ''}${cfg.proxyAddr || cfg.proxyHost}:${cfg.port}`
   const noProxy = 'localhost,127.0.0.1'
   return {
     HTTP_PROXY: url,
@@ -106,6 +110,70 @@ export default {
     const allowlist = createAllowlist(allowFile, cfg.allow)
     let proxy: { child: ChildProcess; ready: Promise<void> } | null = null
 
+    // ---- workspaces (optional): extra domains per chat, selected by the chat's credential ----
+    const workspace = k.services.optional('workspace')
+    /** Random per kernel run: a chat's credential is HMAC(secret, session), so none is stored. */
+    const secret = crypto.randomBytes(32)
+    /** The chat's proxy credential. */
+    const tokenOf = (session: string) =>
+      crypto.createHmac('sha256', secret).update(session).digest('hex').slice(0, 32)
+    const hashOf = (token: string) => crypto.createHash('sha256').update(token).digest('hex')
+    const overlayFile = path.join(k.dataDir, 'overlay.json')
+    /** Chats that got a credential in this run. */
+    const known = new Set<string>()
+    let overlayText = ''
+    /** Write `{sha256(token): [domains]}` for the chats whose workspace adds domains. The proxy reads it on change. */
+    const rebuild = () => {
+      if (!workspace) {
+        return
+      }
+      const out: Record<string, string[]> = {}
+      for (const session of known) {
+        const w = workspace.resolve<{ allow?: string[] }>(session, 'sandbox-egress')
+        if (w?.value.allow?.length) {
+          out[hashOf(tokenOf(session))] = w.value.allow
+        }
+      }
+      const text = JSON.stringify(out)
+      if (text !== overlayText) {
+        overlayText = text
+        const tmp = `${overlayFile}.${process.pid}.tmp`
+        fs.writeFileSync(tmp, text, { mode: 0o600 })
+        fs.renameSync(tmp, overlayFile)
+      }
+    }
+    if (workspace) {
+      rebuild() // an empty overlay file: the proxy starts with it
+      const registered = workspace.register('sandbox-egress', {
+        version: ownVersion(import.meta.url),
+        label: 'Extra allowed domains',
+        /** `{allow: [domain]}` on top of the global allowlist (same rules as egress_allow). */
+        normalize(v: unknown) {
+          const o = v as { allow?: unknown } | null
+          if (!o || typeof o !== 'object' || Array.isArray(o) || !Array.isArray(o.allow)) {
+            throw new Error('expected {allow: ["example.com", "*.example.org"]}')
+          }
+          if (Object.keys(o).some((key) => key !== 'allow')) {
+            throw new Error('unknown key (only "allow")')
+          }
+          if (o.allow.length > 200) {
+            throw new Error('at most 200 domains')
+          }
+          return { allow: [...new Set(o.allow.map((d) => normalizeDomain(d)))] }
+        },
+      })
+      if (!registered.ok) {
+        k.logger.warn(`workspaces do not manage this plugin: ${registered.reason}`)
+      }
+      workspace.onChange(rebuild)
+      // a chat picked another workspace: its domains change for connections from now on
+      k.events.on('workspace.select', () => rebuild())
+      k.lifecycle.on('session.deleted', (id: string) => {
+        known.delete(id)
+        rebuild()
+      })
+    }
+
     /** Ask the running proxy to re-read the allowlist file. */
     function reload() {
       if (proxy && proxy.child.exitCode === null) {
@@ -128,6 +196,7 @@ export default {
         String(cfg.port),
         '--whitelist',
         allowFile,
+        ...(workspace ? ['--overlay', overlayFile] : []),
         ...(cfg.allowPrivate ? ['--allow-private'] : []),
       ]
       const child = spawn(cfg.python, args, { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -189,13 +258,21 @@ export default {
       /**
        * Start the proxy if needed and describe it for a sandbox backend.
        */
-      async proxy() {
+      async proxy(session?: string) {
+        // with workspaces, every chat's container gets its own credential (a later workspace pick
+        // then needs no restart); without the workspace plugin nothing changes
+        let token: string | undefined
+        if (workspace && session) {
+          known.add(session)
+          rebuild()
+          token = tokenOf(session)
+        }
         await ensureProxy()
         return {
           host: cfg.proxyHost,
           addr: cfg.proxyAddr || null,
           port: cfg.port,
-          env: proxyEnv(cfg),
+          env: proxyEnv(cfg, token),
           loopback: isLoopbackAddr(cfg.listen),
           pinned: Boolean(cfg.proxyAddr),
         }

@@ -519,6 +519,20 @@ before a backup hold returns. `workspace: bind` folders are generated under the 
 - Tests: tests/confine.test.mjs (K-1), tests/config.test.mjs (K-2), tests/headers.test.mjs (headers, K-3, K-4, K-21), tests/reach.test.mjs (K-5, K-6, K-7; fixture `reach-probe`).
 - Still open from review 03: K-8 (notify/scheduler/slots per-caller rules; `forCaller` is the hook), K-10 to K-20, K-22 to K-25; per-plugin UI tokens.
 
+### Workspaces (plugins/workspace)
+
+- Workspaces are written only through `PUT /api/workspace/workspaces/:id` (token) and read by in-process plugins; no tool or model-visible text
+  reaches them, and the service has no `serviceMethods`, so a process plugin cannot read other chats' workspaces (K-8 class).
+- `workspace.select` counts only with actor `user` and no `origin` (the kernel lets only the UI and the workspace plugin write the kind).
+- A section never carries what decides code on the host: sandbox limits are a fixed, checked list (`limits.ts`); `runArgs`, `envFile`, `podman`,
+  `nft`, `nsenter`, `workdir`, `mountDir` and every `handEdit` field are refused by name. Mounts and repos are `root:path` and go through the same
+  realpath checks as when picked in a chat. In a managed kernel limits only go down and `image`, `env`, `network` are refused.
+- A workspace can add egress domains without the approval card `egress_allow` shows, because it is saved by the user in the panel. Code with the
+  API token can therefore also add them (the same trust as any config write; K-3/K-21 fixes keep it out of reach of plugin and model text).
+- Per-chat proxy credential: HMAC of the session id under a key made at kernel start, stored only as sha256 in `overlay.json` (0600), sent by the
+  container on every request. It is visible to anyone who can read that container's environment, or the `podman run` arguments of this user's
+  processes (the token only adds that chat's workspace domains). Unknown or missing credentials get the base allowlist.
+
 ## Open gaps
 
 - [ ] Scoped UI API and plugin-scoped tokens (UI token above). Until then, a malicious UI module

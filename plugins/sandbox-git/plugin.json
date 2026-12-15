@@ -1,12 +1,15 @@
 {
   "id": "sandbox-git",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tenancy": "operator",
   "description": "Git repos between your machine and the sandbox: import one branch of a repo under a configured root (asks first), export the agent's commits and uncommitted changes as a reviewed patch/bundle, and apply it on your machine as a new branch (only you can).",
   "runtime": "node",
   "entry": "index.ts",
   "requires": {
     "sandbox": "^1.0.0"
+  },
+  "optional": {
+    "workspace": "^1.0.0"
   },
   "settings": {
     "fields": [
@@ -65,7 +68,11 @@
       "append": [
         "sandbox-git.repo",
         "sandbox-git.export",
-        "sandbox-git.applied"
+        "sandbox-git.applied",
+        "sandbox-git.workspace"
+      ],
+      "subscribe": [
+        "workspace.select"
       ],
       "actor": [
         "user",

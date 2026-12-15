@@ -106,7 +106,7 @@ host: plugins/sandbox-egress/egress_proxy.py on 127.0.0.1:3128 (child of the ker
 - The proxy (`egress_proxy.py`, stdlib asyncio) is one process for all sessions. It allows only allowlisted hosts on ports 80/443, refuses IP literals,
   resolves DNS itself and refuses hosts that resolve to non-global addresses (loopback, RFC1918, link-local/metadata, CGNAT, ULA), and connects to the
   validated address. One request per plain-HTTP connection (no keep-alive host smuggling). It logs ALLOW/DENY lines to the kernel log.
-- Service contract: `egress.proxy()` → `{ host, addr|null, port, env: {HTTP(S)_PROXY…} }` (starts the proxy on first use), `list()`, `add(domain)`,
+- Service contract: `egress.proxy(session?)` (with the workspace plugin on, the proxy URLs carry that chat's credential `http://s:<token>@host:port`; a backend that rewrites the proxy address must keep the userinfo, see `loopbackNetwork`) → `{ host, addr|null, port, env: {HTTP(S)_PROXY…} }` (starts the proxy on first use), `list()`, `add(domain)`,
   `isAllowed(host)`, `health()`. Nothing in it is Podman-specific.
 - The allowlist is `harness-data/plugins/sandbox-egress/allow.txt` (default: pypi.org, files.pythonhosted.org, registry.npmjs.org); the proxy reads the same
   file and reloads it on SIGHUP, which the plugin sends after `egress_allow` and when the file is edited by hand. The agent can *request* a domain with the

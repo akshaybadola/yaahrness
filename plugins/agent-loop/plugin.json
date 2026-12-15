@@ -1,12 +1,15 @@
 {
   "id": "agent-loop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "tenancy": "user",
   "description": "Server-side tool-calling agent loop. Turns the session log into LLM context (render), streams the reply, dispatches tool calls through the kernel.",
   "runtime": "node",
   "entry": "index.ts",
   "requires": {
     "llm": "^1.0.0"
+  },
+  "optional": {
+    "workspace": "^1.0.0"
   },
   "provides": {
     "agent": "1.1.0"

@@ -12,6 +12,7 @@ Forks get everything for free: the workspace (with the clone) is copied by the s
 | kind | name | details |
 |---|---|---|
 | uses (service) | `sandbox` | `exec`, `writeFile`, `readFile` (scripts in `sandbox.ts`; transfer files under `.harness/` in the workdir, removed after use; the image needs `git` and `tar`) |
+| workspaces | optional service `workspace`; subscribes `workspace.select` | registers section `sandbox-git` (`{repos}`); when a chat picks a workspace its repos are imported (actor `user`, payload `via: "workspace:<id>"`), then `sandbox-git.workspace` `{workspace, imported: [name], failed: [{repo, error}]}` is logged and drawn as one line (`ui.renderer`) |
 | tools | `repo_import` | APPROVE. `{root, path, name?, branch?, depth?}` → imports (or updates) `./<name>` |
 | | `repo_export` | READ. `{name}` → `sandbox-git.export` event (`data.export` = its seq), or "nothing to export" |
 | routes | `POST /api/sandbox-git/sessions/:id/import` | token. same body as `repo_import` → the `sandbox-git.repo` payload |

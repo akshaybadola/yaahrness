@@ -747,6 +747,10 @@ export class Kernel {
     return Object.freeze({
       id: pluginId,
       kernelVersion: KERNEL_VERSION,
+      /** Managed mode (behind the gateway): the operator owns the configuration. */
+      get managed() {
+        return kernel.managed
+      },
       config,
       root: this.root,
       home: this.home,

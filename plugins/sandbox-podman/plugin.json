@@ -1,6 +1,6 @@
 {
   "id": "sandbox-podman",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "tenancy": "user",
   "description": "General-purpose sandbox: one rootless Podman container per session (persistent between calls, workspace mounted at /work). Implements the 'sandbox' service.",
   "runtime": "node",
@@ -37,7 +37,8 @@
   },
   "optional": {
     "egress": "^1.0.0",
-    "slots": "^1.0.0"
+    "slots": "^1.0.0",
+    "workspace": "^1.0.0"
   },
   "settings": {
     "section": "Sandbox",
