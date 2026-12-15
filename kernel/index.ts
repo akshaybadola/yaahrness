@@ -925,6 +925,14 @@ export class Kernel {
               .map((p) => p.manifest),
           )
         },
+        /** The `modes` running plugins suggest in their manifests, raw (capability inspect: "tools"). */
+        modeSuggestions: () => {
+          gate('inspect', 'tools')
+          return [...kernel.plugins.values()]
+            .filter((p) => p.status !== 'failed' && p.status !== 'disabled')
+            .filter((p) => p.manifest.modes !== undefined)
+            .map((p) => ({ id: p.manifest.id, modes: p.manifest.modes }))
+        },
         /** Run a tool call through the full dispatcher (policies and approvals apply). */
         dispatch: (session: string, call: any, opts: any) => {
           gate('tools.dispatch', call?.name)

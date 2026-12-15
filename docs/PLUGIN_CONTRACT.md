@@ -82,6 +82,7 @@ k.tools.register({
 })
 k.tools.list()        // [{name, description, parameters, tier, owner, toolset?}]
 k.tools.toolsets()    // [{plugin, id, about}]: what running plugins declare in `toolsets` (capability inspect: "tools")
+k.tools.modeSuggestions()   // [{id, modes}]: the raw `modes` of running plugins' manifests (agent-loop validates them with cleanModes)
 await k.tools.dispatch(session, { id, name, args, argsError? }, { actor?, signal? })   // → logged tool_result payload: {call_id, ok, content, denied?, aborted?} (sdk DispatchResult; no isError)
 ```
 `private: true` in a spec makes a user-only entry point of the plugin (the sandbox console's tools):

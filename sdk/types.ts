@@ -404,6 +404,8 @@ export interface PluginApi<C = Record<string, unknown>> {
     list(): ToolInfo[]
     /** the toolsets running plugins declare in their manifests */
     toolsets(): ToolsetInfo[]
+    /** the `modes` suggested in the manifests of running plugins (unvalidated: use cleanModes) */
+    modeSuggestions(): Array<{ id: string; modes: unknown }>
     dispatch(
       session: string,
       call: {
@@ -429,7 +431,15 @@ export interface PluginApi<C = Record<string, unknown>> {
     collect(
       session: string,
       opts?: { tools?: boolean },
-    ): Awaitable<Array<{ id: string; plugin: string; text: string | null | undefined }>>
+    ): Awaitable<
+      Array<{
+        id: string
+        plugin: string
+        text: string | null | undefined
+        toolset?: string | undefined
+        playbook?: string | undefined
+      }>
+    >
     list(): Array<{
       id: string
       plugin: string

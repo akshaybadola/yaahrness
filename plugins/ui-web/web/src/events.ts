@@ -126,9 +126,28 @@ export function fold(
       }
     }
   }
+  let lastMode = ''
   for (const e of events) {
     const p: any = e.payload
     switch (e.kind) {
+      case 'agent-loop.mode': {
+        // a one-line note when the mode changes (plain text: the reason can hold model text)
+        const mode = typeof p?.mode === 'string' ? p.mode : ''
+        if (mode && mode !== lastMode) {
+          const by = e.actor === 'user' ? 'you' : e.actor === 'agent' ? 'the agent' : 'auto'
+          const why = typeof p.reason === 'string' && p.reason ? `: ${p.reason.slice(0, 200)}` : ''
+          out.push({
+            id: `e${e.seq}`,
+            seq: e.seq,
+            role: 'banner',
+            content: `Mode ${mode} (${by})${why}`,
+          })
+        }
+        if (mode) {
+          lastMode = mode
+        }
+        break
+      }
       case 'agent-loop.compaction':
         out.push({ id: `e${e.seq}`, seq: e.seq, role: 'summary', ts: e.ts, compaction: p || {} })
         break

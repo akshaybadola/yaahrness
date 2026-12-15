@@ -22,6 +22,8 @@ The server-side agent: wakes on a user message, asks the `llm` service, dispatch
 | | `POST /api/agent-loop/sessions/:id/replay` | token. `{seq, settings?, title?}` → 202 `{id, from}`: live replay. Forks just before the request at `seq` and runs the agent there, e.g. with another model |
 | | `GET /api/agent-loop/diff?a=&b=` | branch diff: `{common, a, b}`, the last shared seq and each branch's events after it (`seq, kind, actor, summary`) |
 | user events | `agent-loop.settings` | per-session override of the message settings (`provider, model, effort, temperature, tools, maxSteps, systemPrompt`), posted with `POST /api/sessions/:id/events`; the latest wins |
+| | `GET /api/agent-loop/sessions/:id/view` | the Agent view: the chat's mode, the context blocks (offered or hidden) and tools (offered, sent) as plain data |
+| user events | `agent-loop.mode` | the user's pick of a mode `{mode: id}` (pinned) or `{mode: null}` (auto); agent-loop itself logs the router's choice (actor `system`) and `switch_mode` (actor `agent`) as the same event. See "Modes" below |
 | user events | `agent-loop.plugins` | per-session plugin switches `{disabled: [plugin ids]}`; the latest wins. Context blocks and tools of those plugins are left out of the system prompt and tool definitions (a new `system`/`tools` event is logged on change); a call to one of their tools gets an error result through the dispatcher. A session that never ran uses the `sessionPlugins` setting (plugins on in new chats; unset = all); its first run pins that as an `agent-loop.plugins` event (actor `system`), so later changes to the setting leave it alone. Sessions that already ran without the event keep every plugin |
 | context | – | **collects** fragments with `k.context.collect` and records the result as a `system` event whenever it changes |
 | tools | – | lists `k.tools.list()` for the model; dispatches via `k.tools.dispatch` |
@@ -53,3 +55,33 @@ await done
 | `defaultProvider` / `defaultModel` | azure / provider default | when a client sends none (the web UI always sends them) |
 | `defaultTools` | `off` | tools mode when a client sends none (headless clients) |
 | `systemPrompt` | – | default system prompt when a client sends none |
+
+## Modes
+
+A mode says which toolsets (of the plugins that declare `toolsets`) and which playbook the model is
+shown, so a chat that searches for papers is not offered the triage tools. Config
+`plugins.config["agent-loop"].modes`:
+
+```yaml
+modes:
+  default: search            # modes are on only when this names a defined mode
+  router: { enabled: true, timeoutMs: 15000 }   # optional provider / model of the router call
+  defs:                      # a plugin's manifest `modes` fill in ids not defined here
+    search: { when: "find papers", toolsets: ["discovery.base", "discovery.search"], playbook: "discovery.search" }
+    other:  { when: "run code on the data", toolsets: ["discovery.base"], off: ["sandbox-git"] }
+```
+
+- **Narrowing only.** A plugin a mode does not mention is untouched. For one it names with
+  `<plugin>.<toolset>` entries only those toolsets stay (a bare `<plugin>` keeps all of it). `off`
+  hides whole plugins. The chat's own plugin and toolset switches always win over a mode.
+- **Who picks.** The router (a short model call with the mode ids and `when` lines, the new message
+  and the cut previous reply, both fenced as data) runs once per user message unless the user pinned
+  a mode; it can only answer with a defined id, anything else (a failure, a timeout, a made-up id)
+  keeps the current mode. The agent can call `switch_mode` (READ tier) unless the user pinned. The
+  user pins from the header chip (Auto or a mode) and sees everything the model is offered in the
+  Agent view.
+- **Playbooks.** A context block with `playbook: "<id>"` is shown only while the chat's mode names
+  `<plugin>.<id>`.
+- **Not a security boundary.** Toolsets and modes decide what the model is shown. Policies,
+  approvals and the sandbox judge every call exactly as before; a call to a tool the mode hides is
+  refused with a message naming the mode.

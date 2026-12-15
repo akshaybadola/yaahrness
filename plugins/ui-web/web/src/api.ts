@@ -293,6 +293,55 @@ export const postEvent = (id: string, kind: string, payload: unknown) =>
 export const sessionPlugins = (id: string): Promise<SessionPlugins> =>
   fetch(`/api/agent-loop/sessions/${id}/plugins`).then(json)
 
+/** What the model is offered in a chat now (GET /api/agent-loop/sessions/:id/view). */
+export interface SessionView {
+  /** the mode in force; null when modes are off */
+  mode: {
+    id: string
+    pinned: boolean
+    by: string
+    reason: string
+    when: string
+    playbook: string | null
+    source: string
+  } | null
+  modes: Array<{
+    id: string
+    when: string
+    source: string
+    toolsets: string[]
+    off: string[]
+    playbook: string | null
+  }>
+  /** the system prompt as last logged */
+  system: string
+  blocks: Array<{
+    id: string
+    plugin: string
+    toolset: string | null
+    playbook: string | null
+    offered: boolean
+    chars: number
+    text: string
+  }>
+  tools: Array<{
+    name: string
+    group: string
+    offered: boolean
+    loaded: boolean
+    description: string
+    sent: boolean
+  }>
+}
+
+/** The chat's mode and what the model is offered in it (shown as plain text only). */
+export const sessionView = (id: string): Promise<SessionView> =>
+  fetch(`/api/agent-loop/sessions/${id}/view`).then(json)
+
+/** Pin a mode for the chat, or hand it back to the router (`null`). */
+export const setMode = (id: string, mode: string | null) =>
+  postEvent(id, 'agent-loop.mode', { mode })
+
 /**
  * Switch plugins and toolsets off for one session ({disabled: [plugin ids], disabledToolsets:
  * ["<plugin>.<toolset>"]}; the latest event wins, so both lists are always sent).

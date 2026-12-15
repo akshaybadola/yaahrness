@@ -47,6 +47,9 @@ export interface View {
   readonly disabledToolsets: ReadonlySet<string>
   /** the mode in force, or null (modes off) */
   readonly mode: ModeDef | null
+  /** id of that mode, and whether the user chose it (the agent may not switch a pinned one) */
+  readonly modeId?: string
+  readonly pinned?: boolean
 }
 
 /** A view that hides nothing. */
@@ -222,4 +225,60 @@ export function modeLine(
     ? 'The user chose this mode; ask them if you need tools from another one.'
     : 'If the task needs tools this mode does not offer, call switch_mode.'
   return `Mode: ${current}. ${how}${others ? ` Other modes: ${others}.` : ''}`
+}
+
+/** Where a chat's mode stands. */
+export interface ModeState {
+  /** the mode id in force (always a defined one), or null when modes are off */
+  readonly id: string | null
+  /** the user chose it: the router and the agent leave it alone */
+  readonly pinned: boolean
+  /** seq of the newest `agent-loop.mode` event (0: none) */
+  readonly seq: number
+  /** who set it: "default", "user", "router" or "agent" */
+  readonly by: 'default' | 'user' | 'router' | 'agent'
+  readonly reason: string
+}
+
+/**
+ * The mode of a chat from its `agent-loop.mode` events, oldest first. Only the event's actor is
+ * trusted: `user` (posted by a UI) pins its mode, or with `mode: null` hands the chat back to the
+ * router (the mode stays until the router changes it); `agent` (switch_mode) and `system` (router)
+ * events count only while nothing is pinned. Unknown ids (a mode removed from the config) are
+ * skipped, and so is anything while modes are off.
+ *
+ * Example: foldMode([{ seq: 3, actor: 'user', payload: { mode: 'read' } }], table).pinned   // true
+ */
+export function foldMode(
+  events: ReadonlyArray<{ seq: number; actor: string; payload: any }>,
+  table: ModeTable,
+): ModeState {
+  if (!table.default) {
+    return { id: null, pinned: false, seq: 0, by: 'default', reason: '' }
+  }
+  let id: string = table.default
+  let pinned = false
+  let seq = 0
+  let by: ModeState['by'] = 'default'
+  let reason = ''
+  for (const e of events) {
+    const want = e.payload?.mode
+    const text = typeof e.payload?.reason === 'string' ? e.payload.reason.slice(0, 200) : ''
+    if (e.actor === 'user') {
+      if (want === null) {
+        pinned = false
+        seq = e.seq
+      } else if (typeof want === 'string' && Object.hasOwn(table.modes, want)) {
+        ;[id, pinned, seq, by, reason] = [want, true, e.seq, 'user', text]
+      }
+    } else if (
+      !pinned &&
+      (e.actor === 'agent' || e.actor === 'system') &&
+      typeof want === 'string' &&
+      Object.hasOwn(table.modes, want)
+    ) {
+      ;[id, seq, by, reason] = [want, e.seq, e.actor === 'agent' ? 'agent' : 'router', text]
+    }
+  }
+  return { id, pinned, seq, by, reason }
 }

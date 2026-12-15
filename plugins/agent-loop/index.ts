@@ -25,8 +25,18 @@ import {
   MASK_MIN_CHARS,
 } from './render.ts'
 import type { Ev, Segment } from './render.ts'
-import { OPEN_VIEW, blockOffered, groupOf, toolOffered } from './modes.ts'
-import type { View } from './modes.ts'
+import {
+  OPEN_VIEW,
+  blockOffered,
+  foldMode,
+  groupOf,
+  modeLine,
+  modeTable,
+  parseRoute,
+  routerMessages,
+  toolOffered,
+} from './modes.ts'
+import type { ModeConf, ModeState, ModeTable, View } from './modes.ts'
 import { isToolsetRef } from '../../kernel/toolsets.ts'
 import crypto from 'node:crypto'
 import type { AgentService, AgentSettings, InjectPayload, LlmMessage } from '../../sdk/services.ts'
@@ -49,6 +59,8 @@ export interface AgentConfig {
     core?: string[]
     groups?: Record<string, unknown>
   }
+  /** modes: see modes.ts and docs/EVENTS.md (`agent-loop.mode`) */
+  modes?: ModeConf
   [k: string]: unknown
 }
 
@@ -111,7 +123,7 @@ const SHA_RE = /^[a-f0-9]{64}$/
 export const estTokens = (x: unknown): number =>
   Math.ceil((typeof x === 'string' ? x : JSON.stringify(x ?? '')).length / 3.5)
 /** The agent loop's own tools (offered depending on config, never switched off per session). */
-const OWN_TOOLS = ['read_result', 'load_tools']
+const OWN_TOOLS = ['read_result', 'load_tools', 'switch_mode']
 import { fail, sendJson } from '../../kernel/util.ts'
 import { describeError } from '../../kernel/errors.ts'
 
@@ -247,11 +259,41 @@ export default {
 
     /** What decides which tools and blocks are shown in a session now. */
     function viewOf(session: string): View {
+      const state = modeState(session)
+      const mode = state.id ? (modeTab().modes[state.id] ?? null) : null
       return {
         ...OPEN_VIEW,
         disabledPlugins: disabledPlugins(session) as Set<string>,
         disabledToolsets: disabledToolsets(session),
+        mode,
+        ...(state.id ? { modeId: state.id, pinned: state.pinned } : {}),
       }
+    }
+
+    let problemsLogged = ''
+    /**
+     * The modes in force: `modes` in this plugin's config plus what plugin manifests suggest.
+     * Problems (bad entries are dropped) are logged once per change.
+     */
+    function modeTab(): ModeTable {
+      const table = modeTable(k.config?.modes, k.tools.modeSuggestions())
+      const key = table.problems.join('\n')
+      if (key !== problemsLogged) {
+        problemsLogged = key
+        for (const problem of table.problems) {
+          k.logger.warn(`modes: ${problem}`)
+        }
+      }
+      return table
+    }
+
+    /** Where a session's mode stands (see foldMode: only event actors are trusted). */
+    function modeState(session: string): ModeState {
+      const table = modeTab()
+      return foldMode(
+        table.default ? k.log.read(session, { kinds: ['agent-loop.mode'] }) : [],
+        table,
+      )
     }
 
     /**
@@ -267,9 +309,18 @@ export default {
       if (tool.toolset && view.disabledToolsets.has(`${tool.owner}.${tool.toolset}`)) {
         return `Tool "${tool.name}" is not available: toolset "${tool.owner}.${tool.toolset}" is switched off for this session.`
       }
-      return toolOffered(tool, view)
-        ? null
-        : `Tool "${tool.name}" is not available in this chat's current view.`
+      if (toolOffered(tool, view)) {
+        return null
+      }
+      if (view.modeId) {
+        return (
+          `Tool "${tool.name}" is not offered in mode "${view.modeId}".` +
+          (view.pinned
+            ? ' The user chose this mode: ask them to switch if you need it.'
+            : ' Call switch_mode if the task needs it.')
+        )
+      }
+      return `Tool "${tool.name}" is not available in this chat's current view.`
     }
 
     /**
@@ -463,8 +514,11 @@ export default {
       const all = await k.context.collect(session, { tools: toolsOn })
       const context = all.filter((c) => blockOffered(c, view))
       const index = toolsOn && dynConf().enabled ? toolIndex(session) : ''
+      const state = modeState(session)
+      const line = state.id ? modeLine(modeTab().modes, state.id, state.pinned) : ''
       const text = [
         String(settings.systemPrompt || '').trim(),
+        line,
         ...context.map((c) => c.text),
         index,
       ]
@@ -489,7 +543,9 @@ export default {
         .filter(
           (t) =>
             // always: long results are truncated (kernel) and their stubs/notes point to it
-            t.name === 'read_result' || (t.name === 'load_tools' && dynConf().enabled),
+            t.name === 'read_result' ||
+            (t.name === 'load_tools' && dynConf().enabled) ||
+            (t.name === 'switch_mode' && !!modeState(session).id && !modeState(session).pinned),
         )
       return [...own, ...activeTools(session).filter((t: any) => offered(t, loaded))].map(
         (tool) => ({
@@ -632,7 +688,6 @@ export default {
      * call and result so the log stays consistent (every call has a result).
      */
     async function runTools(session: string, parsed: ParsedCall[], signal: AbortSignal) {
-      const view = viewOf(session)
       const infos = new Map(k.tools.list().map((t) => [t.name, t]))
       if (dynConf().enabled) {
         // a call to a known tool that was not loaded yet (some models guess from the index): load it
@@ -647,7 +702,8 @@ export default {
       for (const call of parsed) {
         if (!signal.aborted) {
           const info = infos.get(call.name)
-          const why = info ? unavailableWhy(info, view) : null
+          // per call: an earlier call of this step (switch_mode) may have changed what is offered
+          const why = info ? unavailableWhy(info, viewOf(session)) : null
           const refused = why ? { ...call, unavailable: why } : call
           await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
@@ -1215,7 +1271,62 @@ export default {
     }
 
     /**
-     * The agent loop for one run: reply, run tools, repeat.
+     * Pick the mode for the newest user message (once: the answer is logged as an
+     * `agent-loop.mode` event by the loop, actor `system`). Skipped when modes are off, the user
+     * pinned a mode, the router is disabled or a mode event is already newer than the message.
+     * Any failure, timeout or answer that is not a defined mode id keeps the current mode.
+     */
+    async function routeMode(session: string, settings: AgentSettings, signal: AbortSignal) {
+      const state = modeState(session)
+      const conf = k.config?.modes?.router
+      if (!state.id || state.pinned || conf?.enabled === false) {
+        return
+      }
+      const events = k.log.readAll(session)
+      const at = events.findLastIndex((e) => e.kind === 'user' && !e.payload?.steer)
+      const last = events[at]
+      if (!last || last.seq < state.seq) {
+        return
+      }
+      const reply = events.slice(0, at).findLast((e) => e.kind === 'assistant')?.payload?.text
+      const text = String(last.payload?.text || '')
+      const messages = routerMessages(modeTab().modes, state.id, text, String(reply || ''))
+      const limit = Math.min(Math.max(Number(conf?.timeoutMs) || 15_000, 1000), 60_000)
+      let answer = ''
+      try {
+        answer = await writeText(
+          session,
+          {
+            ...settings,
+            effort: undefined,
+            ...(conf?.provider ? { provider: conf.provider } : {}),
+            ...(conf?.model ? { model: conf.model } : {}),
+          },
+          messages,
+          AbortSignal.any([signal, AbortSignal.timeout(limit)]),
+          'mode-router',
+        )
+      } catch (error) {
+        k.logger.warn(`mode router failed in session ${session}: ${(error as Error).message}`)
+      }
+      const chosen = parseRoute(answer, modeTab().modes)
+      k.log.append(
+        session,
+        'agent-loop.mode',
+        {
+          mode: chosen ?? state.id,
+          reason: chosen
+            ? chosen === state.id
+              ? 'router: kept'
+              : 'router'
+            : 'router: kept (no answer)',
+        },
+        { actor: 'system' },
+      )
+    }
+
+    /**
+     * The agent loop for one run: route the mode, reply, run tools, repeat.
      */
     async function run(session: string, settings: AgentSettings, controller: AbortController) {
       const { signal } = controller
@@ -1227,7 +1338,8 @@ export default {
       })
       const runT0 = Date.now()
       try {
-        const toolsOn = await ensureSystem(session, settings)
+        await routeMode(session, settings, signal)
+        let toolsOn = await ensureSystem(session, settings)
         const maxSteps = Number(settings['maxSteps']) || Number(k.config?.maxSteps) || MAX_STEPS
         for (let step = 0; step < maxSteps; step += 1) {
           await maybeSummarize(session, settings, signal)
@@ -1247,9 +1359,14 @@ export default {
           if (signal.aborted || !parsed.length) {
             break
           }
+          const modeSeq = modeState(session).seq
           await runTools(session, parsed, signal)
           if (signal.aborted) {
             break
+          }
+          if (modeState(session).seq !== modeSeq) {
+            // switch_mode: the mode line and playbook in the system prompt change with it
+            toolsOn = await ensureSystem(session, settings)
           }
           // messages typed while the agent worked join here, so the next step already sees them
           takeQueued(session, { steer: true })
@@ -1563,6 +1680,53 @@ export default {
             ? `\n…[${rest} more characters; read_result with offset ${offset + page.length}]`
             : '')
         )
+      },
+    })
+
+    k.tools.register({
+      name: 'switch_mode',
+      tier: 'READ',
+      description:
+        'Switch the working mode of this chat when the task needs tools or a playbook that the ' +
+        'current mode does not offer (the system prompt lists the modes). Refused while the user ' +
+        'has chosen the mode.',
+      parameters: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', description: 'a mode id from the system prompt' },
+          why: { type: 'string', description: 'one short sentence for the user' },
+        },
+        required: ['mode'],
+      },
+      /** Log the switch (actor agent) unless modes are off, the id is unknown or the user pinned. */
+      run: async ({ mode, why }: { mode?: string; why?: string }, ctx: ToolContext) => {
+        const table = modeTab()
+        const state = modeState(ctx.session)
+        if (!state.id) {
+          return { isError: true, content: 'Modes are not in use in this chat.' }
+        }
+        if (state.pinned) {
+          return {
+            isError: true,
+            content: `The user chose mode "${state.id}"; ask them to switch if you need another.`,
+          }
+        }
+        if (typeof mode !== 'string' || !Object.hasOwn(table.modes, mode)) {
+          return {
+            isError: true,
+            content: `Unknown mode. Modes: ${Object.keys(table.modes).join(', ')}.`,
+          }
+        }
+        if (mode === state.id) {
+          return `Already in mode "${mode}".`
+        }
+        k.log.append(
+          ctx.session,
+          'agent-loop.mode',
+          { mode, reason: String(why || '').slice(0, 200) },
+          { actor: 'agent' },
+        )
+        return `Switched to mode "${mode}": its tools and playbook are offered from your next step.`
       },
     })
 
@@ -1881,6 +2045,32 @@ export default {
       },
     })
 
+    // the user's pick of a mode: {mode: id} pins it, {mode: null} hands the chat back to the
+    // router (the same event, written by agent-loop itself, records router and agent switches)
+    k.events.acceptUser('agent-loop.mode', {
+      /** Allow only {mode: <defined id>|null, reason?: string}. */
+      validate(p: any) {
+        for (const key of Object.keys(p)) {
+          if (key !== 'mode' && key !== 'reason') {
+            throw new Error(`unknown key ${key}`)
+          }
+        }
+        const table = modeTab()
+        if (!table.default) {
+          throw new Error('modes are not configured')
+        }
+        if (
+          p.mode !== null &&
+          !(typeof p.mode === 'string' && Object.hasOwn(table.modes, p.mode))
+        ) {
+          throw new Error(`mode must be null or one of: ${Object.keys(table.modes).join(', ')}`)
+        }
+        if (p.reason !== undefined && !(typeof p.reason === 'string' && p.reason.length <= 200)) {
+          throw new Error('reason must be a string of at most 200 characters')
+        }
+      },
+    })
+
     // per-session plugin switches: {disabled: [plugin ids]} (latest wins), posted by UIs with
     // POST /api/sessions/:id/events {kind: "agent-loop.plugins", payload}
     k.events.acceptUser('agent-loop.plugins', {
@@ -1985,6 +2175,65 @@ export default {
       }
       const plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
       sendJson(res, 200, { plugins, disabled: [...off], disabledToolsets: [...offSets] })
+    })
+
+    // GET -> {mode, modes, blocks, tools}: what the model is offered in this chat now (the Agent
+    // view). Plain data for the UI to show as text. Built by the same filters as the request.
+    k.http.route('GET', '/sessions/:id/view', async (req, res, { params }) => {
+      const session = ensure(params.id).id
+      await refreshOwners()
+      const view = viewOf(session)
+      const state = modeState(session)
+      const table = modeTab()
+      const loaded = loadedOf(session)
+      const settings = settingsOf({}, session)
+      const blocks = (await k.context.collect(session, { tools: settings.tools !== 'off' })).map(
+        (c) => ({
+          id: c.id,
+          plugin: c.plugin,
+          toolset: c.toolset ?? null,
+          playbook: c.playbook ?? null,
+          offered: blockOffered(c, view),
+          chars: (c.text ?? '').length,
+          text: blockOffered(c, view) ? (c.text ?? '') : '',
+        }),
+      )
+      const own = new Set(toolDefinitions(session).map((t: any) => t.function.name))
+      const tools = k.tools
+        .list()
+        .filter((t) => t.owner !== k.id)
+        .map((t) => ({
+          name: t.name,
+          group: groupOf(t),
+          offered: toolOffered(t, view),
+          loaded: !dynConf().enabled || offered(t, loaded),
+          description: t.description,
+          sent: own.has(t.name),
+        }))
+      sendJson(res, 200, {
+        mode: state.id
+          ? {
+              id: state.id,
+              pinned: state.pinned,
+              by: state.by,
+              reason: state.reason,
+              when: table.modes[state.id]?.when ?? '',
+              playbook: table.modes[state.id]?.playbook ?? null,
+              source: table.modes[state.id]?.source ?? '',
+            }
+          : null,
+        modes: Object.entries(table.modes).map(([id, m]) => ({
+          id,
+          when: m.when,
+          source: m.source,
+          toolsets: m.toolsets,
+          off: m.off,
+          playbook: m.playbook ?? null,
+        })),
+        system: k.log.latest(session, 'system')?.payload.text ?? '',
+        blocks,
+        tools,
+      })
     })
 
     // GET ?seq=N -> dry replay: the request logged at seq, rebuilt from the log alone

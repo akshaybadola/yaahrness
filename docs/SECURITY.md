@@ -344,6 +344,26 @@ egress allowlist still hold, because they are code. The user block is cut over a
 (`USER_BLOCK_TOKENS`, 6000 estimated tokens: the first message always stays, then the oldest and
 the newest, a line says how many were left out; the log has all of them).
 
+### Toolsets and modes (agent-loop)
+
+Toolsets (a plugin's named slices of tools) and modes (agent-loop `modes`: which toolsets and
+playbook the model is shown) decide what the model is **offered**. They are not a security
+boundary: every call still goes through the dispatcher's policies, tiers and approvals, and a tool
+the mode hides stays registered. Adding a mode never grants a tool; hiding one is the only effect.
+
+| Protects | How |
+| --- | --- |
+| A plugin widening itself through a mode suggestion | A manifest's `modes` may name only its own toolsets and playbook and cannot turn another plugin off (`cleanModes` with `own`; entries that do are dropped with a warning). Only the operator's config may use `off` |
+| Forged mode events | Only the event's actor counts (`foldMode`): `user` pins, `system`/`agent` count while nothing is pinned; `agent-loop.*` kinds are written by agent-loop only (kernel `kindOwnerRefusal`), and the UI-posted kind is validated (`mode` is a defined id or null, `reason` at most 200 characters) |
+| Model or tool text reaching a privileged position | The mode line, toolset descriptions and playbooks in the system prompt come from configuration and plugin files only. The router sees mode ids and `when` lines from configuration; the user message and the previous reply are cut and fenced as untrusted data, and the router's answer is accepted only as a defined mode id (anything else keeps the mode) |
+| Stored script in the UI | The header chip, the chat note and the Agent view show reasons, descriptions and the system prompt as plain text (`<pre>`, React text nodes); no Markdown or HTML, CSP unchanged |
+| A plugin reading files through a mode or playbook | Playbook text is a context block a plugin supplies at `initialize` (capped at 8000 characters); modes add no file path setting to the kernel |
+
+Does **not** protect against: a model asking `switch_mode` for a mode with more tools than the
+current one (that is its purpose; the tools are the same ones the plugin switches would offer and
+every call is still judged by the policies and approvals); a router that is misled by the user's own
+message text into choosing a different defined mode.
+
 ### Model sandbox
 
 Rootless Podman, one container per session, read-only root, no capabilities, resource limits,

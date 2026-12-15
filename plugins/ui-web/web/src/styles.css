@@ -1885,3 +1885,24 @@ fieldset.hand-edit {
 .msg.user .msg-time {
   text-align: right;
 }
+
+/* mode chip and Agent view */
+.mode-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.mode-chip select {
+  max-width: 22px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+pre.agent-view {
+  max-height: 70vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}

@@ -459,6 +459,118 @@ function RetryNote({ r }: { r: RetryInfo }) {
 }
 
 /**
+ * The chat's mode in the header: a chip with a menu (Auto, or pin one of the modes), and a button
+ * that opens the Agent view (everything the model is offered now). Hidden when modes are off.
+ * Everything from the server is drawn as plain text (reasons and descriptions can hold model or
+ * plugin text).
+ *
+ * @param props  version: seq of the newest `agent-loop.mode` / `agent-loop.plugins` event and the
+ *   run state folded together (refetch when it changes)
+ */
+function ModeChip({
+  session,
+  version,
+  onNotice,
+}: {
+  session: string
+  version: string
+  onNotice: (text: string) => void
+}) {
+  const [view, setView] = useState<api.SessionView | null>(null)
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    let gone = false
+    api
+      .sessionView(session)
+      .then((v) => !gone && setView(v))
+      .catch(() => !gone && setView(null))
+    return () => {
+      gone = true
+    }
+  }, [session, version])
+  if (!view?.mode) {
+    return null
+  }
+  const mode = view.mode
+  return (
+    <>
+      <span
+        className="chip mode-chip"
+        title={`${mode.when}${mode.reason ? ' · ' + mode.reason : ''}`}
+      >
+        {mode.id} · {mode.pinned ? 'you' : 'auto'}
+        <select
+          aria-label="Mode"
+          value={mode.pinned ? mode.id : ''}
+          onChange={(e) =>
+            api.setMode(session, e.target.value || null).catch((err) => onNotice(String(err)))
+          }
+        >
+          <option value="">Auto (router and agent choose)</option>
+          {view.modes.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.id}: {m.when}
+            </option>
+          ))}
+        </select>
+      </span>
+      <button className="ghost" title="What the model is offered now" onClick={() => setShow(true)}>
+        view
+      </button>
+      {show && <AgentView view={view} onClose={() => setShow(false)} />}
+    </>
+  )
+}
+
+/**
+ * The Agent view dialog: mode, system prompt, context blocks (offered or hidden) and tools, as
+ * text in <pre> (never Markdown or HTML).
+ */
+function AgentView({ view, onClose }: { view: api.SessionView; onClose: () => void }) {
+  const m = view.mode
+  const lines = [
+    m
+      ? `Mode: ${m.id} (${m.pinned ? 'chosen by you' : `auto, set by ${m.by}`}) from ${m.source}`
+      : '',
+    m ? `When: ${m.when}` : '',
+    m?.playbook ? `Playbook: ${m.playbook}` : '',
+    m?.reason ? `Reason: ${m.reason}` : '',
+    '',
+    'Context blocks:',
+    ...view.blocks.map(
+      (b) =>
+        `  ${b.offered ? '+' : '-'} ${b.plugin}/${b.id}` +
+        `${b.toolset ? ' [toolset ' + b.toolset + ']' : ''}` +
+        `${b.playbook ? ' [playbook ' + b.playbook + ']' : ''} (${b.chars} chars)`,
+    ),
+    '',
+    'Tools:',
+    ...view.tools.map(
+      (t) =>
+        `  ${t.offered ? (t.sent ? '+' : '~') : '-'} ${t.name}  [${t.group}]` +
+        `${t.offered && !t.loaded ? ' (not loaded yet)' : ''}`,
+    ),
+    '',
+    '+ sent to the model   ~ offered, definition loaded on request   - hidden',
+    '',
+    'System prompt as last sent:',
+    view.system,
+  ]
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal wide" role="dialog" onClick={(e) => e.stopPropagation()}>
+        <h2>Agent view</h2>
+        <pre className="agent-view">{lines.join('\n')}</pre>
+        <div className="row">
+          <span className="spacer" />
+          <button onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
  * Per-session plugin switches in the sidebar: one checkbox per plugin that adds tools or system
  * prompt blocks. Unchecked plugins are left out of the model's context from the next model call
  * (stored as an `agent-loop.plugins` event, so it is per session and survives reloads).
@@ -1942,6 +2054,12 @@ export default function App() {
     () => events.findLast((e) => e.kind === 'agent-loop.plugins')?.seq ?? 0,
     [events],
   )
+  // the header's mode chip refetches when a mode or plugin switch event arrives or a run ends
+  const modeVersion = useMemo(
+    () =>
+      `${events.findLast((e) => e.kind === 'agent-loop.mode')?.seq ?? 0}.${pluginsVersion}.${running ? 1 : 0}`,
+    [events, pluginsVersion, running],
+  )
   // plugins switched off in this chat: their side-pane tabs and toolbar buttons are hidden too
   // (the switch is per session; renderers and tool cards stay so old events still display)
   const [sessionOff, setSessionOff] = useState(() => new Set<string>())
@@ -2728,6 +2846,9 @@ export default function App() {
                 : providerLabel(settings.provider, config)} · {model || 'no model'}
             </span>
             <span className="spacer" />
+            {active && known && (
+              <ModeChip session={active.id} version={modeVersion} onNotice={setNotice} />
+            )}
             {active && messages.length > 0 && (
               <>
                 <a
