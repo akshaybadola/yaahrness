@@ -932,6 +932,28 @@ button.small {
   color: var(--muted);
   padding: 0 6px;
 }
+.envgroup .grouptoggle {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.envgroup .grouptoggle:hover {
+  color: var(--text);
+}
+.envgroup .groupnote {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.envgroup.folded {
+  padding-bottom: 2px;
+}
+.groupall {
+  margin: 0;
+}
 .switch input {
   width: auto;
 }

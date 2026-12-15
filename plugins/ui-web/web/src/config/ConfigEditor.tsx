@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
 import * as api from '../api.ts'
 import { own } from '../util.ts'
+import { KEYS, load, save as store } from '../storage.ts'
 import { FieldEditor } from './fields.tsx'
 import type {
   ConfigView,
@@ -867,6 +868,44 @@ const SECTIONS = ['General', 'Server', 'Kernel', 'Provider', 'Sandbox', 'Securit
 type Item = { kind: 'opt'; unit: Unit; field: Field } | { kind: 'env'; field: EnvField }
 
 /**
+ * A config group: a box whose title folds its options. Folded groups keep their fields mounted
+ * (hidden), so nothing typed is lost; `note` is shown next to the title while it is folded.
+ *
+ * Example: <Group title="s2cache" open={open} onToggle={toggle}>…options…</Group>
+ */
+function Group({
+  title,
+  open,
+  onToggle,
+  note,
+  children,
+}: {
+  title: string
+  open: boolean
+  onToggle: () => void
+  note?: string
+  children: ReactNode
+}) {
+  return (
+    <fieldset className={`envgroup${open ? '' : ' folded'}`}>
+      <legend>
+        <button
+          type="button"
+          className="grouptoggle"
+          aria-expanded={open}
+          title={open ? 'Fold this group' : 'Unfold this group'}
+          onClick={onToggle}
+        >
+          <span aria-hidden="true">{open ? '▾' : '▸'}</span> {title}
+        </button>
+        {!open && note && <span className="groupnote">{note}</span>}
+      </legend>
+      <div hidden={!open}>{children}</div>
+    </fieldset>
+  )
+}
+
+/**
  * The config tab: a sidebar of sections (General, Server, Kernel, Provider, Sandbox, Security, …)
  * and the selected section's options in groups: the kernel's options, every option of each plugin
  * that names the section (`settings.section`; its Plugins card links here), and process variables.
@@ -906,6 +945,13 @@ function ConfigTab({
       .then(setSp)
       .catch((e: Error) => setSp({ error: e.message }))
   }, [data])
+  /** Folded groups ("Section/Group" -> true), remembered in this browser. */
+  const [folded, setFolded] = useState<Record<string, boolean>>(() => load(KEYS.configFolded, {}))
+  /** Fold or unfold groups and remember it. */
+  const setFold = (next: Record<string, boolean>) => {
+    setFolded(next)
+    store(KEYS.configFolded, next)
+  }
   const edited = Object.values(edits).reduce((n, e) => n + Object.keys(e).length, 0)
   const changes =
     edited + Object.keys(draft).length + Object.keys(loc).length + (spDraft !== undefined ? 1 : 0)
@@ -1178,17 +1224,28 @@ function ConfigTab({
   const general = (
     <>
       {(data.legacy || []).length > 0 && (
-        <fieldset className="envgroup">
-          <legend>Old files not read any more</legend>
+        <Group
+          title="Old files not read any more"
+          open={!folded['General/Old files not read any more']}
+          onToggle={() =>
+            setFold({
+              ...folded,
+              'General/Old files not read any more': !folded['General/Old files not read any more'],
+            })
+          }
+        >
           {(data.legacy || []).map((l) => (
             <div key={l.file} className="hint warntext">
               ⚠ {l.message}
             </div>
           ))}
-        </fieldset>
+        </Group>
       )}
-      <fieldset className="envgroup">
-        <legend>Files</legend>
+      <Group
+        title="Files"
+        open={!folded['General/Files']}
+        onToggle={() => setFold({ ...folded, 'General/Files': !folded['General/Files'] })}
+      >
         {[
           [
             'config',
@@ -1240,9 +1297,18 @@ function ConfigTab({
             Copy the current file to a new location that does not exist yet
           </label>
         )}
-      </fieldset>
-      <fieldset className="envgroup">
-        <legend>Plugins enabled in new sessions</legend>
+      </Group>
+      <Group
+        title="Plugins enabled in new sessions"
+        open={!folded['General/Plugins enabled in new sessions']}
+        onToggle={() =>
+          setFold({
+            ...folded,
+            'General/Plugins enabled in new sessions':
+              !folded['General/Plugins enabled in new sessions'],
+          })
+        }
+      >
         {!sp && <div className="hint">Loading…</div>}
         {sp?.error && <div className="hint">Unavailable (agent-loop): {sp.error}</div>}
         {sp &&
@@ -1318,9 +1384,14 @@ function ConfigTab({
               </>
             )
           })(sp)}
-      </fieldset>
-      <fieldset className="envgroup">
-        <legend>Custom variables</legend>
+      </Group>
+      <Group
+        title="Custom variables"
+        open={!folded['General/Custom variables']}
+        onToggle={() =>
+          setFold({ ...folded, 'General/Custom variables': !folded['General/Custom variables'] })
+        }
+      >
         <div className="hint">
           The config file&apos;s <code>env:</code> section: exported to the kernel&apos;s
           environment (and so to the processes it starts) unless the shell sets them.
@@ -1377,12 +1448,32 @@ function ConfigTab({
               new: <code>{k}</code> = {String(v)}
             </div>
           ))}
-      </fieldset>
+      </Group>
     </>
   )
 
   const groups = [...(sections.get(current) || new Map<string, Item[]>())]
   const owners = pluginsOf(current)
+  /** The group's options with an unsaved edit or an error (what a folded group must not hide). */
+  const groupStats = (g: string) => {
+    let changed = 0
+    let errors = 0
+    for (const it of groups.find(([n]) => n === g)?.[1] || []) {
+      if (it.kind === 'opt') {
+        changed += edits[it.unit.owner]?.[it.field.key] !== undefined ? 1 : 0
+        errors += errs[it.unit.owner]?.[it.field.key] ? 1 : 0
+      }
+    }
+    return { changed, errors }
+  }
+  /** A group with an error stays open. */
+  const groupIssue = (g: string) => groupStats(g).errors > 0
+  /** What a folded group shows next to its title. */
+  const groupNote = (g: string) => {
+    const n = groups.find(([name]) => name === g)?.[1].length || 0
+    const { changed } = groupStats(g)
+    return `${n} option${n === 1 ? '' : 's'}${changed ? `, ${changed} unsaved` : ''}`
+  }
   /** One item of a group: a unit's option or a variable. */
   const item = (it: Item) =>
     it.kind === 'env' ? (
@@ -1456,12 +1547,53 @@ function ConfigTab({
         )}
         {own(extras, current)}
         {current === 'General' && general}
+        {groups.filter(([g]) => g).length > 1 && (
+          <div className="row end gap groupall">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() =>
+                setFold({
+                  ...folded,
+                  ...Object.fromEntries(
+                    groups
+                      .filter(([g]) => g && !groupIssue(g))
+                      .map(([g]) => [`${current}/${g}`, true]),
+                  ),
+                })
+              }
+            >
+              Fold all
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() =>
+                setFold({
+                  ...folded,
+                  ...Object.fromEntries(
+                    groups.filter(([g]) => g).map(([g]) => [`${current}/${g}`, false]),
+                  ),
+                })
+              }
+            >
+              Unfold all
+            </button>
+          </div>
+        )}
         {groups.map(([g, items]) =>
           g ? (
-            <fieldset key={g} className="envgroup">
-              <legend>{g}</legend>
+            <Group
+              key={g}
+              title={g}
+              open={!folded[`${current}/${g}`] || groupIssue(g)}
+              note={groupNote(g)}
+              onToggle={() =>
+                setFold({ ...folded, [`${current}/${g}`]: !folded[`${current}/${g}`] })
+              }
+            >
               {items.map(item)}
-            </fieldset>
+            </Group>
           ) : (
             <div key="_">{items.map(item)}</div>
           ),
