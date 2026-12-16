@@ -16,6 +16,7 @@ import {
   render,
   rebuildRequest,
   maskUptoOf,
+  maskOf,
   summaryCover,
   rewindsOf,
   notesOf,
@@ -40,9 +41,17 @@ import {
 } from './modes.ts'
 import type { ModeConf, ModeState, ModeTable, View } from './modes.ts'
 import { isToolsetRef } from '../../kernel/toolsets.ts'
+import { repeatOf } from './dupes.ts'
 import crypto from 'node:crypto'
 import type { AgentService, AgentSettings, InjectPayload, LlmMessage } from '../../sdk/services.ts'
-import type { PluginApi, PluginEvent, ToolContext, ToolInfo, ToolResult } from '../../sdk/types.ts'
+import type {
+  PluginApi,
+  PluginEvent,
+  Tier,
+  ToolContext,
+  ToolInfo,
+  ToolResult,
+} from '../../sdk/types.ts'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- event payloads (the log's JSON) and request
    bodies; each place checks what it reads */
@@ -55,6 +64,8 @@ export interface AgentConfig {
   /** plugins on in a new session (ids; null = every plugin) */
   sessionPlugins?: string[] | null
   hideToolResults?: { enabled?: boolean; triggerChars?: number; keepChars?: number }
+  /** extra care for chats where one of `plugins` is on (the coding agent); see FocusConf */
+  focus?: FocusConf
   dynamicTools?: {
     enabled?: boolean
     unit?: string
@@ -64,6 +75,29 @@ export interface AgentConfig {
   /** modes: see modes.ts and docs/EVENTS.md (`agent-loop.mode`) */
   modes?: ModeConf
   [k: string]: unknown
+}
+
+/**
+ * plugins.config["agent-loop"].focus: mechanics that keep a small model on the task. They apply
+ * only in chats where one of `plugins` is on (default: none, so nothing changes for other agents).
+ */
+export interface FocusConf {
+  /** plugin ids; the mechanics apply in a chat while any of them is on there */
+  plugins?: string[]
+  /** hide thresholds from the model's context window (needs `llm.contextWindows` or a probe) */
+  hideFromWindow?: boolean
+  /** hide when the visible tool output exceeds this share of the window (default 0.5) */
+  triggerFraction?: number
+  /** keep this share of the window visible when hiding (default 0.15) */
+  keepFraction?: number
+  /** the one line shown where results got hidden */
+  hideNotice?: string
+  /** a READ call that repeats an earlier one (nothing changed since) is not run again */
+  duplicateReads?: boolean
+  /** the tools checked for repeats (default fs_read, fs_list, fs_search) */
+  duplicateTools?: string[]
+  /** the last step before maxSteps is written without tools, as a status for the user */
+  gracefulStop?: boolean
 }
 
 /** plugins.config["agent-loop"].summarize, with the defaults filled in (see sumConf). */
@@ -131,6 +165,22 @@ import { describeError } from '../../kernel/errors.ts'
 
 /** Default limit of model/tool round trips per run (config `maxSteps`; a safety net). */
 const MAX_STEPS = 50
+/** Characters per token, to turn a context window in tokens into a budget in characters. */
+const CHARS_PER_TOKEN = 3.5
+/** The default notice where tool results got hidden (`focus.hideNotice`). */
+const HIDE_NOTICE =
+  'Older tool results are now hidden to save context; their stubs show what each was. ' +
+  'Work from what you learned (your notes); re-read only what you need word for word.'
+/** The tools checked for repeats by default (`focus.duplicateTools`). */
+const DUPLICATE_TOOLS = ['fs_read', 'fs_list', 'fs_search']
+/** Calls that do not count against a mode's tool budget. */
+const BUDGET_FREE = new Set([...OWN_TOOLS, 'ask_user', 'notify'])
+/** The tools still offered once a mode's tool budget is used up. */
+const BUDGET_OPEN = ['ask_user']
+/** What the model is told in the last step when `focus.gracefulStop` is on. */
+const STOP_NOTICE =
+  'The step limit of this run was reached: no tools are available in this reply. Answer now: ' +
+  'what you did, what you found, what is still open and what you need from the user.'
 
 /**
  * Random id that ties streamed deltas to the assistant event logged afterwards.
@@ -360,7 +410,7 @@ export default {
      * Why a tool is not offered in a session (the message its refused call gets), or null.
      */
     function unavailableWhy(
-      tool: { name: string; owner: string; toolset?: string | undefined },
+      tool: { name: string; owner: string; toolset?: string | undefined; tier?: Tier | undefined },
       view: View,
     ) {
       if (view.disabledPlugins.has(tool.owner)) {
@@ -373,8 +423,10 @@ export default {
         return null
       }
       if (view.modeId) {
+        const tierOut = !!tool.tier && !!view.mode?.tiers && !view.mode.tiers.includes(tool.tier)
         return (
-          `Tool "${tool.name}" is not offered in mode "${view.modeId}".` +
+          `Tool "${tool.name}" is not offered in mode "${view.modeId}"` +
+          (tierOut ? ` (it offers only ${view.mode?.tiers?.join(', ')} tools).` : '.') +
           (view.pinned
             ? ' The user chose this mode: ask them to switch if you need it.'
             : ' Call switch_mode if the task needs it.')
@@ -426,6 +478,85 @@ export default {
       keepChars: 40_000,
       ...(k.config?.hideToolResults || {}),
     })
+    /**
+     * Whether the `focus` mechanics apply in a chat: one of `focus.plugins` is loaded and on there
+     * (a workspace or the user can switch it off per chat).
+     */
+    function focusOn(session: string): boolean {
+      const ids = k.config?.focus?.plugins
+      if (!Array.isArray(ids) || !ids.length) {
+        return false
+      }
+      const off = disabledPlugins(session)
+      const loaded = new Set([...contextOwners, ...k.tools.list().map((t) => t.owner)])
+      return ids.some((id) => loaded.has(id) && !off.has(id))
+    }
+
+    /**
+     * When hiding starts and how much stays visible (characters of tool output). In a focus chat
+     * with a known context window these are shares of it (`focus.triggerFraction` and
+     * `keepFraction`, never beyond what compaction allows); explicit `hideToolResults`
+     * `triggerChars` and the plain defaults apply otherwise.
+     *
+     * Example: hideLimits(session)   // { trigger: 229376, keep: 68812 } for a 131072-token window
+     */
+    function hideLimits(session: string): { trigger: number; keep: number } {
+      const conf = hideConf()
+      const f = k.config?.focus || {}
+      const window = Number(k.log.latest(session, 'assistant')?.payload?.context_window) || 0
+      if (
+        !focusOn(session) ||
+        f.hideFromWindow === false ||
+        k.config?.hideToolResults?.triggerChars ||
+        !window
+      ) {
+        return { trigger: conf.triggerChars, keep: conf.keepChars }
+      }
+      const share = (x: unknown, dflt: number) => Math.min(Math.max(Number(x) || dflt, 0.05), 0.9)
+      const chars = window * CHARS_PER_TOKEN
+      const compaction = 0.9 * sumConf().triggerTokens * CHARS_PER_TOKEN
+      const trigger = Math.round(Math.min(chars * share(f.triggerFraction, 0.5), compaction))
+      const keep = Math.round(Math.min(chars * share(f.keepFraction, 0.15), trigger * 0.6))
+      return { trigger, keep }
+    }
+
+    /** The reason a READ call is not run again (it repeats an earlier one), or null. */
+    function duplicateOf(
+      session: string,
+      call: { id: string; name: string; args?: unknown; argsRaw?: unknown },
+      infos: ReadonlyMap<string, ToolInfo>,
+    ): string | null {
+      const f = k.config?.focus
+      if (!f?.duplicateReads || !focusOn(session)) {
+        return null
+      }
+      const given = Array.isArray(f.duplicateTools) ? f.duplicateTools : DUPLICATE_TOOLS
+      const names = new Set(given.filter((x) => typeof x === 'string'))
+      if (!names.has(call.name)) {
+        return null
+      }
+      const events = k.log.readAll(session)
+      const again = repeatOf(
+        events,
+        { id: call.id, name: call.name, args: call.args ?? call.argsRaw },
+        {
+          names,
+          readOnly: (name) => infos.get(name)?.tier === 'READ',
+          from: summaryCover(events).upto,
+          maskUpto: maskUptoOf(events),
+        },
+      )
+      if (!again) {
+        return null
+      }
+      return (
+        `Same call as #${again.seq} and nothing has changed since, so it did not run again. ` +
+        (again.hidden
+          ? `Its result is hidden: read_result {"call_id":"${again.callId}"} returns it.`
+          : 'Its result is shown above.')
+      )
+    }
+
     /** Dynamic tool loading settings with their defaults. */
     const dynConf = () => ({
       enabled: false,
@@ -594,13 +725,47 @@ export default {
     }
 
     /**
+     * The tool budget of the chat's mode: how many tool calls of this user message (or wake, or
+     * since the last mode change) were made against the mode's `callBudget`. The loop's own tools
+     * and ask_user are free. Null when the mode has no budget.
+     *
+     * Example: budgetOf(session)   // { id: 'orient', limit: 12, used: 12, since: 31 }
+     */
+    function budgetOf(session: string) {
+      const state = modeState(session)
+      const limit = state.id ? modeTab().modes[state.id]?.callBudget : undefined
+      if (!state.id || !limit) {
+        return null
+      }
+      const events = k.log.readAll(session)
+      const turn = events.findLast(
+        (e) => (e.kind === 'user' && !e.payload?.steer) || e.kind === 'inject',
+      )
+      const since = Math.max(state.seq, turn?.seq ?? 0)
+      let used = 0
+      for (const e of events) {
+        if (e.seq > since && e.kind === 'assistant') {
+          used += (e.payload.tool_calls || []).filter((c: any) => !BUDGET_FREE.has(c.name)).length
+        }
+      }
+      return { id: state.id, limit, used, since }
+    }
+
+    /** Whether the mode's tool budget is used up (before the next model step). */
+    function budgetSpent(session: string) {
+      const b = budgetOf(session)
+      return !!b && b.used >= b.limit
+    }
+
+    /**
      * Tool definitions in the OpenAI function format.
      */
     function toolDefinitions(session: string) {
       const loaded = loadedOf(session)
+      const spent = budgetSpent(session)
       const own = k.tools
         .list()
-        .filter((t) => t.owner === k.id)
+        .filter((t) => t.owner === k.id && !spent)
         .filter(
           (t) =>
             // always: long results are truncated (kernel) and their stubs/notes point to it
@@ -610,12 +775,15 @@ export default {
             (t.name === 'load_tools' && dynConf().enabled) ||
             (t.name === 'switch_mode' && !!modeState(session).id && !modeState(session).pinned),
         )
-      return [...own, ...activeTools(session).filter((t: any) => offered(t, loaded))].map(
-        (tool) => ({
-          type: 'function',
-          function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-        }),
-      )
+      return [
+        ...own,
+        ...activeTools(session).filter(
+          (t: any) => offered(t, loaded) && (!spent || BUDGET_OPEN.includes(t.name)),
+        ),
+      ].map((tool) => ({
+        type: 'function',
+        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+      }))
     }
 
     /**
@@ -770,6 +938,10 @@ export default {
         return why
       }
       if (!allowed.has(call.name)) {
+        const b = budgetOf(session)
+        if (b && b.used >= b.limit) {
+          return `Tool budget of mode "${b.id}" (${b.limit} calls) is used up: answer now, or call ask_user for what is missing.`
+        }
         return info && info.owner !== k.id && toolOffered(info, view)
           ? `Tool "${call.name}" was not offered in this step; it is offered from your next step.`
           : `Tool "${call.name}" was not offered to you.`
@@ -803,7 +975,9 @@ export default {
       }
       for (const call of parsed) {
         if (!signal.aborted) {
-          const why = refusalOf(session, call, infos.get(call.name), allowed)
+          const why =
+            refusalOf(session, call, infos.get(call.name), allowed) ??
+            duplicateOf(session, call, infos)
           const refused = why ? { ...call, unavailable: why } : call
           await k.tools.dispatch(session, refused, { actor: 'agent', signal })
           continue
@@ -1330,6 +1504,7 @@ export default {
       if (!conf.enabled) {
         return null
       }
+      const limits = hideLimits(session)
       const events = k.log.readAll(session)
       const from = Math.max(maskUptoOf(events), summaryCover(events).upto)
       const callSeq = new Map<string, number>()
@@ -1348,7 +1523,7 @@ export default {
         }
       }
       const total = visible.reduce((a, v) => a + v.len, 0)
-      if (total <= conf.triggerChars || visible.length < 2) {
+      if (total <= limits.trigger || visible.length < 2) {
         return null
       }
       // keep the newest results within keepChars (at least the newest call's results)
@@ -1357,7 +1532,7 @@ export default {
       const newest = (visible.at(-1) as { seq: number }).seq
       for (let i = visible.length - 1; i >= 0; i -= 1) {
         const v = visible[i] as { seq: number; len: number }
-        if (v.seq !== newest && kept + v.len > conf.keepChars) {
+        if (v.seq !== newest && kept + v.len > limits.keep) {
           upto = v.seq
           break
         }
@@ -1366,7 +1541,21 @@ export default {
       if (upto == null) {
         return null
       }
-      k.log.append(session, 'agent-loop.mask', { upto }, { actor: 'system' })
+      const focus = focusOn(session)
+      k.log.append(
+        session,
+        'agent-loop.mask',
+        {
+          upto,
+          ...(focus
+            ? {
+                focus: true,
+                notice: String(k.config?.focus?.hideNotice || HIDE_NOTICE).slice(0, 600),
+              }
+            : {}),
+        },
+        { actor: 'system' },
+      )
       return upto
     }
 
@@ -1444,12 +1633,43 @@ export default {
         for (let step = 0; step < maxSteps; step += 1) {
           await maybeSummarize(session, settings, signal)
           maybeHide(session)
+          // the last step of a focus chat is written without tools, as a status for the user
+          const lastStep =
+            step === maxSteps - 1 &&
+            maxSteps > 1 &&
+            !!k.config?.focus?.gracefulStop &&
+            focusOn(session)
+          if (lastStep) {
+            k.log.append(session, 'agent-loop.limit', { text: STOP_NOTICE }, { actor: 'system' })
+          }
+          const budget = lastStep ? null : budgetOf(session)
+          if (budget && budget.used >= budget.limit) {
+            // once per exhaustion: the line says what is left (the mode id and numbers are config)
+            const seen = k.log.latest(session, 'agent-loop.limit')
+            if (!seen || seen.seq <= budget.since) {
+              k.log.append(
+                session,
+                'agent-loop.limit',
+                {
+                  text:
+                    `Tool budget of mode "${budget.id}" (${budget.limit} calls) is used up. Answer now ` +
+                    'with what you have; if something is missing that only the user can give, call ask_user.',
+                },
+                { actor: 'system' },
+              )
+            }
+          }
           // per step: load_tools (dynamic definitions) or a compaction may have changed the set
-          const tools = toolsOn ? ensureTools(session) : undefined
+          const defs = toolsOn && !lastStep ? ensureTools(session) : undefined
+          const tools = defs?.length ? defs : undefined
           const reply = await streamReply(session, settings, tools, signal)
           const parsed = parseCalls(reply.calls)
           if (reply.text || reply.reasoning || parsed.length || reply.failure) {
             logAssistant(session, settings, reply, parsed, signal)
+          }
+          if (lastStep && !reply.failure) {
+            const message = `Stopped after ${maxSteps} steps; the last reply was written without tools.`
+            k.log.append(session, 'error', { message, where: 'agent' }, { actor: 'system' })
           }
           if (reply.failure) {
             const failure = { message: reply.failure, where: 'llm', ...(reply.failureDetail || {}) }
@@ -2385,6 +2605,8 @@ export default {
               reason: state.reason,
               when: table.modes[state.id]?.when ?? '',
               playbook: table.modes[state.id]?.playbook ?? null,
+              tiers: table.modes[state.id]?.tiers ?? null,
+              callBudget: table.modes[state.id]?.callBudget ?? null,
               source: table.modes[state.id]?.source ?? '',
             }
           : null,
@@ -2395,6 +2617,8 @@ export default {
           toolsets: m.toolsets,
           off: m.off,
           playbook: m.playbook ?? null,
+          tiers: m.tiers ?? null,
+          callBudget: m.callBudget ?? null,
         })),
         system: k.log.latest(session, 'system')?.payload.text ?? '',
         blocks,

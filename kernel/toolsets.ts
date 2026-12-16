@@ -11,7 +11,7 @@
  *   cleanToolsets({ search: 'find papers', 'Bad Id': 'x' })
  *   // { toolsets: { search: 'find papers' }, problems: ['toolset "Bad Id": ...'] }
  */
-import type { ModeDef, ToolsetInfo } from '../sdk/types.ts'
+import type { ModeDef, Tier, ToolsetInfo } from '../sdk/types.ts'
 
 /** Ids of toolsets, playbooks and modes: lower case, digits and dashes. */
 export const ID_RE = /^[a-z][a-z0-9-]{0,31}$/
@@ -25,6 +25,21 @@ export const MAX_WHEN = 300
 export const MAX_PLAYBOOK_CHARS = 8000
 /** Most toolsets one plugin declares, most modes one config or manifest holds. */
 const MAX_ITEMS = 32
+/** The tool tiers a mode may keep. */
+const TIERS: readonly string[] = ['READ', 'ACT', 'APPROVE']
+/** Largest tool-call budget of a mode. */
+export const MAX_BUDGET = 200
+
+/**
+ * A valid `callBudget` (an integer from 1 to MAX_BUDGET), or why it is not one.
+ *
+ * Example: budgetOf(12)   // { ok: 12 }
+ */
+export function budgetOf(x: unknown): { ok: number } | { bad: string } {
+  return typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= MAX_BUDGET
+    ? { ok: x }
+    : { bad: `callBudget must be an integer from 1 to ${MAX_BUDGET}` }
+}
 
 /** The plain-text, single-line form of a short label (control characters become spaces). */
 function oneLine(x: unknown, max: number): string {
@@ -86,7 +101,7 @@ export function isToolsetRef(ref: string): boolean {
  *
  * `own` is set for a plugin's suggestions: they may name only that plugin's toolsets (a bare
  * `"base"` means `<own>.base`), cannot turn other plugins off and cannot name another plugin's
- * playbook. Config entries (written by the operator) have no such limits.
+ * playbook. `tiers` and `callBudget` only narrow what is offered, so suggestions may set them. Config entries (written by the operator) have no such limits.
  *
  * Example: cleanModes({ search: { when: 'find papers', toolsets: ['discovery.search'] } }).modes
  */
@@ -153,11 +168,31 @@ export function cleanModes(
       }
       playbook = full
     }
+    let tiers: Tier[] | undefined
+    if (def.tiers !== undefined && def.tiers !== null) {
+      const t = strings(def.tiers)
+      if (!t || !t.length || t.some((x) => !TIERS.includes(x))) {
+        bad(`tiers must be a non-empty list of ${TIERS.join(', ')}`)
+        continue
+      }
+      tiers = [...new Set(t)] as Tier[]
+    }
+    let callBudget: number | undefined
+    if (def.callBudget !== undefined && def.callBudget !== null) {
+      const b = budgetOf(def.callBudget)
+      if ('bad' in b) {
+        bad(b.bad)
+        continue
+      }
+      callBudget = b.ok
+    }
     out[id] = {
       when,
       toolsets: [...new Set(refs)],
       off: [...new Set(off)],
       ...(playbook ? { playbook } : {}),
+      ...(tiers ? { tiers } : {}),
+      ...(callBudget ? { callBudget } : {}),
     }
   }
   return { modes: out, problems }

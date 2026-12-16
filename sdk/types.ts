@@ -185,6 +185,10 @@ export interface ModeDef {
   readonly toolsets: readonly string[]
   readonly off: readonly string[]
   readonly playbook?: string | undefined
+  /** tool tiers the mode offers (unset: all); `['READ']` makes it read-only */
+  readonly tiers?: readonly Tier[] | undefined
+  /** most tool calls per user message in this mode; then only ask_user is offered */
+  readonly callBudget?: number | undefined
 }
 
 /**

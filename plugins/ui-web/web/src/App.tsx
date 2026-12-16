@@ -544,6 +544,8 @@ function AgentView({ view, onClose }: { view: api.SessionView; onClose: () => vo
       : '',
     m ? `When: ${m.when}` : '',
     m?.playbook ? `Playbook: ${m.playbook}` : '',
+    m?.tiers ? `Offers only ${m.tiers.join(', ')} tools` : '',
+    m?.callBudget ? `Tool budget: ${m.callBudget} calls per message` : '',
     m?.reason ? `Reason: ${m.reason}` : '',
     '',
     'Context blocks:',

@@ -61,7 +61,7 @@
 #     # (edit by hand only)
 #     python: true
 #   # Plugins to run (default: those whose manifest does not say "default": false).
-#   enabled: ["agent-loop","approvals","code-exec","llm","mandates","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web","workspace"]
+#   enabled: ["agent-loop","approvals","code-exec","coding","llm","mandates","sandbox-egress","sandbox-files","sandbox-git","sandbox-podman","slots","trajectory","ui-web","workspace"]
 #   config:
 #     agent-loop:
 #       # Max tool steps per run
@@ -95,6 +95,12 @@
 #       # passes triggerChars, older results become a one-line stub (read_result shows them again);
 #       # the newest keepChars stay. Moves in batches so prompt caching keeps working.
 #       hideToolResults: {}
+#       # Mechanics that keep a small model on the task. They apply only in chats where one of
+#       # Plugins is on (default: none, so other agents are unchanged): hide thresholds from the
+#       # model's context window (set llm contextWindows), a stub that says the result was already
+#       # seen plus one notice line, READ calls that repeat an earlier one are not run again, and
+#       # the last step before maxSteps is written without tools.
+#       focus: {}
 #       # Modes narrow what the model is offered in a chat (toolsets and a playbook per mode) and
 #       # show as a chip in the chat header. They are on only when Default mode names a mode;
 #       # plugins suggest modes (discovery: search, citegraph, read, novelty, compare, triage,
@@ -114,6 +120,14 @@
 #       tools: []
 #       # Output characters shown to the model
 #       modelCap: null
+#     coding:
+#       # Where the model keeps its checklist and findings (named in the core rules). Keep it
+#       # outside any repo. e.g. /work/NOTES.md.
+#       notesFile: ""
+#       # Replace the shipped texts with <data folder>/context.md: '## general' (core rules;
+#       # {presence} and {notes} are filled in), '## attended', '## unattended' and '## playbook:
+#       # <id>' sections (work, orient, plan, discuss, verify). Re-read when the file changes.
+#       overrides: false
 #     guard:
 #       # Budget day time zone
 #       timeZone: Asia/Kolkata

@@ -615,18 +615,28 @@ const INTERRUPTED = 'Interrupted before it finished.'
 export const MASK_MIN_CHARS = 400
 
 /**
- * The stub shown in place of a hidden tool result.
+ * The stub shown in place of a hidden tool result. With `at` (the seq of the call's assistant
+ * event; chats where `focus` is on) it says the model has already seen the result, so that it
+ * works from its notes instead of fetching everything again.
  *
  * Example: stubOf({id:'c1', name:'trainer_status', args:{vm:'a'}}, {content:'...', ok:true})
  *   // '[hidden: result of trainer_status({"vm":"a"}), 5230 chars. read_result {"call_id":"c1"} shows it]'
+ * Example: stubOf(call, result, 41)
+ *   // '[hidden: you already have this (fs_read({...}), at #41, 12909 chars). Use your notes; read_result {"call_id":"c1"} returns the exact text only if you need it]'
  */
-export function stubOf(call: Call, result: Result): string {
+export function stubOf(call: Call, result: Result, at?: number): string {
   let args = typeof call.args === 'string' ? call.args : JSON.stringify(call.args ?? {})
   if (args.length > 120) {
     args = args.slice(0, 117) + '...'
   }
   const size = String(result.content ?? '').length
   const status = result.ok === false ? ', failed' : ''
+  if (at !== undefined) {
+    return (
+      `[hidden: you already have this (${call.name}(${args})${status}, at #${at}, ${size} chars). ` +
+      `Use your notes; read_result {"call_id":"${call.id}"} returns the exact text only if you need it]`
+    )
+  }
   return (
     `[hidden: result of ${call.name}(${args})${status}, ${size} chars. ` +
     `read_result {"call_id":"${call.id}"} shows it]`
@@ -659,11 +669,39 @@ export function withReadHint(call: { id: string }, result: Result): string | und
   )
 }
 
+/** The latest hide mark of a log, as render() reads it. */
+export interface MaskInfo {
+  /** tool results of calls made at or before this seq are hidden */
+  upto: number
+  /** chats with `focus` on: stubs say "you already have this" and one notice line is shown */
+  focus: boolean
+  /** the notice line (written by the loop from its config; never tool output) */
+  notice: string
+  /** seq of the mark's event (-1: none) */
+  seq: number
+}
+
+/**
+ * The latest hide mark of a log.
+ *
+ * Example: maskOf([{seq: 7, kind: 'agent-loop.mask', payload: {upto: 5}}]).upto   // 5
+ */
+export function maskOf(events: readonly Ev[]): MaskInfo {
+  const e = events.findLast((x) => x.kind === 'agent-loop.mask')
+  const p = e?.payload
+  return {
+    upto: Number.isFinite(p?.upto) ? p.upto : -1,
+    focus: p?.focus === true,
+    notice: p?.focus === true && typeof p?.notice === 'string' ? p.notice.slice(0, 600) : '',
+    seq: e?.seq ?? -1,
+  }
+}
+
 /**
  * The latest hide mark of a log: tool results of calls made at or before this seq are hidden.
  */
 export function maskUptoOf(events: readonly Ev[]): number {
-  return events.findLast((e) => e.kind === 'agent-loop.mask')?.payload.upto ?? -1
+  return maskOf(events).upto
 }
 
 /**
@@ -676,11 +714,14 @@ export function render(
   {
     blobs,
     maskUpto,
+    maskInfo,
     flat = false,
     rewound = false,
   }: {
     blobs?: Pick<BlobStore, 'getDataUrl'> | undefined
     maskUpto?: number | undefined
+    /** the hide mark (default: the latest in `events`); `maskUpto` overrides its `upto` */
+    maskInfo?: MaskInfo | undefined
     flat?: boolean
     /** the rewinds are already applied to `events` (render's own recursion) */
     rewound?: boolean
@@ -690,7 +731,9 @@ export function render(
     events = modelEvents(events)
     events = applyRewinds(events)
   }
-  maskUpto ??= maskUptoOf(events)
+  maskInfo ??= maskOf(events)
+  maskUpto ??= maskInfo.upto
+  const hide = maskInfo
   // summaries replace every event up to their `upto` seq (the system prompt stays)
   const cover = summaryCover(events)
   if (cover.segments.length) {
@@ -712,7 +755,9 @@ export function render(
     return [
       ...head,
       ...notes,
-      ...render(rest, { blobs, maskUpto, flat, rewound: true }).filter((m) => m.role !== 'system'),
+      ...render(rest, { blobs, maskUpto, maskInfo, flat, rewound: true }).filter(
+        (m) => m.role !== 'system',
+      ),
     ]
   }
   let sys: Ev | null = null as Ev | null
@@ -737,7 +782,7 @@ export function render(
   /** A tool result as the model sees it: masked when old and long, else with a read hint. */
   const shown = (e: Ev, c: Call, r: Result) =>
     e.seq <= mask && String(r.content ?? '').length > MASK_MIN_CHARS
-      ? stubOf(c, r)
+      ? stubOf(c, r, hide.focus ? e.seq : undefined)
       : withReadHint(c, r)
 
   const out: LlmMessage[] = sys?.payload.text ? [{ role: 'system', content: sys.payload.text }] : []
@@ -774,6 +819,11 @@ export function render(
             fence(body, p.source || 'external')
           : `${tag} ${body}`,
       })
+    } else if (e.kind === 'agent-loop.mask' && e.seq === hide.seq && hide.notice && !flat) {
+      out.push({ role: 'user', content: `[agent-loop:hidden] ${hide.notice}` })
+    } else if (e.kind === 'agent-loop.limit' && typeof p.text === 'string' && !flat) {
+      // the loop's own line before a final reply without tools (config focus.gracefulStop)
+      out.push({ role: 'user', content: `[agent-loop:limit] ${p.text.slice(0, 600)}` })
     } else if (e.kind === 'assistant' && flat) {
       // no tool roles: calls and results become text the model can read without tool definitions
       const calls = p.tool_calls || []

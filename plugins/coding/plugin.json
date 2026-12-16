@@ -1,0 +1,59 @@
+{
+  "id": "coding",
+  "version": "0.1.0",
+  "tenancy": "user",
+  "description": "Working rules and modes for the coding agent in the sandbox: core rules (ask early for what only the user knows, keep notes, no repeated calls), whether the user is present, and playbooks for the modes work, orient, plan, discuss and verify.",
+  "runtime": "node",
+  "entry": "index.ts",
+  "engines": {
+    "harness": ">=0.1.0"
+  },
+  "modes": {
+    "work": {
+      "when": "default: any coding task in the sandbox (read, run, edit, write)",
+      "playbook": "work"
+    },
+    "orient": {
+      "when": "the user wants an overview or lay of the land of a repo or data, not a change",
+      "playbook": "orient",
+      "callBudget": 12
+    },
+    "plan": {
+      "when": "the user asks for a plan or design before any change is made",
+      "playbook": "plan",
+      "tiers": ["READ"]
+    },
+    "discuss": {
+      "when": "the user wants to talk it through; nothing is changed until they say go",
+      "playbook": "discuss",
+      "tiers": ["READ"]
+    },
+    "verify": {
+      "when": "check, test or review existing work and report; change nothing",
+      "playbook": "verify",
+      "callBudget": 12
+    }
+  },
+  "settings": {
+    "fields": [
+      {
+        "key": "notesFile",
+        "type": "string",
+        "placeholder": "/work/NOTES.md",
+        "label": "Notes file",
+        "help": "Where the model keeps its checklist and findings (named in the core rules). Keep it outside any repo."
+      },
+      {
+        "key": "overrides",
+        "type": "boolean",
+        "default": false,
+        "label": "Read context.md",
+        "help": "Replace the shipped texts with <data folder>/context.md: '## general' (core rules; {presence} and {notes} are filled in), '## attended', '## unattended' and '## playbook: <id>' sections (work, orient, plan, discuss, verify). Re-read when the file changes."
+      }
+    ]
+  },
+  "capabilities": {
+    "context": true,
+    "sessions": ["read"]
+  }
+}

@@ -20,6 +20,8 @@ interface Step {
   throw?: string
   /** the usage to report (default: {total_tokens: 1}) */
   usage?: Record<string, unknown>
+  /** the model's context window to report (tokens) */
+  contextWindow?: number
 }
 
 /** The test's handle: steps to answer with (or functions of the request) and what was asked. */
@@ -57,6 +59,7 @@ const plugin: Plugin = {
           toolCalls: step.toolCalls || [],
           thinkingBlocks: step.thinkingBlocks || [],
           usage: step.usage || { total_tokens: 1 },
+          ...(step.contextWindow ? { contextWindow: step.contextWindow } : {}),
         }
       },
     })

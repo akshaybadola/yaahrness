@@ -303,6 +303,8 @@ export interface SessionView {
     reason: string
     when: string
     playbook: string | null
+    tiers?: string[] | null
+    callBudget?: number | null
     source: string
   } | null
   modes: Array<{
@@ -312,6 +314,8 @@ export interface SessionView {
     toolsets: string[]
     off: string[]
     playbook: string | null
+    tiers?: string[] | null
+    callBudget?: number | null
   }>
   /** the system prompt as last logged */
   system: string

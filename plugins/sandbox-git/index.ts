@@ -500,7 +500,7 @@ export default {
         }
         const list = [...repos.values()].map(
           (r) =>
-            `- ./${r.name}: ${r.root}:${r.path}, branch ${r.branch}${r.depth ? ` (shallow, ${r.depth})` : ''}`,
+            `- ./${r.name}: ${r.path ? `${r.root}:${r.path}` : r.root}, branch ${r.branch}${r.depth ? ` (shallow, ${r.depth})` : ''}`,
         )
         return [
           "Git: you cannot write to the user's machine. To hand over changes in a workspace repo, commit them (or leave them uncommitted) and call repo_export; the user reviews the patch and applies it as a new branch. Keep the imported history (do not rewrite commits that came from the host).",

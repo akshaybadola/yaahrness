@@ -11,9 +11,9 @@
  *     toolsets: ['discovery.search'] } } }, [])
  *   toolOffered({ owner: 'discovery', toolset: 'graph' }, { ...none, mode: t.modes.search })  // false
  */
-import { cleanModes } from '../../kernel/toolsets.ts'
+import { budgetOf, cleanModes } from '../../kernel/toolsets.ts'
 import { fence } from './render.ts'
-import type { ModeDef } from '../../sdk/types.ts'
+import type { ModeDef, Tier } from '../../sdk/types.ts'
 
 /** The `modes` setting of agent-loop (plugins.config["agent-loop"].modes). */
 export interface ModeConf {
@@ -22,6 +22,8 @@ export interface ModeConf {
   router?: { enabled?: boolean; provider?: string; model?: string; timeoutMs?: number }
   /** mode id -> {when, toolsets, off?, playbook?} (overrides a plugin's suggestion of that id) */
   defs?: unknown
+  /** mode id -> tool-call budget per user message (1-200; null or 0 removes the mode's budget) */
+  budgets?: unknown
 }
 
 /** A mode with where its definition came from. */
@@ -85,6 +87,27 @@ export function modeTable(
   for (const [id, def] of Object.entries(own.modes)) {
     modes[id] = { ...def, source: 'config' }
   }
+  const budgets = conf?.budgets
+  if (budgets && typeof budgets === 'object' && !Array.isArray(budgets)) {
+    for (const [id, n] of Object.entries(budgets as Record<string, unknown>)) {
+      const def = modes[id]
+      if (!def) {
+        problems.push(`modes.budgets: "${id}" is not a defined mode`)
+      } else if (n === null || n === 0) {
+        const { callBudget: _removed, ...rest } = def
+        modes[id] = rest as ModeEntry
+      } else {
+        const b = budgetOf(n)
+        if ('bad' in b) {
+          problems.push(`modes.budgets.${id}: ${b.bad}`)
+        } else {
+          modes[id] = { ...def, callBudget: b.ok }
+        }
+      }
+    }
+  } else if (budgets !== undefined && budgets !== null) {
+    problems.push('modes.budgets must be an object {mode id: calls}')
+  }
   const dflt = typeof conf?.default === 'string' && conf.default in modes ? conf.default : null
   if (conf?.default && !dflt) {
     problems.push(`modes.default "${conf.default}" is not a defined mode: modes are off`)
@@ -100,14 +123,14 @@ export const groupOf = (x: { owner?: string; plugin?: string; toolset?: string |
  * Whether a tool of `owner` in `toolset` (none: undefined) is shown in this view.
  *
  * Rules: a switched-off plugin or toolset is never shown; a mode can only narrow: it removes the
- * plugins in its `off` list, and for a plugin it names (`<plugin>.<toolset>` entries) keeps only
+ * plugins in its `off` list, the tools whose tier it does not list (`tiers`), and for a plugin it names (`<plugin>.<toolset>` entries) keeps only
  * those toolsets (a bare `<plugin>` entry keeps the whole plugin, tools without a toolset
  * included). A plugin the mode does not mention is untouched.
  *
  * Example: toolOffered({ owner: 'a', toolset: 'x' }, { ...OPEN_VIEW, mode })  // mode names a.y -> false
  */
 export function toolOffered(
-  tool: { owner: string; toolset?: string | undefined },
+  tool: { owner: string; toolset?: string | undefined; tier?: Tier | undefined },
   view: View,
 ): boolean {
   const { owner, toolset } = tool
@@ -122,6 +145,10 @@ export function toolOffered(
     return true
   }
   if (mode.off.includes(owner)) {
+    return false
+  }
+  // a mode may offer only some tiers (read-only); the loop's own tools are always allowed
+  if (mode.tiers && tool.tier && owner !== 'agent-loop' && !mode.tiers.includes(tool.tier)) {
     return false
   }
   const named = mode.toolsets.filter((x) => x === owner || x.startsWith(owner + '.'))
@@ -221,10 +248,17 @@ export function modeLine(
     .filter(([id]) => id !== current)
     .map(([id, m]) => `${id} (${m.when})`)
     .join('; ')
+  const own = modes[current]
+  const limits = [
+    ...(own?.tiers && !own.tiers.includes('ACT') && !own.tiers.includes('APPROVE')
+      ? ['read-only tools']
+      : []),
+    ...(own?.callBudget ? [`tool budget: ${own.callBudget} calls per user message`] : []),
+  ]
   const how = pinned
     ? 'The user chose this mode; ask them if you need tools from another one.'
     : 'If the task needs tools this mode does not offer, call switch_mode.'
-  return `Mode: ${current}. ${how}${others ? ` Other modes: ${others}.` : ''}`
+  return `Mode: ${current}${limits.length ? ` (${limits.join('; ')})` : ''}. ${how}${others ? ` Other modes: ${others}.` : ''}`
 }
 
 /** Where a chat's mode stands. */

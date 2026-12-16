@@ -1,6 +1,6 @@
 {
   "id": "agent-loop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "tenancy": "user",
   "description": "Server-side tool-calling agent loop. Turns the session log into LLM context (render), streams the reply, dispatches tool calls through the kernel.",
   "runtime": "node",
@@ -90,6 +90,24 @@
         "help": "{enabled (true), triggerChars (120000), keepChars (40000)}. When visible tool output passes triggerChars, older results become a one-line stub (read_result shows them again); the newest keepChars stay. Moves in batches so prompt caching keeps working."
       },
       {
+        "key": "focus",
+        "type": "object",
+        "label": "Focus (coding agent)",
+        "help": "Mechanics that keep a small model on the task. They apply only in chats where one of Plugins is on (default: none, so other agents are unchanged): hide thresholds from the model's context window (set llm contextWindows), a stub that says the result was already seen plus one notice line, READ calls that repeat an earlier one are not run again, and the last step before maxSteps is written without tools.",
+        "apply": "live",
+        "group": "Modes",
+        "fields": [
+          { "key": "plugins", "type": "list", "item": { "type": "string" }, "label": "Plugins", "placeholder": "coding", "help": "Plugin ids. Focus is on in a chat while any of them is on there." },
+          { "key": "hideFromWindow", "type": "boolean", "default": true, "label": "Hide by context window", "help": "Hide when visible tool output passes a share of the model's context window (an explicit hideToolResults.triggerChars wins)." },
+          { "key": "triggerFraction", "type": "number", "min": 0.05, "max": 0.9, "placeholder": "0.5", "label": "Hide above (share of window)" },
+          { "key": "keepFraction", "type": "number", "min": 0.05, "max": 0.9, "placeholder": "0.15", "label": "Keep visible (share of window)" },
+          { "key": "hideNotice", "type": "string", "label": "Hide notice", "help": "The one line shown where results got hidden (up to 600 characters)." },
+          { "key": "duplicateReads", "type": "boolean", "default": false, "label": "Refuse repeated reads", "help": "A call of Repeat tools that repeats an earlier successful one with nothing changed in between is not run; the model is pointed to the earlier result." },
+          { "key": "duplicateTools", "type": "list", "item": { "type": "string" }, "placeholder": "fs_read", "label": "Repeat tools", "help": "READ tools checked for repeats. Unset: fs_read, fs_list, fs_search." },
+          { "key": "gracefulStop", "type": "boolean", "default": false, "label": "Last step without tools", "help": "At maxSteps the last reply is written without tools, as a status for the user." }
+        ]
+      },
+      {
         "key": "modes",
         "type": "object",
         "label": "Modes",
@@ -145,7 +163,14 @@
             "type": "json",
             "label": "Mode definitions",
             "placeholder": "{\"mine\": {\"when\": \"one line\", \"toolsets\": [\"discovery.base\", \"discovery.search\"], \"playbook\": \"discovery.survey\"}}",
-            "help": "{mode id: {when (one line the router and the model read), toolsets (['<plugin>.<toolset>' or '<plugin>']: the only toolsets of a plugin the mode offers), off (plugin ids the mode hides), playbook ('<plugin>.<playbook>')}}. Overrides a plugin's suggested mode of the same id."
+            "help": "{mode id: {when (one line the router and the model read), toolsets (['<plugin>.<toolset>' or '<plugin>']: the only toolsets of a plugin the mode offers), off (plugin ids the mode hides), playbook ('<plugin>.<playbook>')}}. Overrides a plugin's suggested mode of the same id. Also tiers (['READ']: the mode offers only tools of those tiers, e.g. read-only) and callBudget (1-200 tool calls per user message, then only ask_user is offered)."
+          },
+          {
+            "key": "budgets",
+            "type": "json",
+            "label": "Tool budgets",
+            "placeholder": "{\"orient\": 12}",
+            "help": "{mode id: tool calls per user message (1-200; null removes the budget)}. Sets the budget of a mode a plugin suggests without copying its definition. When a mode's budget is used up, only ask_user is offered until the next user message."
           }
         ]
       },
@@ -177,6 +202,7 @@
         "agent-loop.compaction",
         "agent-loop.plugins",
         "agent-loop.mask",
+        "agent-loop.limit",
         "agent-loop.rewind",
         "agent-loop.tools",
         "agent-loop.mode"
