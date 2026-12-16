@@ -159,13 +159,6 @@ npm run typecheck && npm run lint:style
 The Podman stub runs commands on the host without isolation: it tests the plumbing, not the
 sandbox.
 
-## How this was built
-
-The architecture, security model and design rules are mine. Most of the implementation was
-written by Claude (Anthropic) under my direction and review; commit authorship reflects that. The
-codebase is also the test subject for [archscan](https://github.com/akshaybadola/archscan), a tool
-I built for cheaper human oversight of AI-written code.
-
 ## License
 
-TBD
+MIT
