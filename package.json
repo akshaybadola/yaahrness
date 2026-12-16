@@ -11,7 +11,6 @@
     "test": "REPO=$PWD node --test tests/*.test.mjs",
     "start": "node kernel/serve.ts",
     "login": "node scripts/login-url.mjs",
-    "gateway": "node gateway/cli.ts",
     "config:yaml": "node scripts/config-migrate.mjs",
     "sandbox:check": "bash scripts/sandbox-check.sh",
     "test:podman": "REPO=$PWD REAL_PODMAN=1 node --test tests/real-podman.test.mjs",
@@ -33,7 +32,6 @@
     "croner": "^9.1.0",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
-    "node-pty": "^1.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.1",
@@ -61,5 +59,8 @@
   },
   "engines": {
     "node": ">=22.18"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
   }
 }

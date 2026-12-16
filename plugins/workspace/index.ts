@@ -8,8 +8,8 @@
  * sdk/workspace.ts). A chat picks a workspace with the user event `workspace.select`.
  *
  * Example:
- *   POST /api/sessions/s1/events {"kind":"workspace.select","payload":{"workspace":"lm-scorer"}}
- *   PUT  /api/workspace/workspaces/lm-scorer {"title":"lm_scorer","sections":{"sandbox-podman":{"mounts":[{"root":"data","path":"asap"}]}}}
+ *   POST /api/sessions/s1/events {"kind":"workspace.select","payload":{"workspace":"myproject"}}
+ *   PUT  /api/workspace/workspaces/myproject {"title":"myproject","sections":{"sandbox-podman":{"mounts":[{"root":"data","path":"asap"}]}}}
  */
 import type { ServerResponse } from 'node:http'
 import semver from 'semver'
@@ -339,7 +339,7 @@ export default {
       args: '[id|none]',
       help: 'pick this chat’s workspace, or open the Workspace panel',
       usage:
-        '```\n/workspace            open the panel\n/workspace lm-scorer  use the workspace "lm-scorer" in this chat\n/workspace none       use the global settings\n```',
+        '```\n/workspace            open the panel\n/workspace myproject  use the workspace "myproject" in this chat\n/workspace none       use the global settings\n```',
       module: 'command.ts',
     })
   },

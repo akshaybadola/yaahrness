@@ -3,7 +3,7 @@
  *
  * Example:
  *   /workspace              opens the panel
- *   /workspace lm-scorer    uses "lm-scorer" in this chat
+ *   /workspace myproject    uses "myproject" in this chat
  *   /workspace none         back to the global settings
  */
 import type { CommandCtx } from '../../../sdk/ui.ts'

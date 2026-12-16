@@ -2,7 +2,7 @@
  * Chat line for `sandbox-git.workspace`: the repos a picked workspace imported, and any that failed.
  *
  * Example (what the user sees):
- *   ⤵ workspace lm-scorer: imported lm_scorer, utils; failed code:old (no such branch)
+ *   ⤵ workspace myproject: imported myproject, utils; failed code:old (no such branch)
  */
 import type { Mounted, RendererCtx } from '../../../sdk/ui.ts'
 import { h, MONO } from './dom.ts'

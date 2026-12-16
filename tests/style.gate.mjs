@@ -2,7 +2,7 @@
  * Style gate: formatting, one statement per line, a header comment with an example in every
  * module, and a doc comment on every named function. JavaScript and TypeScript: `.ts`/`.tsx`
  * files are checked after their types are blanked out (tests/ts-erase.mjs keeps every line and
- * column), so the same rules apply to both. Not part of `npm test` (PLAN.md, style enforcement):
+ * column), so the same rules apply to both. Not part of `npm test` (style enforcement):
  * run it with `npm run lint:style`.
  *
  * Example (what a passing module looks like):
@@ -21,7 +21,7 @@ import { REPO } from './helpers.mjs'
 import { eraseTypes } from './ts-erase.mjs'
 
 const Parser = acorn.Parser.extend(jsx())
-const ROOTS = ['sdk', 'kernel', 'plugins', 'tests', 'sandbox', 'examples', 'gateway']
+const ROOTS = ['sdk', 'kernel', 'plugins', 'tests', 'sandbox', 'examples']
 const SKIP = new Set(['node_modules', 'dist', 'harness-data', 'vendor'])
 
 /** Recursively list source files (js, mjs, jsx, ts, tsx) under a directory. */

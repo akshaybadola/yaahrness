@@ -42,9 +42,9 @@ Forks get everything for free: the workspace (with the clone) is copied by the s
 "plugins": {"config": {"sandbox-git": {"roots": [{"name": "src", "path": "~/src"}]},
                        "sandbox-podman": {"mountRoots": [{"name": "data", "path": "/mnt/data"}]}}}
 
-repo_import {"root": "src", "path": "lm_scorer", "branch": "main", "depth": 50}     # user approves → ./lm_scorer
+repo_import {"root": "src", "path": "myproject", "branch": "main", "depth": 50}     # user approves → ./myproject
 … agent edits, commits …
-repo_export {"name": "lm_scorer"}                                                  # card in the chat
-POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}                               # → branch agent/<s8>-42 in ~/src/lm_scorer
-git -C ~/src/lm_scorer log main..agent/<s8>-42                                     # review, merge as usual
+repo_export {"name": "myproject"}                                                  # card in the chat
+POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}                               # → branch agent/<s8>-42 in ~/src/myproject
+git -C ~/src/myproject log main..agent/<s8>-42                                     # review, merge as usual
 ```

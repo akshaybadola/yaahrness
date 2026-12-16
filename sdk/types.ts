@@ -268,7 +268,7 @@ export interface Manifest {
     { version: string; methods?: Record<string, { session?: number; private?: boolean }> }
   >
   /**
-   * Who may run it (docs/MULTIUSER.md): "user" plugins may run in a user's managed kernel behind
+   * Who may run it (docs/MANAGED_MODE.md): "user" plugins may run in a user's managed kernel behind
    * the gateway; "operator" ones (host folders, messaging, the operator's own tools) only in the
    * operator's kernel. Unset counts as "operator" in a managed kernel.
    */

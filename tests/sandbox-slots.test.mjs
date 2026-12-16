@@ -1,5 +1,5 @@
 /**
- * sandbox-podman with the slots service (docs/MULTIUSER.md, phase 1), against the podman stub:
+ * sandbox-podman with the slots service (docs/MANAGED_MODE.md, phase 1), against the podman stub:
  * with `limits.sandbox: 1` a second chat's sandbox is refused with the holder's title (tool
  * result and a `sandbox-podman.busy` event); "Stop that sandbox" (POST .../release) frees it; a
  * failed start, reset and delete give the slot back; containers carry `chatsbx.user` when the

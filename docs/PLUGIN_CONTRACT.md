@@ -25,7 +25,7 @@ and every plugin's README must list it (a test enforces that).
 | `modes` | `{"<id>": {when, toolsets, playbook?, tiers?, callBudget?}}`: modes the plugin suggests for agent-loop's `modes` setting (used only for ids the operator's config does not define, and only when the config names a `default`). A suggestion may name only this plugin's own toolsets (`"base"` = `<id>.base`) and playbook, and cannot turn another plugin off (`off` is for the operator's config); entries that do are dropped with a warning. `tiers` (a non-empty list of `READ`, `ACT`, `APPROVE`) keeps only tools of those tiers in the mode (`["READ"]` = read-only), and `callBudget` (1-200) limits the tool calls per user message, after which only `ask_user` is offered; both only narrow, so suggestions may set them |
 | `default` | `false` = not enabled unless listed in config |
 | `network` | `"host"`: the plugin needs the machine's own network (it listens, or connects around the egress proxy). Confined plugins otherwise get an empty network namespace and reach the egress proxy only (`capabilities.net`). The multi-user gateway refuses `"host"` plugins in a profile unless they are the harness's own; `confine.require: "strict"` too. Any other value fails discovery |
-| `tenancy` | `"user"` (may run in a user's managed kernel behind the multi-user gateway) or `"operator"` (host folders, messaging, the operator's own tools: only in the operator's kernel). Unset counts as operator in a managed kernel, which does not load such a plugin; the gateway refuses it in profiles (docs/MULTIUSER.md). Any other value fails discovery |
+| `tenancy` | `"user"` (may run in a user's managed kernel behind the multi-user gateway) or `"operator"` (host folders, messaging, the operator's own tools: only in the operator's kernel). Unset counts as operator in a managed kernel, which does not load such a plugin; the gateway refuses it in profiles (docs/MANAGED_MODE.md). Any other value fails discovery |
 
 Enabling: `harness.config.yaml` → `{ "pluginDirs": ["examples/plugins"], "plugins": { "enabled": ["a","b"], "config": { "<id>": {…} } } }` (shown as JSON)
 or env `HARNESS_PLUGINS=a,b`. No `enabled` list = every discovered plugin except `default:false`.
@@ -118,7 +118,7 @@ Fragments appended to the system prompt by the agent loop (and logged as a `syst
 Any service may implement an optional `busy()` → `string[]` (what it is doing now, one line each:
 agent-loop's turns, the scheduler's running jobs, sandbox-podman's commands and terminals). A
 managed kernel's `GET /managed/busy` collects them so the gateway never stops it mid-work
-(docs/MULTIUSER.md); one that throws or takes over 2 s counts as busy, so through a plugin host list
+(docs/MANAGED_MODE.md); one that throws or takes over 2 s counts as busy, so through a plugin host list
 `busy` in `serviceMethods` only when the plugin implements it.
 
 ### HTTP — `k.http`

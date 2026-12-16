@@ -64,7 +64,7 @@ parent's pick; a deleted or invalid workspace falls back to the global config.
 
 ## Default for new chats
 
-`PUT /api/workspace/default {"workspace": "lm-scorer"}` (or the "New chats start with" row in the
+`PUT /api/workspace/default {"workspace": "myproject"}` (or the "New chats start with" row in the
 panel) makes every **new chat the user starts** begin with that workspace. The plugin listens to the
 kernel's `session` event and appends an ordinary `workspace.select` to the new chat, so the chat can
 pick another workspace or none, and its own later events still win (see "Which layer wins"). Not

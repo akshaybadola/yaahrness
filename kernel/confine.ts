@@ -624,7 +624,7 @@ async function decide(
  *
  * Example:
  *   requestedMounts(kernel, manifest, { config: { roots: ['~/papers'] }, approvals: [] })
- *   // [{path: '/home/joe/papers', mode: 'ro', source: 'config', approved: false}]
+ *   // [{path: '/home/alice/papers', mode: 'ro', source: 'config', approved: false}]
  */
 export function requestedMounts(
   kernel: ConfineKernel,
@@ -842,9 +842,9 @@ export function isPython(cmd: string, cwd: string): boolean {
  *
  * Example:
  *   await interpreterMounts(kernel, manifest, { cmd: 'python3', env, skip: [dir, sdk] })
- *   // {python: '/opt/conda/bin/python', mounts: ['/home/joe/src/trainer/src'],
- *   //  editable: {trainer_client: '/home/joe/src/trainer/src/trainer_client'},
- *   //  refused: [{path: '/home/joe', why: 'it is your home folder'}]}
+ *   // {python: '/opt/conda/bin/python', mounts: ['/home/alice/src/trainer/src'],
+ *   //  editable: {mypkg: '/home/alice/src/trainer/src/mypkg'},
+ *   //  refused: [{path: '/home/alice', why: 'it is your home folder'}]}
  */
 export async function interpreterMounts(
   kernel: ConfineKernel,

@@ -1,6 +1,6 @@
 # slots
 
-Limits on concurrent things of a kind, such as running sandboxes (docs/MULTIUSER.md). A sandbox
+Limits on concurrent things of a kind, such as running sandboxes (docs/MANAGED_MODE.md). A sandbox
 backend asks for a slot before it starts a container and gives it back when the container stops;
 with no limit set nothing changes. Behind the multi-user gateway the same service forwards every
 call to the gateway, which enforces the user's limit and a cap for the whole machine.

@@ -1,7 +1,7 @@
 """Test fixture: report what a (confined) process plugin can see, read, write and connect to.
 
 Example:
-    probe_path {"path": "/home/joe/.ssh"}   -> {"exists": false, "read": false, "write": false}
+    probe_path {"path": "/home/alice/.ssh"}   -> {"exists": false, "read": false, "write": false}
     probe_tcp  {"host": "127.0.0.1", "port": 8787} -> {"ok": false, "error": "..."}
     probe_blob {"text": "hi", "chunked": true}     -> {"blob": "<sha256>"}
 """

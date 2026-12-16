@@ -341,7 +341,7 @@ export interface SchedulerService {
   busy?(): Awaitable<string[]>
 }
 
-// ---------------------------------------------------------------- slots (docs/MULTIUSER.md)
+// ---------------------------------------------------------------- slots (docs/MANAGED_MODE.md)
 
 /** A slot held by a holder (a session id for sandboxes). */
 export interface SlotLease {

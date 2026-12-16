@@ -3,8 +3,8 @@
  *
  * Example:
  *   const store = createStore('/home/me/.harness/plugins/workspace')
- *   store.put('lm-scorer', { title: 'lm_scorer', sections: { 'sandbox-podman': { mounts: [] } } })
- *   store.get('lm-scorer')?.sections   // { 'sandbox-podman': { mounts: [] } }
+ *   store.put('myproject', { title: 'myproject', sections: { 'sandbox-podman': { mounts: [] } } })
+ *   store.get('myproject')?.sections   // { 'sandbox-podman': { mounts: [] } }
  */
 import fs from 'node:fs'
 import path from 'node:path'

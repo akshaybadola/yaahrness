@@ -558,11 +558,11 @@ def describe_import_error(exc, confinement=None):
     Example::
 
         try:
-            import trainer_client
+            import mypkg
         except ImportError as e:
             error = describe_import_error(e, params.get("confinement"))
-        # -> cannot import trainer_client with /opt/conda/bin/python3 (3.12.1): No module named
-        #    'trainer_client'. The plugin runs under bwrap and sees only its mounted folders; ...
+        # -> cannot import mypkg with /opt/conda/bin/python3 (3.12.1): No module named
+        #    'mypkg'. The plugin runs under bwrap and sees only its mounted folders; ...
     """
     conf = confinement or {}
     name = getattr(exc, "name", None) or ""

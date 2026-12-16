@@ -4,9 +4,9 @@
  * save the chat's current setup as a workspace. Redraws when this chat picks a workspace.
  *
  * Example (what the user sees):
- *   This chat uses  [lm-scorer ▾] [Use]
- *   New chats start with  [lm-scorer ▾] [Set]
- *   ▸ lm-scorer  "lm_scorer"   sandbox-podman, sandbox-git
+ *   This chat uses  [myproject ▾] [Use]
+ *   New chats start with  [myproject ▾] [Set]
+ *   ▸ myproject  "myproject"   sandbox-podman, sandbox-git
  *   ▾ other      "other"       sandbox-files
  *       { "sandbox-files": { ... } }                        [Save] [Delete]
  */

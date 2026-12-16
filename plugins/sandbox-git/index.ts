@@ -12,9 +12,9 @@
  *   into the host repo as a NEW branch (working tree and existing branches untouched).
  *
  * Example:
- *   repo_import {"root": "src", "path": "lm_scorer", "branch": "main", "depth": 50}   -> /work/lm_scorer
- *   repo_export {"name": "lm_scorer"}   -> event sandbox-git.export {repo, base, head, commits, bundle, patch}
- *   POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}   -> branch agent/<s8>-42 in ~/src/lm_scorer
+ *   repo_import {"root": "src", "path": "myproject", "branch": "main", "depth": 50}   -> /work/myproject
+ *   repo_export {"name": "myproject"}   -> event sandbox-git.export {repo, base, head, commits, bundle, patch}
+ *   POST /api/sandbox-git/sessions/<s>/apply {"seq": 42}   -> branch agent/<s8>-42 in ~/src/myproject
  */
 import { ownVersion } from '../../sdk/workspace.ts'
 import { checkRelative } from '../../sdk/roots.ts'

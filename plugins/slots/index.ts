@@ -1,6 +1,6 @@
 /**
  * slots plugin: service "slots" (sdk/services.ts SlotsService), limits on concurrent things of a
- * kind, such as running sandboxes (docs/MULTIUSER.md). Locally it keeps the limits itself
+ * kind, such as running sandboxes (docs/MANAGED_MODE.md). Locally it keeps the limits itself
  * (`limits: {sandbox: N}` in its config; no limit when unset, so one user sees no change). A
  * holder that already has a slot of a kind gets the same lease back. Leases live in memory: a
  * kernel that stops holds none.

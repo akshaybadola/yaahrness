@@ -296,7 +296,7 @@ export class Kernel {
     }
   }
 
-  /** Managed mode (docs/MULTIUSER.md): set only by the config file the gateway generates. */
+  /** Managed mode (docs/MANAGED_MODE.md): set only by the config file the gateway generates. */
   get managed(): boolean {
     return isManaged(this.config)
   }

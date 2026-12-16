@@ -124,7 +124,7 @@ fires, against the state at that moment, as if the user had typed it then:
   unknown ones are refused when the schema says so. Warnings (not errors) when the tool's plugin is
   switched off in the chat, or the tool is ACT/APPROVE (runs may need approval).
 - **Not done yet:** warning at creation when the tool's plugin has folder requests nobody has
-  approved (PLAN.md). Until then such a job fails at run time with the plugin's own error.
+  approved. Until then such a job fails at run time with the plugin's own error.
 
 ## Approvals when nobody is there
 

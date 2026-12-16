@@ -3,7 +3,7 @@
  * plugins.runtime "host:<group>" to check bwrap around hosts (tests/hosts-bwrap.test.mjs).
  *
  * Example:
- *   dispatch hprobe_path {path: "/home/joe/.ssh"}     -> {"exists": false}
+ *   dispatch hprobe_path {path: "/home/alice/.ssh"}     -> {"exists": false}
  *   dispatch hprobe_tcp  {host: "127.0.0.1", port: 8787} -> {"ok": false, "error": "…"}
  *   dispatch hprobe_sh   {cmd: "id"}                  -> {"status": 0, "out": "…"} (needs exec)
  */

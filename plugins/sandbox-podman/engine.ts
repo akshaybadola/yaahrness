@@ -76,7 +76,7 @@ const SESSION_RE = /^[A-Za-z0-9_-]{1,64}$/
 /** Total time `stop` may take: under the gateway's kernel stop grace (10 s). */
 const STOP_DEADLINE_MS = 7000
 const OWNER_LABEL = 'chatsbx.owner'
-/** The multi-user gateway's name for this kernel's user, on every container (docs/MULTIUSER.md). */
+/** The multi-user gateway's name for this kernel's user, on every container (docs/MANAGED_MODE.md). */
 const USER_LABEL = 'chatsbx.user'
 /** A user name safe for a podman label value. */
 const USER_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -213,8 +213,11 @@ export function loopbackNetwork(
   return { net: out, proxy: { ...proxy, host: addr, addr, env } }
 }
 
-/** Load node-pty (optional dependency; npm run pty:install). */
-const defaultLoadPty = () => import('node-pty')
+/** node-pty is an optional dependency (npm run pty:install): a non-literal specifier keeps the type check
+ * independent of whether it is installed; PtyLib below is the surface the engine uses. */
+const PTY_MODULE = 'node-pty'
+/** Load node-pty. */
+const defaultLoadPty = (): Promise<unknown> => import(PTY_MODULE)
 
 /** An integer within [lo, hi], else `dflt`. */
 const clampInt = (v: unknown, lo: number, hi: number, dflt: number): number =>

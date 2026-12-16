@@ -1,5 +1,5 @@
 /**
- * Managed mode (docs/MULTIUSER.md, kernel/managed.ts): the routes it turns off, GET /config
+ * Managed mode (docs/MANAGED_MODE.md, kernel/managed.ts): the routes it turns off, GET /config
  * read-only, the options it refuses to start with, and GET /managed/busy with its sources (tool
  * calls in flight, services' busy(): agent turns, scheduler jobs, sandbox terminals).
  *

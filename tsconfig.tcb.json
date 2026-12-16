@@ -8,7 +8,7 @@
     "kernel/caps.ts", "kernel/tools.ts", "kernel/log.ts", "kernel/session-grants.ts",
     "kernel/remote.ts", "kernel/rpc.ts", "kernel/confine.ts", "kernel/hosts.js",
     "kernel/netproxy.ts", "kernel/plugins.ts", "kernel/guard.ts", "kernel/auth.ts",
-    "kernel/settings.ts", "kernel/secrets.ts", "kernel/util.ts", "kernel/errors.ts", "kernel/hosts.ts", "kernel/procplugin.ts", "kernel/index.ts", "kernel/routes.ts", "kernel/host.ts", "kernel/host/main.ts", "kernel/host/remote-k.ts", "kernel/deps.ts", "kernel/logger.ts", "kernel/configfile.ts", "kernel/sandboxenv.ts", "kernel/router.ts", "kernel/managed.ts", "gateway/**/*.ts",
+    "kernel/settings.ts", "kernel/secrets.ts", "kernel/util.ts", "kernel/errors.ts", "kernel/hosts.ts", "kernel/procplugin.ts", "kernel/index.ts", "kernel/routes.ts", "kernel/host.ts", "kernel/host/main.ts", "kernel/host/remote-k.ts", "kernel/deps.ts", "kernel/logger.ts", "kernel/configfile.ts", "kernel/sandboxenv.ts", "kernel/router.ts", "kernel/managed.ts",
     "plugins/approvals/index.ts", "plugins/guard/index.ts", "plugins/guard/ledger.ts",
     "plugins/sandbox-podman/engine.ts", "plugins/sandbox-podman/firewall.ts", "plugins/sandbox-podman/mounts.ts", "plugins/sandbox-podman/index.ts",
     "plugins/sandbox-egress/index.ts", "plugins/sandbox-egress/allowlist.ts", "plugins/sandbox-egress/filter.ts",

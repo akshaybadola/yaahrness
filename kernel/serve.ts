@@ -1,7 +1,7 @@
 /**
  * Standalone server: the API at /api, plus whatever root handlers plugins mounted (the web UI).
  * With `--socket <path>` (or HARNESS_SOCKET) it listens on a unix socket, mode 0600, and opens no
- * TCP port: how the multi-user gateway reaches each user's kernel (docs/MULTIUSER.md).
+ * TCP port: how the multi-user gateway reaches each user's kernel (docs/MANAGED_MODE.md).
  *
  * Example:
  *   PORT=8787 HOST=127.0.0.1 node kernel/serve.ts

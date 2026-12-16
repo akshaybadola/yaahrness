@@ -4,8 +4,8 @@
  * check containment the same way (realpath, so `..` and symlinks cannot leave a root).
  *
  * Example:
- *   const roots = parseRoots([{ name: 'data', path: '~/data' }])   // Map { 'data' => '/home/joe/data' }
- *   insideRoot('/home/joe/data', '/home/joe/data/x')               // true
+ *   const roots = parseRoots([{ name: 'data', path: '~/data' }])   // Map { 'data' => '/home/alice/data' }
+ *   insideRoot('/home/alice/data', '/home/alice/data/x')               // true
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -75,7 +75,7 @@ export interface Protected {
  * the data dir is refused like the folder itself.
  *
  * Example:
- *   refusedFolder('/home/joe', { home: '/home/joe/harness/harness-data', configPath: null })
+ *   refusedFolder('/home/alice', { home: '/home/alice/harness/harness-data', configPath: null })
  *   // 'it contains the harness data dir'
  */
 export function refusedFolder(p: string, where: Protected): string | null {

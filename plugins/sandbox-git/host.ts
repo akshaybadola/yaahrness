@@ -6,7 +6,7 @@
  *
  * Example:
  *   const roots = parseRoots([{ name: 'src', path: '~/src' }])
- *   const repo = await resolveRepo(roots, 'src', 'lm_scorer')   // {host, root, path}
+ *   const repo = await resolveRepo(roots, 'src', 'myproject')   // {host, root, path}
  *   const pack = await packRepo(repo.host, { branch: 'main', depth: 50 })   // {tar, base, branch, shallow}
  */
 import { execFile } from 'node:child_process'

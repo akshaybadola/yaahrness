@@ -484,7 +484,7 @@ test('interpreterMounts: sys.path and editable targets, minus covered and refuse
   const dir = mk('plug')
   const bin = mk('env/bin')
   const site = mk('elsewhere/site-packages')
-  const repo = mk('repo/src/trainer_client')
+  const repo = mk('repo/src/mypkg')
   const nested = mk('elsewhere/site-packages/sub')
   const hd = mk('hd')
   const py = path.join(bin, 'python3')
@@ -492,7 +492,7 @@ test('interpreterMounts: sys.path and editable targets, minus covered and refuse
     executable: py,
     version: '3.12.1',
     path: [dir, site, nested, '/usr/lib/python3', path.join(root, 'missing'), hd, 'rel'],
-    editable: { trainer_client: repo },
+    editable: { mypkg: repo },
   }
   fs.writeFileSync(py, `#!/bin/sh\necho 'noise'\necho '${JSON.stringify(info)}'\n`, { mode: 0o755 })
   const kernel = { root, home: hd, config: { plugins: {} } }
@@ -505,7 +505,7 @@ test('interpreterMounts: sys.path and editable targets, minus covered and refuse
   )
   assert.deepEqual(r.mounts, [site, repo])
   assert.equal(r.python, py)
-  assert.deepEqual(r.editable, { trainer_client: repo })
+  assert.deepEqual(r.editable, { mypkg: repo })
   assert.deepEqual(
     r.refused.map((x) => x.path),
     [hd],
@@ -536,28 +536,28 @@ test('describe_import_error: unconfined, unmounted editable, refused, not on the
       [
         '-c',
         'import json,sys\nfrom harness_plugin import describe_import_error\n' +
-          'try:\n  import trainer_client_nope\nexcept ImportError as e:\n' +
+          'try:\n  import mypkg_nope\nexcept ImportError as e:\n' +
           '  print(describe_import_error(e, json.loads(sys.argv[1])))',
         JSON.stringify(conf),
       ],
       { env: { ...process.env, PYTHONPATH: path.join(REPO, 'sdk/python') }, encoding: 'utf8' },
     )
   assert.match(py({ mode: 'none' }), /not confined.*not installed for this interpreter/)
-  const where = '/home/joe/src/x/trainer_client_nope'
+  const where = '/home/alice/src/x/mypkg_nope'
   const base = { mode: 'bwrap', mounts: [{ path: '/plug', mode: 'ro' }] }
   assert.match(
-    py({ ...base, interpreter: { editable: { trainer_client_nope: where }, refused: [] } }),
-    /resolves to \/home\/joe\/src\/x\/trainer_client_nope, which is not mounted\./,
+    py({ ...base, interpreter: { editable: { mypkg_nope: where }, refused: [] } }),
+    /resolves to \/home\/alice\/src\/x\/mypkg_nope, which is not mounted\./,
   )
   assert.match(
     py({
       ...base,
       interpreter: {
-        editable: { trainer_client_nope: where },
-        refused: [{ path: '/home/joe', why: 'it is your home folder' }],
+        editable: { mypkg_nope: where },
+        refused: [{ path: '/home/alice', why: 'it is your home folder' }],
       },
     }),
-    /\/home\/joe is refused \(it is your home folder\)/,
+    /\/home\/alice is refused \(it is your home folder\)/,
   )
   assert.match(py({ ...base, interpreter: { editable: {} } }), /probably not installed/)
   assert.match(py(base), /did not probe/)

@@ -1,5 +1,5 @@
 /**
- * Managed mode (docs/MULTIUSER.md): a kernel that runs for one user behind the login gateway,
+ * Managed mode (docs/MANAGED_MODE.md): a kernel that runs for one user behind the login gateway,
  * from a config file the gateway generates. The user drives their own chats, tools and sandboxes
  * but cannot change the configuration, read the kernel's logs, approve folders or revoke plugin
  * grants, and the kernel refuses to start with options that would raise a plugin's privileges.

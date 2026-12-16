@@ -186,9 +186,8 @@ directly (no network namespace); without the token that gets them only `/hello` 
   variables name that port; `NODE_USE_ENV_PROXY=1` makes Node's `fetch` honour them (Node 22.21 or newer;
   older Node's `fetch` finds no route and fails closed; `undici` agents and Python clients work). Plugins
   are judged as before, by the credentials in the proxy variables. `"network": "host"` is for a plugin
-  that listens or connects on its own (sandbox-egress, whose proxy serves the podman containers); the
-  multi-user gateway refuses it in a profile unless the plugin is one of the harness's own, and
-  `plugins.confine.require: "strict"` refuses it likewise.
+  that listens or connects on its own (sandbox-egress, whose proxy serves the podman containers);
+  `plugins.confine.require: "strict"` refuses it unless the plugin is one of the harness's own.
 - **What the sandbox hides.** `/etc` is bound in parts only (loader cache, certificates and TLS
   policy, resolver, `hosts`, `nsswitch.conf`, users and groups, time zone, `alternatives`,
   `os-release`), not as a whole: no `ssh`, `sudoers`, `shadow` or other software's configuration.
@@ -383,10 +382,10 @@ It can still overwrite declared options, for example a provider endpoint so the 
 elsewhere, but not options that pick programs (`PATH`, `LD_PRELOAD`, `*_PROXY`, `SANDBOX_RUN_ARGS`,
 …; HTTP API above). Keep the config file out of version control (`.gitignore` lists it).
 
-### Managed mode (multi-user, docs/MULTIUSER.md)
+### Managed mode (docs/MANAGED_MODE.md)
 
-A kernel the login gateway runs for one user has `managed: true` in the config file the gateway
-generates (a hand-edit option: no route writes it, and none of the routes below works anyway).
+A kernel a supervisor (such as a login gateway) runs for one user has `managed: true` in the config file the
+supervisor generates (a hand-edit option: no route writes it, and none of the routes below works anyway).
 The user drives their own chats, tools, sandboxes and approvals; the operator keeps the rest:
 
 | Off (403) | Why |
@@ -403,107 +402,21 @@ privileges: `plugins.grants`; `plugins.trusted` naming anything but its own `plu
 `plugins.runtime: "inproc"` for a plugin outside it; `capabilities.mode` other than `enforce`;
 `capabilities.undeclared` other than `deny`; `capabilities.netAllowPrivate`;
 `plugins.hostPermissions: false`; `plugins.confine.mode: "none"`. Extra `pluginDirs` are allowed
-(discovery lives in its own repo), but a plugin from them never runs in-process, whatever the
+(external plugin repos), but a plugin from them never runs in-process, whatever the
 config says.
 
 Plugins: a managed kernel loads only plugins whose manifest says `"tenancy": "user"`; one marked
 `"operator"` (sandbox-git, fs-attach, messaging, notify-desktop, the trainer plugins) or unmarked
 is listed as failed instead.
 
-`GET /managed/busy` (404 unless managed) tells the gateway whether stopping the kernel would cut
+`GET /managed/busy` (404 unless managed) tells the supervisor whether stopping the kernel would cut
 something off: tool calls in flight, and the optional `busy()` of each service (agent turns,
 scheduler jobs running, sandbox commands and open terminals). A service that throws or takes over
 2 s counts as busy.
 
-The gateway in front (gateway/, docs/MULTIUSER.md) is the only thing the network reaches. Users
-sign in with an operator-issued key (only its scrypt hash is stored; per-address and per-user
-backoff, kept across restarts in `lockouts.json`, 0600; a locked name refuses the right key too and
-answers alike for names that exist and names that do not, so the operator unlocks with
-`gateway user unlock`); the browser holds a `__Host-` Secure, HttpOnly, SameSite=Strict cookie naming a
-server-side session, never a kernel token. The gateway refuses another Host, cross-site requests
-and a foreign Origin, and asks `x-harness-request: 1` of unsafe methods; it then talks to the
-user's kernel over its 0600 unix socket with that kernel's token, dropping the browser's Cookie,
-tokens and forwarding headers, and the kernel's Set-Cookie. Kernels start with a clean
-environment, so nothing from the operator's shell (API keys) reaches them. It speaks
-plain HTTP and listens on 127.0.0.1; TLS is a reverse proxy's job (MULTIUSER_ADMIN.md 3a). It refuses
-to listen on another address over an `http://` publicOrigin, or over `https://` without
-`trustedProxies`; the client address in `X-Forwarded-For` counts only from a trusted proxy, from the
-right; every answer carries framing and opener headers, and HSTS over https.
-
-The config each kernel runs with is generated from the user's profile at every start: only
-`tenancy: "user"` plugins from the harness's `plugins/` or operator-allowlisted folders (those run
-out of process), and no profile can set the paths that decide trust (`managed`, `plugins.trusted`,
-`plugins.runtime`, `capabilities.*`, …). Sandboxes are limited per user and for the machine by
-the gateway's slots, reached over a 0600 socket (`run/internal.sock`) with a token that names the
-user and dies with the kernel run; a refusal for a full machine names nobody. Each user's
-sandbox-egress proxy has its own port and allowlist. Profile `limits` put a kernel and its plugin
-processes under `systemd-run --user --scope` memory, CPU and task limits (not the containers,
-which have their own); without a working user systemd, `systemd: auto` runs them unlimited.
-
-Shared services (llama.cpp, s2cache) are reached only through the gateway's shares: loopback
-ports that take a per-run token naming the user (ended with the kernel run, kept only as a hash),
-check Host, a route allowlist and plain paths, and add the operator's own key or token on the way
-upstream, so no kernel config holds it. llama chat bodies are rewritten (token cap, one choice,
-llama.cpp's own length and slot fields dropped) and quotas, concurrency and the S2 meters are
-counted per user and in all; refusals for a shared allowance name nobody. A kernel's code could
-still connect to those services directly on loopback (same uid): only operator-allowlisted
-plugins run in a kernel and sandboxes only get their egress proxy, but a key or unix socket on
-the services themselves would close it.
-
-Users' own keys, endpoints and s2cache (phase 5) are the one place the gateway connects to an
-address a user typed, so the rules are in one module (gateway/outbound.ts) and apply to every call:
-`https` only, no credentials in the URL, port 443 or an operator-listed one; the name is resolved
-once and **every** address must be public (IPv4 special-use ranges refused, IPv6 only global unicast
-`2000::/3` without its special ranges, so mapped, NAT64, 6to4, unique-local and link-local forms
-are out); the TLS connection goes to the checked address with the name kept for SNI and the
-certificate, which must verify or match a SHA-256 fingerprint the user pinned (only when the operator
-turned `allowPinned` on; checked before any request byte is sent); no redirects; connect, header,
-idle and total timeouts; request and reply size caps; request and reply headers by allowlist (no
-cookies); the credential is added by the gateway, replaced in error text by `***` and never logged or
-returned. A kernel never connects to such an address and never holds the credential: its generated
-config points at the loopback endpoint share with a per-run token (kept as a hash, ended with the
-run), which allows only the few routes of each API, caps calls and concurrency per user and in all,
-and ignores any path outside `/<id>/<route>`. The credentials live in `users/<name>/own.yaml`
-(0600, atomic writes), never in `profiles.yaml` or the kernel's config; the My keys pages need the
-session, the gateway's own Origin on a POST and a CSRF token, are plain forms with no script (the
-CSP allows inline styles only), and never show a saved secret (a blank field keeps it). A key typed
-before "Fetch models" or "Test without saving" is held in the gateway's process memory for 15
-minutes, bound to the user and to an unguessable draft id (at most 8 per user, never written to
-disk, never put in a page); Test and Fetch models make the same guarded outbound request and count
-against the per-user daily cap, and what a query string says on a page is looked up, never echoed
-(`?n=saved&w=<name>` is matched against the user's own services). What remains: the operator can read `own.yaml` (same uid as everything
-else), and a user can use their quota of calls against any public host, so the daily cap and the
-per-user concurrency are the abuse limit.
-
-Limits, until per-user accounts: every user's kernel and containers run as the operator's uid, so
-the boundaries between users are the kernels' separate data folders and tokens, rootless Podman,
-bwrap and Node's permission model; an escape from any of them reaches every user's data. Plugin
-hosts now run under bwrap like process plugins (the other open gaps remain).
-
-Backups (`gateway backup`, docs/MULTIUSER_ADMIN.md section 2a) are the one place the gateway writes
-its users' keys outside its folder, so the rules are in one module (gateway/backup.ts): the archive
-is created 0600 (never over a file, never inside the gateway folder, written under a temporary name
-and linked into place), may be encrypted with `age`, and everything printed is names, counts and
-sizes (tests plant secrets and look for them in every output). The kernels' api-tokens and
-`lockouts.json` are never saved. A restore does not run the system `tar`: gateway/tarfile.ts reads
-regular files only, and every member name must be one a backup holds, so a hostile archive cannot
-write outside the target or plant a link, a token or a socket; the archive is read into a folder
-next to the target and moved into place only after every hash and the manifest matched. What it
-does not do: sign the archive (anyone who can write the archive and the age recipient can make one
-that checks out; keep it where only you can write), or cover the sandboxes' Podman volumes. The
-unencrypted archive holds users' own provider keys and key hashes: encrypt it.
-
-Where users' data lives: the gateway's `mode` is `prod` (default) or `debug`. Prod refuses to serve
-with the gateway folder inside `/home/*`, `$HOME`, the harness checkout, behind a symlink or bind mount
-into one, with podman's graphroot in a home (when profiles have sandboxes) or in a folder others can
-write to; debug allows each and prints a banner at start, stop and every kernel launch. A secret the
-operator puts in a profile's `config:` reaches every kernel of that profile in clear text and is
-not metered; the gateway warns about it everywhere it starts a kernel (docs/MULTIUSER_ADMIN.md, 9).
-
-Sandbox containers: rootless containers outlive a stopped kernel, so the gateway removes every
-container labelled with the user's name when their kernel exits (before their slots are freed) and
-before a backup hold returns. `workspace: bind` folders are generated under the user's own
-`data/sandbox`; a managed kernel refuses a `baseDir` outside its data folder.
+A managed kernel refuses a sandbox `baseDir` outside its data folder. Everything in front of the kernel
+(sign-in, quotas, TLS, backups, removing a stopped user's containers) is the supervisor's job and outside this
+repository: see docs/MANAGED_MODE.md for the contract.
 
 ### Review 03 fixes (2026-12-14; docs: security review 03, items K-1 to K-7, K-21)
 
@@ -569,7 +482,7 @@ before a backup hold returns. `workspace: bind` folders are generated under the 
       `api-token` and every API key, read-only); folders inside the data dir cannot be listed.
 - [ ] API on a Unix socket (0600, `$XDG_RUNTIME_DIR`) with a TCP shim for the browser, so other
       local users cannot even reach `/hello`. The socket exists (`serve.ts --socket`,
-      `HARNESS_SOCKET`; no TCP port then); the shim is the multi-user gateway (docs/MULTIUSER.md).
+      `HARNESS_SOCKET`; no TCP port then); a supervisor in front can be that shim (docs/MANAGED_MODE.md).
 - [ ] A separate admin credential for `/config/*`; useful only once browser modules are isolated
       (UI token above): today they share the page's origin and would hold it too.
 - [x] Session scoping for `log.*`, `events.emit`, `tools.dispatch`, `context.collect`,
