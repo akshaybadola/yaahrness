@@ -1,0 +1,30 @@
+# Minimal yaahrness config: one model provider, everything else on its defaults.
+#   cp harness.config.minimal.yaml harness.config.yaml    # then fill in the key below
+# Every option, with help text: harness.config.example.yaml. Most can also be changed under ⚙ Settings.
+# The file holds API keys: the harness sets it to mode 0600 at start. Keep it out of git (.gitignore has it).
+
+plugins:
+  config:
+    llm:
+      providers:
+        # OpenAI, or any OpenAI-compatible server (llama.cpp, vLLM, Ollama, a router):
+        openai:
+          endpoint: https://api.openai.com/v1
+          key: sk-...                  # or leave empty and run: OPENAI_API_KEY=... npm start
+          model: gpt-5-mini
+        # Anthropic instead (then set defaultProvider below to anthropic):
+        # anthropic:
+        #   key: sk-ant-...
+        #   model: claude-sonnet-5-5
+        # Gemini:
+        # gemini:
+        #   key: ...
+        #   model: gemini-3-flash-preview
+
+    agent-loop:
+      defaultProvider: openai          # used when a client sends none (the web UI always sends one)
+
+    sandbox-egress:
+      # Domains code in the sandbox may reach, read at first start. Later: approve the agent's
+      # requests in the chat, or edit harness-data/plugins/sandbox-egress/allow.txt.
+      allow: [pypi.org, files.pythonhosted.org]

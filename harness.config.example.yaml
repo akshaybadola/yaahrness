@@ -67,7 +67,7 @@
 #       # Max tool steps per run
 #       maxSteps: null
 #       # Used when a client sends no provider (the web UI always sends one) One of: azure, openai,
-#       # gemini.
+#       # gemini, anthropic.
 #       defaultProvider: null
 #       # Used when a client sends no model
 #       defaultModel: ""

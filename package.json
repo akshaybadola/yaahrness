@@ -24,7 +24,8 @@
     "typecheck:tcb": "node scripts/typecheck.mjs",
     "config:migrate": "node scripts/config-migrate.mjs",
     "config:example": "node scripts/config-example.mjs",
-    "config:get": "node scripts/config-get.mjs"
+    "config:get": "node scripts/config-get.mjs",
+    "config:check": "node scripts/config-check.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

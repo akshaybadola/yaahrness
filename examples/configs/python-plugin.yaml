@@ -1,0 +1,16 @@
+# Load the example plugins: echo-py (a process plugin in Python, any language works over JSON lines)
+# and scratchpad (a Node plugin with a UI panel). Start your own from a copy of either.
+#   docs/PLUGIN_PROTOCOL.md (any language), docs/PLUGIN_CONTRACT.md (Node)
+pluginDirs: [examples/plugins]
+plugins:
+  enabled: [agent-loop, approvals, code-exec, coding, llm, mandates, sandbox-egress, sandbox-files,
+            sandbox-git, sandbox-podman, slots, trajectory, ui-web, workspace, echo-py, scratchpad]
+  config:
+    llm:
+      providers:
+        openai:
+          endpoint: https://api.openai.com/v1
+          key: sk-...
+          model: gpt-5-mini
+    agent-loop:
+      defaultProvider: openai

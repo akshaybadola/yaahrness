@@ -1,0 +1,19 @@
+# Data analysis on folders you pick per chat, mounted read-only at /data in the sandbox.
+#   In a chat: side pane -> Data & repos -> datasets -> pick a folder
+#   "load /data/sales/2026.csv, plot monthly revenue, save plot.png"
+plugins:
+  config:
+    llm:
+      providers:
+        openai:
+          endpoint: https://api.openai.com/v1
+          key: sk-...
+          model: gpt-5-mini
+    agent-loop:
+      defaultProvider: openai
+    sandbox-podman:
+      mountRoots:
+        - { name: datasets, path: ~/data }   # nothing outside ~/data can be mounted
+      memory: 8g
+    sandbox-egress:
+      allow: [pypi.org, files.pythonhosted.org]

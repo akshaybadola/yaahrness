@@ -42,7 +42,8 @@
         "values": [
           "azure",
           "openai",
-          "gemini"
+          "gemini",
+          "anthropic"
         ],
         "help": "Used when a client sends no provider (the web UI always sends one)"
       },

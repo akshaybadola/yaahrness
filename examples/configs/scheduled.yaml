@@ -1,0 +1,15 @@
+# Scheduled prompts and notifications. scheduler and notify are off by default: plugins.enabled
+# lists every plugin to run (the defaults plus these two). Settings -> Plugins toggles the same list.
+#   In a chat: /schedule weekdays 09:00 --missed skip summarize what changed in /work since yesterday
+plugins:
+  enabled: [agent-loop, approvals, code-exec, coding, llm, mandates, sandbox-egress, sandbox-files,
+            sandbox-git, sandbox-podman, slots, trajectory, ui-web, workspace, scheduler, notify]
+  config:
+    llm:
+      providers:
+        openai:
+          endpoint: https://api.openai.com/v1
+          key: sk-...
+          model: gpt-5-mini
+    agent-loop:
+      defaultProvider: openai

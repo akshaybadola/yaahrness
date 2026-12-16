@@ -1,0 +1,13 @@
+# A local model through llama.cpp's OpenAI-compatible server, no cloud keys.
+#   llama-server -m model.gguf --port 8080 --jinja     # --jinja for tool calls
+plugins:
+  config:
+    llm:
+      providers:
+        openai:
+          endpoint: http://127.0.0.1:8080/v1
+          key: none                    # llama.cpp ignores it
+          model: local
+    agent-loop:
+      defaultProvider: openai
+      maxSteps: 20                     # small models wander: cap the tool steps per turn

@@ -1,0 +1,22 @@
+# A coding agent on your own repositories. The agent works on a fresh clone inside the sandbox
+# (no hooks, no host access) and hands back a patch you apply as a new branch.
+#   In a chat: "import code:myrepo and fix the failing test" -> approve the import card
+#   -> review the export card -> Apply -> git -C ~/src/myrepo log main..agent/<id>
+plugins:
+  config:
+    llm:
+      providers:
+        anthropic:
+          key: sk-ant-...
+          model: claude-sonnet-5-5
+    agent-loop:
+      defaultProvider: anthropic
+    sandbox-git:
+      roots:
+        - { name: code, path: ~/src }  # code:<sub/path> names a repo under ~/src
+    sandbox-egress:
+      allow: [pypi.org, files.pythonhosted.org, registry.npmjs.org]
+    sandbox-podman:
+      memory: 4g
+      cpus: "4"
+      timeoutMs: 300000                # test suites take longer than the 60 s default
