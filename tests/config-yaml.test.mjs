@@ -55,7 +55,7 @@ test('writeConfig keeps comments and unchanged layout; defaultConfigPath prefers
   const data = readConfig(y, {})
   data.plugins.config['agent-loop'].summarize.triggerTokens = 60000
   data.plugins.config['agent-loop'].dynamicTools = { enabled: true }
-  data.plugins.config.trainer = { repo_dir: '/src/yatrainer' }
+  data.plugins.config.trainer = { repo_dir: '/src/myrepo' }
   writeConfig(y, data)
   const text = fs.readFileSync(y, 'utf8')
   for (const c of ['# top comment', '# what runs', '# compaction', '# estimated']) {
